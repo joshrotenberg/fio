@@ -24,6 +24,22 @@ const SYSTEM = [
 const schema = z.toJSONSchema(JobReport, { target: "draft-7" });
 
 /**
+ * Hermetic context: the subprocess sees only what the platform needs and what fio gives it.
+ * The environment is rebuilt from a short allowlist (no ambient variables from the worker's
+ * shell or a parent agent), user and local settings are not loaded (no personal hooks, MCP
+ * servers, or memory), and only the repo's own project settings apply. FIO_CLAUDE_SETTINGS
+ * changes the setting sources; FIO_CLAUDE_ARGS replaces the permission flags.
+ */
+const ENV_KEEP = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "SHELL"];
+
+export function hermeticEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of ENV_KEEP) if (base[k]) env[k] = base[k];
+  for (const [k, v] of Object.entries(base)) if (k.startsWith("FIO_JOB_") && v) env[k.slice(8)] = v;
+  return env;
+}
+
+/**
  * `claude -p` in a repo checkout: the harness does the work, and the report comes back as
  * structured output. Text and tool use stream to the panel as it goes.
  */
@@ -47,6 +63,10 @@ export const claudeCode: JobKind = {
       "--include-partial-messages",
       "--json-schema",
       JSON.stringify(schema),
+      "--strict-mcp-config",
+      "--no-session-persistence",
+      "--setting-sources",
+      process.env.FIO_CLAUDE_SETTINGS ?? "project",
       ...(input.model ? ["--model", input.model] : []),
       ...(input.args ??
         process.env.FIO_CLAUDE_ARGS?.split(" ").filter(Boolean) ?? [
@@ -54,7 +74,11 @@ export const claudeCode: JobKind = {
         ]),
     ];
     ctx.emit({ type: "status", text: `claude in ${cwd}`, data: {} });
-    const child = spawn("claude", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", args, {
+      cwd,
+      env: hermeticEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     ctx.signal.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {

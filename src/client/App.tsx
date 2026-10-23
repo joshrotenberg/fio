@@ -4,6 +4,7 @@ import type { Job, WorkerInfo } from "../shared/jobs.ts";
 import type { Dashboard, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Panels } from "./components/Panels.tsx";
+import type { WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
 /** Track the visual viewport so the layout fits above the on-screen keyboard. */
@@ -27,16 +28,23 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [jobs, setJobs] = useState<{ jobs: Job[]; workers: WorkerInfo[] } | null>(null);
+  const [watch, setWatch] = useState<WatchView | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sheet, setSheet] = useState(false);
 
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true);
     try {
-      const [s, d, j] = await Promise.all([api.status(), api.repos(refresh), api.jobs()]);
+      const [s, d, j, w] = await Promise.all([
+        api.status(),
+        api.repos(refresh),
+        api.jobs(),
+        api.watch(),
+      ]);
       setStatus(s);
       setDashboard(d);
       setJobs(j);
+      setWatch(w);
     } catch (e) {
       if (e instanceof AuthError) setAuthFailed(true);
     } finally {
@@ -65,6 +73,7 @@ export function App() {
       status={status}
       dashboard={dashboard}
       jobs={jobs}
+      watch={watch}
       onRefresh={() => void load(true)}
       refreshing={refreshing}
     />

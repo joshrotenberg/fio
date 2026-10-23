@@ -1,0 +1,330 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { Dashboard, RepoStatus } from "../shared/schema.ts";
+import { type Action, type Decision, decide } from "./decide.ts";
+import type { JobStore } from "./jobs.ts";
+import { workPrompt } from "./prompts.ts";
+
+/**
+ * The watch loop: repo state in, jobs or proposals out. Each candidate piece of work is
+ * keyed by repo, action and number, so a tick never queues the same thing twice while a
+ * job or proposal for it is open.
+ */
+
+export const WORK_STATUSES = [
+  "queued",
+  "proposed",
+  "skipped",
+  "dismissed",
+  "done",
+  "failed",
+] as const;
+export type WorkStatus = (typeof WORK_STATUSES)[number];
+
+export type Work = {
+  id: string;
+  repo: string;
+  action: Action;
+  number: number;
+  title: string;
+  url: string;
+  verdict: Decision["verdict"];
+  rule: string;
+  reason: string;
+  status: WorkStatus;
+  job_id: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+export type Candidate = {
+  repo: RepoStatus;
+  action: Action;
+  number: number;
+  title: string;
+  url: string;
+  decision: Decision;
+};
+
+/** New proposals per repo per tick, so a backlog does not flood the panel. */
+const MAX_PROPOSALS_PER_REPO = 3;
+/** "Not now" holds this long; a skip with the same reason is noted once a day. */
+const DISMISS_HOLD_MS = 7 * 24 * 3600_000;
+const SKIP_HOLD_MS = 24 * 3600_000;
+
+const PRIORITY = (labels: string[]) =>
+  labels.includes("p1") ? 0 : labels.includes("p2") ? 1 : labels.includes("p3") ? 2 : 3;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS work (
+  id TEXT PRIMARY KEY,
+  repo TEXT NOT NULL,
+  action TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL,
+  job_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_key ON work (repo, action, number, status);
+`;
+
+/** Every candidate action the current state suggests, with its decision. */
+export function plan(
+  d: Dashboard,
+  o: {
+    me: string;
+    activeJobs: (repo: string) => number;
+    failedAttempts: (repo: string, action: Action, n: number) => number;
+  },
+): Candidate[] {
+  const out: Candidate[] = [];
+  for (const repo of d.repos) {
+    const full = `${repo.owner}/${repo.name}`;
+    const ctx = (
+      extra: { pull?: RepoStatus["pulls"][number]; issue?: RepoStatus["issues"][number] },
+      action: Action,
+      n: number,
+    ) => ({
+      me: o.me,
+      repo,
+      active_jobs: o.activeJobs(full),
+      failed_attempts: o.failedAttempts(full, action, n),
+      ...extra,
+    });
+    for (const pull of repo.pulls) {
+      const add = (action: Action) =>
+        out.push({
+          repo,
+          action,
+          number: pull.number,
+          title: pull.title,
+          url: pull.url,
+          decision: decide(action, ctx({ pull }, action, pull.number)),
+        });
+      if (pull.mergeable === "conflicting") add("resolve_conflicts");
+      else if (pull.checks === "failure") add("fix_checks");
+      else if (!pull.draft && pull.review === "none") add("review_pr");
+      else if (
+        !pull.draft &&
+        (pull.review === "approved" || pull.review === "review_required") &&
+        pull.checks !== "pending"
+      )
+        add("merge_pr");
+    }
+    const issues = [...repo.issues].sort((a, b) => PRIORITY(a.labels) - PRIORITY(b.labels));
+    for (const issue of issues) {
+      if (issue.linked_prs.length) continue;
+      out.push({
+        repo,
+        action: "implement_issue",
+        number: issue.number,
+        title: issue.title,
+        url: issue.url,
+        decision: decide("implement_issue", ctx({ issue }, "implement_issue", issue.number)),
+      });
+    }
+  }
+  return out;
+}
+
+export class Watch {
+  private db: DatabaseSync;
+  private jobs: JobStore;
+  private me: string;
+  last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
+
+  constructor(db: DatabaseSync, jobs: JobStore, me: string) {
+    this.db = db;
+    this.jobs = jobs;
+    this.me = me;
+    this.db.exec(SCHEMA);
+    this.jobs.events.on("finished", (job: { id: string; status: string }) =>
+      this.jobFinished(job.id, job.status === "done" ? "done" : "failed"),
+    );
+    this.jobs.events.on(
+      "cancelled",
+      (job: { id: string } | undefined) => job && this.jobFinished(job.id, "dismissed"),
+    );
+  }
+
+  /** Candidates and decisions for the current state, recorded as the last look but not acted on. */
+  preview(d: Dashboard, now = Date.now()): Candidate[] {
+    const candidates = plan(d, {
+      me: this.me,
+      activeJobs: (repo) => this.activeJobs(repo),
+      failedAttempts: (repo, action, n) => this.count(repo, action, n, "failed"),
+    });
+    this.last = { at: now, candidates, error: d.error };
+    return candidates;
+  }
+
+  /**
+   * One pass: decide every candidate, queue the acts, propose the asks, note the skips.
+   * Only one act per repo queues per tick; the others are left for a later tick, once
+   * that job is done, rather than recorded as skipped.
+   */
+  tick(d: Dashboard, now = Date.now()): Work[] {
+    const candidates = this.preview(d, now);
+    const touched: Work[] = [];
+    const active = new Map<string, number>();
+    const proposed = new Map<string, number>();
+    for (const c of candidates) {
+      const repo = `${c.repo.owner}/${c.repo.name}`;
+      const open = this.open(repo, c.action, c.number);
+      if (open) continue;
+      if (c.decision.verdict === "act") {
+        const n = active.get(repo) ?? this.activeJobs(repo);
+        if (n >= 1) continue;
+        active.set(repo, n + 1);
+      }
+      if (c.decision.verdict === "ask") {
+        if (this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0) continue;
+        const n = proposed.get(repo) ?? this.count(repo, undefined, undefined, "proposed");
+        if (n >= MAX_PROPOSALS_PER_REPO) continue;
+        proposed.set(repo, n + 1);
+      }
+      const w: Work = {
+        id: randomUUID(),
+        repo,
+        action: c.action,
+        number: c.number,
+        title: c.title,
+        url: c.url,
+        verdict: c.decision.verdict,
+        rule: c.decision.rule,
+        reason: c.decision.reason,
+        status:
+          c.decision.verdict === "act"
+            ? "queued"
+            : c.decision.verdict === "ask"
+              ? "proposed"
+              : "skipped",
+        job_id: null,
+        created_at: now,
+        updated_at: now,
+      };
+      if (
+        w.status === "skipped" &&
+        this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
+      )
+        continue;
+      if (w.status === "queued") w.job_id = this.enqueue(w, c).id;
+      this.insert(w);
+      touched.push(w);
+    }
+    return touched;
+  }
+
+  approve(id: string): Work | undefined {
+    const w = this.get(id);
+    if (w?.status !== "proposed") return w;
+    const job = this.jobs.enqueue({
+      project: w.repo,
+      kind: "claude-code",
+      input: { repo: w.repo, prompt: workPrompt(w) },
+      needs: { repos: [w.repo], credentials: ["gh", "claude"] },
+    });
+    this.db
+      .prepare("UPDATE work SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?")
+      .run(job.id, Date.now(), id);
+    return this.get(id);
+  }
+
+  dismiss(id: string): Work | undefined {
+    this.db
+      .prepare(
+        "UPDATE work SET status = 'dismissed', updated_at = ? WHERE id = ? AND status = 'proposed'",
+      )
+      .run(Date.now(), id);
+    return this.get(id);
+  }
+
+  get(id: string): Work | undefined {
+    return this.db.prepare("SELECT * FROM work WHERE id = ?").get(id) as Work | undefined;
+  }
+
+  list(limit = 50): Work[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM work ORDER BY CASE status WHEN 'proposed' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated_at DESC LIMIT ?`,
+      )
+      .all(limit) as Work[];
+  }
+
+  private activeJobs(repo: string): number {
+    return (
+      this.jobs.list({ project: repo, status: "running" }).length +
+      this.jobs.list({ project: repo, status: "queued" }).length
+    );
+  }
+
+  private enqueue(w: Work, c: Candidate) {
+    return this.jobs.enqueue({
+      project: w.repo,
+      kind: "claude-code",
+      input: { repo: w.repo, prompt: workPrompt(w), decision: c.decision },
+      needs: { repos: [w.repo], credentials: ["gh", "claude"] },
+    });
+  }
+
+  private open(repo: string, action: Action, n: number): Work | undefined {
+    return this.db
+      .prepare(
+        "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND status IN ('queued', 'proposed') LIMIT 1",
+      )
+      .get(repo, action, n) as Work | undefined;
+  }
+
+  private count(
+    repo: string,
+    action: Action | undefined,
+    n: number | undefined,
+    status: WorkStatus,
+    since = 0,
+  ): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM work WHERE repo = ? AND status = ? AND updated_at >= ?
+         AND (? IS NULL OR action = ?) AND (? IS NULL OR number = ?)`,
+      )
+      .get(repo, status, since, action ?? null, action ?? null, n ?? null, n ?? null) as {
+      c: number;
+    };
+    return row.c;
+  }
+
+  private insert(w: Work) {
+    this.db
+      .prepare(
+        `INSERT INTO work (id, repo, action, number, title, url, verdict, rule, reason, status, job_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        w.id,
+        w.repo,
+        w.action,
+        w.number,
+        w.title,
+        w.url,
+        w.verdict,
+        w.rule,
+        w.reason,
+        w.status,
+        w.job_id,
+        w.created_at,
+        w.updated_at,
+      );
+  }
+
+  private jobFinished(jobId: string, status: WorkStatus) {
+    this.db
+      .prepare("UPDATE work SET status = ?, updated_at = ? WHERE job_id = ? AND status = 'queued'")
+      .run(status, Date.now(), jobId);
+  }
+}

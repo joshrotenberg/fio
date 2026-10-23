@@ -3,6 +3,7 @@ import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { Watch } from "../src/server/watch.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
 function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub } = {}) {
@@ -10,9 +11,11 @@ function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub
   const github = o.github ?? new FakeGitHub([repo("fio"), repo("parole")]);
   const capo = o.provider ?? new FakeProvider([[text("hello"), done()]]);
   const jobs = new JobStore(store.db);
+  const watch = new Watch(store.db, jobs, "josh");
   const app = createApp(store, {
     token: o.token ?? "",
     jobs,
+    watch,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,

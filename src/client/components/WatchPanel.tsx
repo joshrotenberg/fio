@@ -1,0 +1,84 @@
+import { useState } from "react";
+import { api, type WatchView } from "../lib/api.ts";
+import { relativeTime } from "./Panels.tsx";
+
+const ACTION_LABEL: Record<string, string> = {
+  implement_issue: "implement",
+  review_pr: "review",
+  fix_checks: "fix checks",
+  resolve_conflicts: "resolve conflicts",
+  merge_pr: "merge",
+};
+
+/** What the watch loop saw last and what it did: proposals to answer, work queued, skips with reasons. */
+export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = async (id: string, what: "approve" | "dismiss") => {
+    setBusy(id);
+    try {
+      await api.work(id, what);
+      onChange();
+    } finally {
+      setBusy(null);
+    }
+  };
+  const proposed = view.work.filter((w) => w.status === "proposed");
+  const rest = view.work.filter((w) => w.status !== "proposed").slice(0, 12);
+  return (
+    <div className="flex flex-col gap-2 text-xs">
+      <p className="text-muted">
+        {view.last
+          ? `Looked ${relativeTime(view.last.at)}: ${view.last.candidates.length} candidate(s)${view.last.error ? `, ${view.last.error}` : ""}`
+          : "Has not looked yet"}
+      </p>
+      {proposed.map((w) => (
+        <div key={w.id} className="rounded-lg border border-brand/40 p-2">
+          <p>
+            <span className="text-brand">{ACTION_LABEL[w.action] ?? w.action}</span>{" "}
+            <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+              {w.repo}#{w.number}
+            </a>{" "}
+            {w.title}
+          </p>
+          <p className="text-muted">asks because: {w.reason}</p>
+          <div className="mt-1 flex gap-1">
+            <button
+              type="button"
+              disabled={busy === w.id}
+              onClick={() => void act(w.id, "approve")}
+              className="rounded-full bg-accent px-2 py-0.5 text-white disabled:opacity-50"
+            >
+              go
+            </button>
+            <button
+              type="button"
+              disabled={busy === w.id}
+              onClick={() => void act(w.id, "dismiss")}
+              className="rounded-full border border-line bg-card px-2 py-0.5 disabled:opacity-50"
+            >
+              not now
+            </button>
+          </div>
+        </div>
+      ))}
+      {rest.map((w) => (
+        <div key={w.id} className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-muted">{w.status}</span>
+          <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
+          <a
+            href={w.url}
+            target="_blank"
+            rel="noreferrer"
+            className="truncate hover:underline"
+            title={w.reason}
+          >
+            {w.repo.split("/")[1]}#{w.number} {w.title}
+          </a>
+        </div>
+      ))}
+      {view.work.length === 0 && view.last && view.last.candidates.length > 0 && (
+        <p className="text-muted">Nothing queued or proposed yet.</p>
+      )}
+    </div>
+  );
+}
