@@ -1,21 +1,13 @@
 /**
- * Where a job runs. The capo stays in one place; only jobs move. A `Runner` is one place
- * (this machine, a Mac worker, a Sprite); `Runners` is the registry that places a job.
+ * Where work runs. The capo stays in one place; only jobs move. A `Runner` executes work in
+ * one place (this process, on behalf of a worker); `Runners` is the registry that places it.
+ * The queue itself holds jobs as data (`src/shared/jobs.ts`); a `Work` item is what a worker
+ * builds from a claimed job and its kind.
  */
 
-export type Place = "local" | "sprite";
+import type { JobNeeds, Place } from "../../shared/jobs.ts";
 
-/** What a job declares about itself, so placement can decide where it may run. */
-export type JobNeeds = {
-  /** Repos it must read or write on disk, as owner/name. */
-  repos?: string[];
-  /** Credentials it needs available where it runs: "gh", "claude", "anthropic", "openai". */
-  credentials?: string[];
-  /** It must not share a machine with other work (untrusted code, heavy builds). */
-  isolation?: boolean;
-  /** Rough expected wall time in seconds. */
-  duration?: number;
-};
+export type { JobNeeds, Place };
 
 export type JobEvent =
   | { type: "progress"; text: string }
@@ -27,8 +19,8 @@ export type JobContext = {
   emit: (e: JobEvent) => void;
 };
 
-/** A unit of work for a runner: the body is a plain function so tests inject anything. */
-export type Job<R = unknown> = {
+/** A unit of work for a runner: a claimed job bound to the function that does it. */
+export type Work<R = unknown> = {
   id: string;
   kind: string;
   task: string;
@@ -75,6 +67,6 @@ export interface Runner {
   /** Which needs this runner can satisfy right now. */
   can(needs: JobNeeds | undefined): boolean;
   capacity(): Capacity;
-  run<R>(job: Job<R>): JobHandle<R>;
+  run<R>(work: Work<R>): JobHandle<R>;
   list(): JobRecord[];
 }

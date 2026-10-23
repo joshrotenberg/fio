@@ -1,0 +1,22 @@
+import type { Job, JobEventInput, JobNeeds, JobReport } from "../../shared/jobs.ts";
+
+export type KindContext = {
+  job: Job;
+  signal: AbortSignal;
+  emit: (e: JobEventInput) => void;
+  /** Absolute path of a repo checkout on this machine, or throws when it is not here. */
+  repoPath: (repo: string) => string;
+  dataDir: string;
+};
+
+/** One kind of work a worker can do. The input shape is the kind's own; the report is shared. */
+export type JobKind = {
+  name: string;
+  /** Needs implied by the input, merged with what the job declared. */
+  needs?: (input: Record<string, unknown>) => JobNeeds;
+  run: (input: Record<string, unknown>, ctx: KindContext) => Promise<JobReport>;
+};
+
+export function tail(lines: string[], n: number): string {
+  return lines.slice(-n).join("\n");
+}

@@ -1,16 +1,20 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import type { Job, WorkerInfo } from "../../shared/jobs.ts";
 import type { Dashboard, RepoStatus, Status } from "../../shared/schema.ts";
+import { JobsPanel } from "./JobsPanel.tsx";
 
 /** The status column: facts about where things stand, modeled on the Claude Code sidebar. */
 export function Panels({
   status,
   dashboard,
+  jobs,
   onRefresh,
   refreshing,
 }: {
   status: Status | null;
   dashboard: Dashboard | null;
+  jobs: { jobs: Job[]; workers: WorkerInfo[] } | null;
   onRefresh: () => void;
   refreshing: boolean;
 }) {
@@ -66,6 +70,9 @@ export function Panels({
         }
       >
         {dashboard ? <Repos dashboard={dashboard} /> : <Muted>Loading</Muted>}
+      </Panel>
+      <Panel title="Jobs">
+        {jobs ? <JobsPanel jobs={jobs.jobs} workers={jobs.workers} /> : <Muted>Loading</Muted>}
       </Panel>
     </div>
   );

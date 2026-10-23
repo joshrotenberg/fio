@@ -34,7 +34,8 @@ export type MessageMeta = {
 
 /** The one conversation. Messages are append-only. */
 export class Store {
-  private db: DatabaseSync;
+  /** Shared with JobStore and the records index, which live in the same file. */
+  readonly db: DatabaseSync;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);

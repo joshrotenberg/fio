@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LocalRunner, Runners } from "../src/server/runner/local.ts";
-import type { Job, JobEvent } from "../src/server/runner/types.ts";
+import type { JobEvent, Work } from "../src/server/runner/types.ts";
 
 const defer = <T>() => {
   let resolve!: (v: T) => void;
@@ -10,7 +10,7 @@ const defer = <T>() => {
   return { promise, resolve };
 };
 
-const job = (id: string, body: Job<string>["body"], needs?: Job["needs"]): Job<string> => ({
+const job = (id: string, body: Work<string>["body"], needs?: Work["needs"]): Work<string> => ({
   id,
   kind: "test",
   task: `task ${id}`,

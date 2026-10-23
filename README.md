@@ -89,6 +89,24 @@ startup, so the same build runs locally and on a Sprite.
 | `ANTHROPIC_API_KEY`   | contents of `anthropic.key`                   |                                      |
 | `GITHUB_TOKEN`        | contents of `github.token`                    |                                      |
 
+## Jobs and workers
+
+The capo is a broker. It turns the conversation (and, later, repo state) into jobs on a queue
+in its database; workers claim them and do the work. A worker is a process on a machine with
+the repos, `gh`, and `claude`:
+
+```sh
+npm run worker       # or: bb worker
+```
+
+It reads `FIO_URL` (default `http://localhost:8080`), the token, `FIO_REPOS_DIR` (default
+`~/Code/github.com`), and `FIO_WORKER_JOBS` (default 2), declares what it has (kinds,
+credentials, repos checked out), and long-polls the capo for jobs. Kinds: `shell` (a command
+in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
+`FIO_CLAUDE_ARGS` changes its flags), and `subagent` (fio's own provider interface for
+LLM-only work). Every job ends in the same report: done, next, blockers, decisions, snippet,
+and attention items (questions, approvals, choices) answered in the Jobs panel.
+
 ## Tasks
 
 Common operations are [babashka](https://babashka.org) tasks in `bb.edn`; `bb tasks` lists
@@ -102,6 +120,9 @@ bb status                # capo, providers, GitHub login, message count
 bb repos                 # the repos dashboard; `bb repos refresh` skips the cache
 bb messages 30           # the last 30 messages
 bb chat "what is open in parole?"
+bb worker                # a worker on this machine
+bb jobs                  # the queue and the workers
+bb enqueue shell joshrotenberg/fio '{"command":"npm test"}'
 bb snapshot              # consistent copy of the database into snapshots/
 TARGET=sprite bb deploy  # build, upload, install with backup and rollback
 TARGET=sprite bb logs 200
@@ -116,6 +137,7 @@ src/server     Hono app, SQLite store, GitHub client, tools, prompts
   agents/      the capo; subagents will live beside it as plain functions
   runner/      the Runner interface, LocalRunner, and the Runners registry
 src/client     React PWA: App shell, Chat, Panels
+src/worker     the worker loop and the job kinds (shell, claude-code, subagent)
 test           Vitest, with fakes for the provider and GitHub; no model calls
 scripts        deploy.sh and install.sh for a Fly Sprite
 bb.edn         babashka tasks for develop, deploy, observe, data, and auth

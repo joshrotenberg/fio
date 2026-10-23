@@ -1,0 +1,147 @@
+import { z } from "zod";
+
+/**
+ * Jobs are data. The capo enqueues them, workers claim and run them, and every job ends in
+ * a report in the same shape, whatever kind of work it was.
+ */
+
+export const PLACES = ["local", "sprite"] as const;
+export type Place = (typeof PLACES)[number];
+
+export const JOB_STATUSES = ["queued", "running", "done", "failed", "cancelled"] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+/** What a job declares about itself, so placement can decide where it may run. */
+export const JobNeeds = z.object({
+  /** Repos it must have on disk, as owner/name. */
+  repos: z.array(z.string()).optional(),
+  /** Credentials present where it runs: "gh", "claude", "anthropic", "openai". */
+  credentials: z.array(z.string()).optional(),
+  /** It must not share a machine with other work. */
+  isolation: z.boolean().optional(),
+  /** Rough expected wall time in seconds. */
+  duration: z.number().optional(),
+});
+export type JobNeeds = z.infer<typeof JobNeeds>;
+
+export const ATTENTION_KINDS = ["question", "approval", "choice", "discuss"] as const;
+
+/** Something a job needs from the person: answered in the panel, or in the chat for "discuss". */
+export const AttentionItem = z.object({
+  id: z.string(),
+  kind: z.enum(ATTENTION_KINDS),
+  text: z.string(),
+  options: z.array(z.string()).default([]),
+  answer: z.string().nullable().default(null),
+});
+export type AttentionItem = z.infer<typeof AttentionItem>;
+
+/** The report every job ends in: the five fields from the per-project status model. */
+export const JobResult = z.object({
+  done: z.string().default(""),
+  next: z.string().default(""),
+  blockers: z.string().default(""),
+  decisions: z.string().default(""),
+  snippet: z.string().default(""),
+  attention: z.array(AttentionItem).default([]),
+  artifacts: z
+    .object({
+      commits: z.array(z.string()).default([]),
+      prs: z.array(z.string()).default([]),
+      files: z.array(z.string()).default([]),
+    })
+    .default({ commits: [], prs: [], files: [] }),
+});
+export type JobResult = z.infer<typeof JobResult>;
+
+/** What a worker reports to a job kind's model: the same fields, no ids. */
+export const JobReport = JobResult.omit({ attention: true, artifacts: true }).extend({
+  attention: z
+    .array(
+      z.object({
+        kind: z.enum(ATTENTION_KINDS),
+        text: z.string(),
+        options: z.array(z.string()).default([]),
+      }),
+    )
+    .default([]),
+});
+export type JobReport = z.infer<typeof JobReport>;
+
+export const JobInput = z.object({
+  project: z.string().describe("Repo as owner/name, or a topic for work not tied to a repo."),
+  kind: z.string(),
+  input: z.record(z.string(), z.unknown()).default({}),
+  needs: JobNeeds.default({}),
+});
+export type JobInput = z.infer<typeof JobInput>;
+
+export const Job = z.object({
+  id: z.string(),
+  project: z.string(),
+  kind: z.string(),
+  input: z.record(z.string(), z.unknown()),
+  needs: JobNeeds,
+  status: z.enum(JOB_STATUSES),
+  place: z.enum(PLACES).nullable(),
+  worker: z.string().nullable(),
+  created_at: z.number().int(),
+  claimed_at: z.number().int().nullable(),
+  finished_at: z.number().int().nullable(),
+  result: JobResult.nullable(),
+  error: z.string().nullable(),
+});
+export type Job = z.infer<typeof Job>;
+
+export const JOB_EVENT_TYPES = ["progress", "text", "usage", "status"] as const;
+export const JobEventInput = z.object({
+  type: z.enum(JOB_EVENT_TYPES),
+  text: z.string().default(""),
+  data: z.record(z.string(), z.unknown()).default({}),
+});
+export type JobEventInput = z.infer<typeof JobEventInput>;
+
+export const JobEvent = JobEventInput.extend({
+  id: z.number().int(),
+  job_id: z.string(),
+  created_at: z.number().int(),
+});
+export type JobEvent = z.infer<typeof JobEvent>;
+
+/** What a worker says about itself on every claim. */
+export const WorkerClaim = z.object({
+  place: z.enum(PLACES),
+  kinds: z.array(z.string()),
+  credentials: z.array(z.string()).default([]),
+  repos: z.array(z.string()).default([]),
+  max_jobs: z.number().int().min(1),
+  running: z.number().int().min(0).default(0),
+  cpus: z.number().int().default(0),
+  free_mb: z.number().int().default(0),
+  /** How long the worker will wait for a job before asking again, in ms. */
+  wait_ms: z.number().int().min(0).max(60_000).default(25_000),
+});
+export type WorkerClaim = z.infer<typeof WorkerClaim>;
+
+export const WorkerInfo = WorkerClaim.omit({ wait_ms: true }).extend({
+  id: z.string(),
+  last_seen: z.number().int(),
+});
+export type WorkerInfo = z.infer<typeof WorkerInfo>;
+
+export const FinishInput = z.union([
+  z.object({ result: JobResult }),
+  z.object({ error: z.string().min(1) }),
+]);
+export type FinishInput = z.infer<typeof FinishInput>;
+
+/** Whether a worker's declaration satisfies a job's needs. Pure, used on both sides. */
+export function canRun(
+  w: Pick<WorkerClaim, "place" | "credentials" | "repos">,
+  needs: JobNeeds,
+): boolean {
+  if (needs.isolation && w.place === "local") return false;
+  if (needs.credentials?.some((c) => !w.credentials.includes(c))) return false;
+  if (needs.repos?.some((r) => !w.repos.includes(r))) return false;
+  return true;
+}
