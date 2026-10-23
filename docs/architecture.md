@@ -7,8 +7,9 @@ and repo state into jobs for workers.
   transport), with read-only GitHub tools, job tools, and write tools that only propose. It
   holds the queue (`jobs.ts`), the watch loop (`watch.ts`, rules in `decide.ts`), proposals
   awaiting confirmation (`actions.ts`), and the repos dashboard (`github.ts`).
-- **Workers** (`src/worker`): processes on a machine with the repos, `gh`, `claude` and
-  `codex`. They long-poll the capo for jobs and run kinds: `shell`, `claude-code`, `codex`,
+- **Workers** (`src/worker`): processes on a machine with `gh`, `claude` and `codex`, their own
+  clones under a work dir with a worktree per job, and the toolchains the repos need (detected
+  from repo files, installed through mise when missing). They long-poll the capo for jobs and run kinds: `shell`, `claude-code`, `codex`,
   `subagent`. Agent kinds run hermetically (allowlisted environment, no user settings) with
   the rules in `skills/` prepended, and end in the same report: done, next, blockers,
   decisions, snippet, attention.

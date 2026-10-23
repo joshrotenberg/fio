@@ -17,6 +17,8 @@ export const JobNeeds = z.object({
   repos: z.array(z.string()).optional(),
   /** Credentials present where it runs: "gh", "claude", "anthropic", "openai". */
   credentials: z.array(z.string()).optional(),
+  /** Toolchains that must be installed where it runs: "rust", "elixir", "node", "zig", ... */
+  tools: z.array(z.string()).optional(),
   /** It must not share a machine with other work. */
   isolation: z.boolean().optional(),
   /** Rough expected wall time in seconds. */
@@ -117,6 +119,8 @@ export const WorkerClaim = z.object({
   kinds: z.array(z.string()),
   credentials: z.array(z.string()).default([]),
   repos: z.array(z.string()).default([]),
+  /** Toolchains installed on the worker; a worker that can provision declares "mise" too. */
+  tools: z.array(z.string()).optional(),
   max_jobs: z.number().int().min(1),
   running: z.number().int().min(0).default(0),
   cpus: z.number().int().default(0),
@@ -140,11 +144,14 @@ export type FinishInput = z.infer<typeof FinishInput>;
 
 /** Whether a worker's declaration satisfies a job's needs. Pure, used on both sides. */
 export function canRun(
-  w: Pick<WorkerClaim, "place" | "credentials" | "repos">,
+  w: Pick<WorkerClaim, "place" | "credentials" | "repos"> & { tools?: string[] },
   needs: JobNeeds,
 ): boolean {
   if (needs.isolation && w.place === "local") return false;
   if (needs.credentials?.some((c) => !w.credentials.includes(c))) return false;
   if (needs.repos?.some((r) => !w.repos.includes(r))) return false;
+  // A worker with mise can install what it lacks; one without must already have it.
+  const tools = w.tools ?? [];
+  if (needs.tools?.some((t) => !tools.includes(t)) && !tools.includes("mise")) return false;
   return true;
 }
