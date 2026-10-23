@@ -164,7 +164,8 @@ Every `FIO_WATCH_MINUTES` (default 10; 0 turns it off) the capo looks at the man
 turns their state into work: failing checks, conflicts, PRs to review or merge, issues with no
 PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
 become agent jobs, asks become proposals in the Watch panel with go and not-now
-buttons, skips are noted. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
+buttons (issue proposals are capped at three open per repo; PR lifecycle asks are always
+recorded), skips are noted for a day and dismissals held for a week. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
 current head by the other harness (the one that did not build it, from the "Built by fio"
 line in the body), then changes the review asked for, then marking it ready, then merging.
 fio records review verdicts itself, since one account cannot approve its own PR. `bb watch
