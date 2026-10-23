@@ -1,0 +1,8 @@
+# Called by the global git hooks (core.hooksPath). The same gates as CI, run locally,
+# because Actions minutes on this private repo are limited.
+pre-push:
+  commands:
+    check:
+      run: npm run check
+    build:
+      run: npm run build

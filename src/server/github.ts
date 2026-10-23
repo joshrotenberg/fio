@@ -1,0 +1,209 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CheckState, Dashboard, RepoStatus } from "../shared/schema.ts";
+
+/** What the app needs from GitHub. Tests fake this; `GitHubApi` is the real one. */
+export interface GitHub {
+  readonly configured: boolean;
+  login(): Promise<string | null>;
+  dashboard(repos: string[]): Promise<RepoStatus[]>;
+  rest<T = unknown>(path: string, params?: Record<string, string | number>): Promise<T>;
+}
+
+export class GitHubError extends Error {}
+
+/** The token from the environment, the data dir, or the gh CLI, in that order. */
+export function findGitHubToken(dataDir: string, env = process.env): string {
+  if (env.GITHUB_TOKEN) return env.GITHUB_TOKEN;
+  const file = join(dataDir, "github.token");
+  if (existsSync(file)) return readFileSync(file, "utf8").trim();
+  try {
+    return execFileSync("gh", ["auth", "token"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+const REPO_FIELDS = `
+fragment RepoFields on Repository {
+  nameWithOwner url isPrivate pushedAt
+  defaultBranchRef { name }
+  issues(states: OPEN) { totalCount }
+  pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    nodes {
+      number title url isDraft updatedAt headRefName
+      author { login }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}`;
+
+type RepoNode = {
+  nameWithOwner: string;
+  url: string;
+  isPrivate: boolean;
+  pushedAt: string;
+  defaultBranchRef: { name: string } | null;
+  issues: { totalCount: number };
+  pullRequests: {
+    nodes: {
+      number: number;
+      title: string;
+      url: string;
+      isDraft: boolean;
+      updatedAt: string;
+      headRefName: string;
+      author: { login: string } | null;
+      commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+    }[];
+  };
+};
+
+export class GitHubApi implements GitHub {
+  private token: string;
+  readonly configured: boolean;
+
+  constructor(token: string) {
+    this.token = token;
+    this.configured = Boolean(token);
+  }
+
+  private headers() {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "fio",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+  }
+
+  async rest<T = unknown>(path: string, params: Record<string, string | number> = {}): Promise<T> {
+    const url = new URL(`https://api.github.com${path}`);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
+    const res = await fetch(url, { headers: this.headers() });
+    if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}`);
+    return (await res.json()) as T;
+  }
+
+  async graphql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    const res = await fetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers: { ...this.headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (!res.ok) throw new GitHubError(`GitHub GraphQL ${res.status}`);
+    const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
+    if (body.errors?.length) throw new GitHubError(body.errors.map((e) => e.message).join("; "));
+    if (!body.data) throw new GitHubError("GitHub GraphQL returned no data");
+    return body.data;
+  }
+
+  async login(): Promise<string | null> {
+    if (!this.configured) return null;
+    const data = await this.graphql<{ viewer: { login: string } }>("{ viewer { login } }");
+    return data.viewer.login;
+  }
+
+  /** One GraphQL request for every repo: open PRs with check state, open issues, last push. */
+  async dashboard(repos: string[]): Promise<RepoStatus[]> {
+    if (!repos.length) return [];
+    const parts = repos.map((full, i) => {
+      const [owner, name] = full.split("/");
+      return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ...RepoFields }`;
+    });
+    const data = await this.graphql<Record<string, RepoNode | null>>(
+      `${REPO_FIELDS}\nquery { ${parts.join("\n")} }`,
+    );
+    return repos.flatMap((_full, i) => {
+      const node = data[`r${i}`];
+      return node ? [toStatus(node)] : [];
+    });
+  }
+}
+
+function toStatus(n: RepoNode): RepoStatus {
+  const [owner = "", name = ""] = n.nameWithOwner.split("/");
+  return {
+    owner,
+    name,
+    url: n.url,
+    private: n.isPrivate,
+    default_branch: n.defaultBranchRef?.name ?? "main",
+    pushed_at: n.pushedAt,
+    open_issues: n.issues.totalCount,
+    pulls: n.pullRequests.nodes.map((p) => ({
+      number: p.number,
+      title: p.title,
+      url: p.url,
+      draft: p.isDraft,
+      author: p.author?.login ?? "",
+      branch: p.headRefName,
+      checks: checkState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
+      updated_at: p.updatedAt,
+    })),
+  };
+}
+
+function checkState(s: string | undefined): CheckState {
+  switch (s) {
+    case "SUCCESS":
+      return "success";
+    case "FAILURE":
+    case "ERROR":
+      return "failure";
+    case "PENDING":
+    case "EXPECTED":
+      return "pending";
+    default:
+      return "none";
+  }
+}
+
+/** The dashboard, cached for a minute so panels and the capo share one fetch. */
+export class DashboardCache {
+  private last: Dashboard | null = null;
+  private inflight: Promise<Dashboard> | null = null;
+
+  private gh: GitHub;
+  private repos: string[];
+  private ttlMs: number;
+
+  constructor(gh: GitHub, repos: string[], ttlMs = 60_000) {
+    this.gh = gh;
+    this.repos = repos;
+    this.ttlMs = ttlMs;
+  }
+
+  async get(refresh = false): Promise<Dashboard> {
+    const fresh = this.last && Date.now() - this.last.fetched_at < this.ttlMs;
+    if (this.last && fresh && !refresh) return this.last;
+    if (!this.inflight) {
+      this.inflight = this.fetch().finally(() => {
+        this.inflight = null;
+      });
+    }
+    return this.inflight;
+  }
+
+  private async fetch(): Promise<Dashboard> {
+    const fetched_at = Date.now();
+    if (!this.gh.configured) {
+      this.last = { repos: [], fetched_at, error: "GitHub token not configured" };
+      return this.last;
+    }
+    try {
+      this.last = { repos: await this.gh.dashboard(this.repos), fetched_at, error: null };
+    } catch (e) {
+      this.last = {
+        repos: this.last?.repos ?? [],
+        fetched_at,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+    return this.last;
+  }
+}

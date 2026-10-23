@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GitHubApi } from "../src/server/github.ts";
+import { renderDashboard } from "../src/server/prompts.ts";
+import { renderConversation } from "../src/server/providers/claude-code.ts";
+import { repo } from "./fakes.ts";
+
+describe("renderConversation", () => {
+  it("renders text turns and summarizes tool activity", () => {
+    const out = renderConversation([
+      { role: "user", parts: [{ type: "text", text: "hi" }] },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Looking." },
+          { type: "tool_call", id: "c", name: "list_issues", input: {} },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            type: "tool_result",
+            call_id: "c",
+            name: "list_issues",
+            content: "[]",
+            is_error: false,
+          },
+        ],
+      },
+      { role: "assistant", parts: [{ type: "text", text: "None open." }] },
+      { role: "user", parts: [{ type: "text", text: "thanks" }] },
+    ]);
+    expect(out).toBe(
+      "User: hi\n\nfio: [called list_issues] Looking.\n\nfio: None open.\n\nUser: thanks\n\nfio:",
+    );
+  });
+});
+
+describe("renderDashboard", () => {
+  it("lists repos and their pull requests", () => {
+    const out = renderDashboard({
+      fetched_at: Date.UTC(2026, 9, 23),
+      error: null,
+      repos: [
+        repo("fio", {
+          pulls: [
+            {
+              number: 1,
+              title: "feat: scaffold",
+              url: "",
+              draft: true,
+              author: "josh",
+              branch: "feat/x",
+              checks: "none",
+              updated_at: "",
+            },
+          ],
+        }),
+      ],
+    });
+    expect(out).toContain("- josh/fio: 3 open issues, 1 open PRs");
+    expect(out).toContain("#1 feat: scaffold (feat/x, draft, checks none)");
+  });
+});
+
+describe("GitHubApi.dashboard", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("maps the GraphQL shape and check rollups", async () => {
+    const node = (name: string, state: string | null) => ({
+      nameWithOwner: `josh/${name}`,
+      url: `https://github.com/josh/${name}`,
+      isPrivate: true,
+      pushedAt: "2026-10-23T10:00:00Z",
+      defaultBranchRef: { name: "main" },
+      issues: { totalCount: 2 },
+      pullRequests: {
+        nodes: [
+          {
+            number: 7,
+            title: "fix: x",
+            url: "u",
+            isDraft: false,
+            updatedAt: "2026-10-23T11:00:00Z",
+            headRefName: "fix/x",
+            author: { login: "josh" },
+            commits: { nodes: [{ commit: { statusCheckRollup: state ? { state } : null } }] },
+          },
+        ],
+      },
+    });
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const q = JSON.parse(String(init?.body)).query as string;
+      expect(q).toContain('r0: repository(owner: "josh", name: "a")');
+      return new Response(
+        JSON.stringify({ data: { r0: node("a", "SUCCESS"), r1: node("b", null) } }),
+      );
+    });
+    vi.stubGlobal("fetch", fetch);
+    const gh = new GitHubApi("tok");
+    const repos = await gh.dashboard(["josh/a", "josh/b"]);
+    expect(repos.map((r) => [r.name, r.open_issues, r.pulls[0]?.checks])).toEqual([
+      ["a", 2, "success"],
+      ["b", 2, "none"],
+    ]);
+    expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer tok" });
+  });
+});

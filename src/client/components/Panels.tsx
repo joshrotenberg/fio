@@ -1,0 +1,217 @@
+import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import type { Dashboard, RepoStatus, Status } from "../../shared/schema.ts";
+
+/** The status column: facts about where things stand, modeled on the Claude Code sidebar. */
+export function Panels({
+  status,
+  dashboard,
+  onRefresh,
+  refreshing,
+}: {
+  status: Status | null;
+  dashboard: Dashboard | null;
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-3 p-3">
+      <Panel title="Environment">
+        {status ? (
+          <Rows
+            rows={[
+              ["Capo", `${status.capo.provider} / ${status.capo.model}`],
+              ["Tools", status.capo.tools ? "GitHub, read-only" : "none on this transport"],
+              [
+                "GitHub",
+                status.github.login ?? (status.github.configured ? "token set" : "not configured"),
+              ],
+              ["Repos", String(status.repos.length)],
+            ]}
+          />
+        ) : (
+          <Muted>Loading</Muted>
+        )}
+      </Panel>
+      <Panel title="Context">
+        {status ? (
+          <Rows
+            rows={[
+              ["Messages", String(status.messages)],
+              ["Tokens", `about ${formatTokens(status.context_tokens)}`],
+              [
+                "Providers",
+                status.providers
+                  .filter((p) => p.configured)
+                  .map((p) => p.id)
+                  .join(", "),
+              ],
+            ]}
+          />
+        ) : (
+          <Muted>Loading</Muted>
+        )}
+      </Panel>
+      <Panel
+        title="Repos"
+        action={
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-label="Refresh repos"
+            className="rounded p-1 text-muted hover:text-ink"
+          >
+            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
+          </button>
+        }
+      >
+        {dashboard ? <Repos dashboard={dashboard} /> : <Muted>Loading</Muted>}
+      </Panel>
+    </div>
+  );
+}
+
+function Repos({ dashboard }: { dashboard: Dashboard }) {
+  if (dashboard.error && !dashboard.repos.length) return <Muted>{dashboard.error}</Muted>;
+  return (
+    <div className="flex flex-col gap-2">
+      {dashboard.error && <p className="text-xs text-wait">Stale: {dashboard.error}</p>}
+      {dashboard.repos.map((r) => (
+        <Repo key={`${r.owner}/${r.name}`} repo={r} />
+      ))}
+      <p className="text-xs text-muted">Fetched {relativeTime(dashboard.fetched_at)}</p>
+    </div>
+  );
+}
+
+function Repo({ repo }: { repo: RepoStatus }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-1 text-left text-sm"
+      >
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <a
+          href={repo.url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="font-medium hover:underline"
+        >
+          {repo.name}
+        </a>
+        <span className="ml-auto text-xs text-muted">
+          {repo.pulls.length} PR{repo.pulls.length === 1 ? "" : "s"} · {repo.open_issues} issue
+          {repo.open_issues === 1 ? "" : "s"}
+        </span>
+      </button>
+      {open && (
+        <div className="ml-4 flex flex-col gap-1 py-1">
+          {repo.pulls.length === 0 && <Muted>No open pull requests</Muted>}
+          {repo.pulls.map((p) => (
+            <a
+              key={p.number}
+              href={p.url}
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center gap-2 text-xs hover:underline"
+            >
+              <CheckDot state={p.checks} />
+              <span className="truncate">
+                #{p.number} {p.title}
+              </span>
+              {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
+            </a>
+          ))}
+          <span className="text-xs text-muted">
+            {repo.default_branch} · pushed {relativeTime(Date.parse(repo.pushed_at))}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CheckDot({ state }: { state: RepoStatus["pulls"][number]["checks"] }) {
+  const color = { success: "bg-ok", failure: "bg-bad", pending: "bg-wait", none: "bg-line" }[state];
+  const label = {
+    success: "checks passed",
+    failure: "checks failed",
+    pending: "checks running",
+    none: "no checks",
+  }[state];
+  return (
+    <span
+      role="img"
+      title={label}
+      aria-label={label}
+      className={`h-2 w-2 shrink-0 rounded-full ${color}`}
+    />
+  );
+}
+
+function Panel({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <section className="rounded-xl border border-line bg-card">
+      <header className="flex items-center gap-1 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          className="flex flex-1 items-center gap-1 text-left text-sm font-semibold"
+        >
+          {title}
+          {open ? (
+            <ChevronDown size={14} className="text-muted" />
+          ) : (
+            <ChevronRight size={14} className="text-muted" />
+          )}
+        </button>
+        {action}
+      </header>
+      {open && <div className="border-t border-line px-3 py-2">{children}</div>}
+    </section>
+  );
+}
+
+function Rows({ rows }: { rows: [string, string][] }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+      {rows.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="text-muted">{k}</dt>
+          <dd className="truncate">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Muted({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-muted">{children}</p>;
+}
+
+function formatTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+}
+
+export function relativeTime(t: number): string {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} d ago`;
+}

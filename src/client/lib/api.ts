@@ -1,0 +1,56 @@
+import type { ChatEvent, Dashboard, Message, Status } from "../../shared/schema.ts";
+
+export class AuthError extends Error {}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { credentials: "same-origin", ...init });
+  if (res.status === 401) throw new AuthError("unauthorized");
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body as T;
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
+  status: () => req<Status>("/api/status"),
+  messages: (before?: number) =>
+    req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
+  repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
+};
+
+/** Send one message and receive the turn's events until the server says done. */
+export async function streamChat(
+  text: string,
+  onEvent: (e: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/chat", { ...json("POST", { text }), signal });
+  if (res.status === 401) throw new AuthError("unauthorized");
+  if (!res.ok || !res.body) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let i = buf.indexOf("\n\n");
+    while (i >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const event = /^event: (.*)$/m.exec(chunk)?.[1];
+      const data = /^data: (.*)$/m.exec(chunk)?.[1] ?? "";
+      if (event === "done") return;
+      if (event && data) onEvent(JSON.parse(data) as ChatEvent);
+      i = buf.indexOf("\n\n");
+    }
+  }
+}
