@@ -49,6 +49,9 @@ export type ChatEvent =
 export const CHECK_STATES = ["success", "failure", "pending", "none"] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
 
+export const MERGEABLE = ["mergeable", "conflicting", "unknown"] as const;
+export const REVIEW = ["approved", "changes_requested", "review_required", "none"] as const;
+
 export const PullSummary = z.object({
   number: z.number().int(),
   title: z.string(),
@@ -57,8 +60,26 @@ export const PullSummary = z.object({
   author: z.string(),
   branch: z.string(),
   checks: z.enum(CHECK_STATES),
+  mergeable: z.enum(MERGEABLE),
+  review: z.enum(REVIEW),
+  additions: z.number().int(),
+  deletions: z.number().int(),
+  labels: z.array(z.string()),
+  body: z.string(),
   updated_at: z.string(),
 });
+
+export const IssueSummary = z.object({
+  number: z.number().int(),
+  title: z.string(),
+  url: z.string(),
+  author: z.string(),
+  labels: z.array(z.string()),
+  /** Open PRs that say they close this issue. */
+  linked_prs: z.array(z.number().int()),
+  updated_at: z.string(),
+});
+export type IssueSummary = z.infer<typeof IssueSummary>;
 export type PullSummary = z.infer<typeof PullSummary>;
 
 export const RepoStatus = z.object({
@@ -70,6 +91,7 @@ export const RepoStatus = z.object({
   pushed_at: z.string(),
   open_issues: z.number().int(),
   pulls: z.array(PullSummary),
+  issues: z.array(IssueSummary),
 });
 export type RepoStatus = z.infer<typeof RepoStatus>;
 

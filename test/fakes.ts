@@ -7,7 +7,7 @@ import type {
   StreamRequest,
   Usage,
 } from "../src/server/providers/types.ts";
-import type { RepoStatus } from "../src/shared/schema.ts";
+import type { PullSummary, RepoStatus } from "../src/shared/schema.ts";
 
 const usage: Usage = { input_tokens: 10, output_tokens: 5 };
 
@@ -58,6 +58,25 @@ export const repo = (name: string, extra: Partial<RepoStatus> = {}): RepoStatus 
   pushed_at: "2026-10-23T10:00:00Z",
   open_issues: 3,
   pulls: [],
+  issues: [],
+  ...extra,
+});
+
+export const pull = (number: number, extra: Partial<PullSummary> = {}): PullSummary => ({
+  number,
+  title: `feat: thing ${number}`,
+  url: `https://github.com/josh/fio/pull/${number}`,
+  draft: false,
+  author: "josh",
+  branch: `feat/thing-${number}`,
+  checks: "success",
+  mergeable: "mergeable",
+  review: "none",
+  additions: 10,
+  deletions: 2,
+  labels: [],
+  body: "",
+  updated_at: "2026-10-23T10:00:00Z",
   ...extra,
 });
 

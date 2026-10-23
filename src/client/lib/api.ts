@@ -17,6 +17,36 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export type WatchView = {
+  last: {
+    at: number;
+    error: string | null;
+    candidates: {
+      repo: string;
+      action: string;
+      number: number;
+      title: string;
+      verdict: string;
+      rule: string;
+      reason: string;
+    }[];
+  } | null;
+  work: {
+    id: string;
+    repo: string;
+    action: string;
+    number: number;
+    title: string;
+    url: string;
+    verdict: string;
+    rule: string;
+    reason: string;
+    status: string;
+    job_id: string | null;
+    updated_at: number;
+  }[];
+};
+
 export const api = {
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: () => req<Status>("/api/status"),
@@ -27,6 +57,9 @@ export const api = {
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
+  watch: () => req<WatchView>("/api/watch"),
+  work: (id: string, what: "approve" | "dismiss") =>
+    req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
 };
 
 /** Send one message and receive the turn's events until the server says done. */

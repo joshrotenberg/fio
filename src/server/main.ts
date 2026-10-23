@@ -6,6 +6,7 @@ import { Store } from "./db.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
+import { Watch } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const dataDir = resolve(process.env.FIO_DATA ?? join(root, "data"));
@@ -26,6 +27,8 @@ const providers = new Providers({ dataDir });
 const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, repos);
+const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
+const watch = new Watch(store.db, jobs, me);
 const dist = join(root, "dist");
 const app = createApp(store, {
   token,
@@ -35,12 +38,32 @@ const app = createApp(store, {
   dashboard,
   repos,
   jobs,
+  watch,
   distDir: existsSync(dist) ? dist : undefined,
 });
+
+// The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
+const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
+if (watchMinutes > 0) {
+  const tick = async () => {
+    try {
+      const touched = watch.tick(await dashboard.get(true));
+      if (touched.length) {
+        console.error(
+          `watch: ${touched.map((w) => `${w.action} ${w.repo}#${w.number} ${w.status}`).join("; ")}`,
+        );
+      }
+    } catch (e) {
+      console.error("watch failed:", e);
+    }
+  };
+  setTimeout(tick, 15_000);
+  setInterval(tick, watchMinutes * 60_000);
+}
 
 const port = Number(process.env.PORT ?? 8080);
 serve({ fetch: app.fetch, port }, () => {
   console.error(
-    `fio on :${port} (capo ${capo.id}/${capo.model}, github ${github.configured ? "ok" : "none"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
+    `fio on :${port} (capo ${capo.id}/${capo.model}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
   );
 });

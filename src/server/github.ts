@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckState, Dashboard, RepoStatus } from "../shared/schema.ts";
+import type { CheckState, Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
 
 /** What the app needs from GitHub. Tests fake this; `GitHubApi` is the real one. */
 export interface GitHub {
@@ -35,9 +35,18 @@ fragment RepoFields on Repository {
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName
+      number title url isDraft updatedAt headRefName mergeable reviewDecision additions deletions body
       author { login }
+      labels(first: 10) { nodes { name } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+  openIssues: issues(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    nodes {
+      number title url updatedAt
+      author { login }
+      labels(first: 10) { nodes { name } }
+      closedByPullRequestsReferences(first: 5) { nodes { number state } }
     }
   }
 }`;
@@ -57,8 +66,25 @@ type RepoNode = {
       isDraft: boolean;
       updatedAt: string;
       headRefName: string;
+      mergeable: string;
+      reviewDecision: string | null;
+      additions: number;
+      deletions: number;
+      body: string | null;
       author: { login: string } | null;
+      labels: { nodes: { name: string }[] };
       commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+    }[];
+  };
+  openIssues: {
+    nodes: {
+      number: number;
+      title: string;
+      url: string;
+      updatedAt: string;
+      author: { login: string } | null;
+      labels: { nodes: { name: string }[] };
+      closedByPullRequestsReferences: { nodes: { number: number; state: string }[] };
     }[];
   };
 };
@@ -143,9 +169,43 @@ function toStatus(n: RepoNode): RepoStatus {
       author: p.author?.login ?? "",
       branch: p.headRefName,
       checks: checkState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
+      mergeable: mergeableOf(p.mergeable),
+      review: reviewOf(p.reviewDecision),
+      additions: p.additions,
+      deletions: p.deletions,
+      labels: p.labels.nodes.map((l) => l.name),
+      body: (p.body ?? "").slice(0, 4000),
       updated_at: p.updatedAt,
     })),
+    issues: n.openIssues.nodes.map((i) => ({
+      number: i.number,
+      title: i.title,
+      url: i.url,
+      author: i.author?.login ?? "",
+      labels: i.labels.nodes.map((l) => l.name),
+      linked_prs: i.closedByPullRequestsReferences.nodes
+        .filter((p) => p.state === "OPEN")
+        .map((p) => p.number),
+      updated_at: i.updatedAt,
+    })),
   };
+}
+
+function mergeableOf(s: string): PullSummary["mergeable"] {
+  return s === "MERGEABLE" ? "mergeable" : s === "CONFLICTING" ? "conflicting" : "unknown";
+}
+
+function reviewOf(s: string | null): PullSummary["review"] {
+  switch (s) {
+    case "APPROVED":
+      return "approved";
+    case "CHANGES_REQUESTED":
+      return "changes_requested";
+    case "REVIEW_REQUIRED":
+      return "review_required";
+    default:
+      return "none";
+  }
 }
 
 function checkState(s: string | undefined): CheckState {

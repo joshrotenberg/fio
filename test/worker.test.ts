@@ -3,6 +3,7 @@ import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { Watch } from "../src/server/watch.ts";
 import type { JobKind } from "../src/worker/kinds/types.ts";
 import { runWorker, type WorkerConfig } from "../src/worker/worker.ts";
 import { done, FakeGitHub, FakeProvider, text } from "./fakes.ts";
@@ -26,6 +27,7 @@ const echo: JobKind = {
 function harness() {
   const store = new Store(":memory:");
   const jobs = new JobStore(store.db);
+  const watch = new Watch(store.db, jobs, "josh");
   const github = new FakeGitHub([]);
   const app = createApp(store, {
     token: "t",
@@ -35,6 +37,7 @@ function harness() {
     dashboard: new DashboardCache(github, []),
     repos: [],
     jobs,
+    watch,
   });
   const cfg: WorkerConfig = {
     id: "w1",
@@ -98,5 +101,19 @@ describe("runWorker", () => {
     );
     expect(log.some((l) => l.includes("HTTP 401"))).toBe(true);
     expect(jobs.list({ status: "queued" })).toHaveLength(1);
+  });
+});
+
+describe("hermeticEnv", () => {
+  it("keeps only the allowlist and FIO_JOB_ overrides", async () => {
+    const { hermeticEnv } = await import("../src/worker/kinds/claude-code.ts");
+    const env = hermeticEnv({
+      HOME: "/h",
+      PATH: "/bin",
+      CLAUDECODE: "1",
+      ANTHROPIC_BASE_URL: "http://proxy",
+      FIO_JOB_GIT_AUTHOR_NAME: "fio",
+    });
+    expect(env).toEqual({ HOME: "/h", PATH: "/bin", GIT_AUTHOR_NAME: "fio" });
   });
 });

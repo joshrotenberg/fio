@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitHubApi } from "../src/server/github.ts";
 import { renderDashboard } from "../src/server/prompts.ts";
 import { renderConversation } from "../src/server/providers/claude-code.ts";
-import { repo } from "./fakes.ts";
+import { pull, repo } from "./fakes.ts";
 
 describe("renderConversation", () => {
   it("renders text turns and summarizes tool activity", () => {
@@ -44,22 +44,15 @@ describe("renderDashboard", () => {
       repos: [
         repo("fio", {
           pulls: [
-            {
-              number: 1,
-              title: "feat: scaffold",
-              url: "",
-              draft: true,
-              author: "josh",
-              branch: "feat/x",
-              checks: "none",
-              updated_at: "",
-            },
+            pull(1, { title: "feat: scaffold", draft: true, branch: "feat/x", checks: "none" }),
           ],
         }),
       ],
     });
     expect(out).toContain("- josh/fio: 3 open issues, 1 open PRs");
-    expect(out).toContain("#1 feat: scaffold (feat/x, draft, checks none)");
+    expect(out).toContain(
+      "PR #1 feat: scaffold (feat/x, draft, by josh, checks none, mergeable, review none, +10 -2)",
+    );
   });
 });
 
@@ -83,8 +76,32 @@ describe("GitHubApi.dashboard", () => {
             isDraft: false,
             updatedAt: "2026-10-23T11:00:00Z",
             headRefName: "fix/x",
+            mergeable: "CONFLICTING",
+            reviewDecision: "APPROVED",
+            additions: 5,
+            deletions: 1,
+            body: null,
             author: { login: "josh" },
+            labels: { nodes: [{ name: "p1" }] },
             commits: { nodes: [{ commit: { statusCheckRollup: state ? { state } : null } }] },
+          },
+        ],
+      },
+      openIssues: {
+        nodes: [
+          {
+            number: 3,
+            title: "feat: y",
+            url: "u3",
+            updatedAt: "2026-10-23T09:00:00Z",
+            author: { login: "someone" },
+            labels: { nodes: [] },
+            closedByPullRequestsReferences: {
+              nodes: [
+                { number: 7, state: "OPEN" },
+                { number: 2, state: "MERGED" },
+              ],
+            },
           },
         ],
       },
@@ -103,6 +120,12 @@ describe("GitHubApi.dashboard", () => {
       ["a", 2, "success"],
       ["b", 2, "none"],
     ]);
+    expect(repos[0]?.pulls[0]).toMatchObject({
+      mergeable: "conflicting",
+      review: "approved",
+      labels: ["p1"],
+    });
+    expect(repos[0]?.issues[0]).toMatchObject({ number: 3, author: "someone", linked_prs: [7] });
     expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer tok" });
   });
 });

@@ -107,6 +107,17 @@ in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended b
 LLM-only work). Every job ends in the same report: done, next, blockers, decisions, snippet,
 and attention items (questions, approvals, choices) answered in the Jobs panel.
 
+## Watch
+
+Every `FIO_WATCH_MINUTES` (default 10; 0 turns it off) the capo looks at the managed repos and
+turns their state into work: failing checks, conflicts, PRs to review or merge, issues with no
+PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
+become `claude-code` jobs, asks become proposals in the Watch panel with go and not-now
+buttons, skips are noted. `bb watch dry` prints the plan without recording anything; `bb
+watch` runs a tick; `bb approve <id>` approves a proposal. Jobs run with a hermetic context:
+a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
+prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
+
 ## Tasks
 
 Common operations are [babashka](https://babashka.org) tasks in `bb.edn`; `bb tasks` lists

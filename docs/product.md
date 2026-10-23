@@ -87,6 +87,46 @@ at about 150 MB/s, Linux 6.12. Capacity is not the constraint. Two things are:
 - With no swap and no limits, fio caps its own subagent concurrency and memory. `LocalRunner`
   reads the CPU count and free memory where it runs.
 
+## How work gets done
+
+Decided with the author on 2026-10-23; the rules are a starting point and will change.
+- **Most repo work runs without asking.** Issues and PRs plus the repo carry enough context.
+  The watch loop turns state into work: an open issue gets implemented, an open PR gets
+  reviewed, failing checks get fixed, conflicts get resolved, a ready PR gets merged.
+  `decide` returns act, ask, or skip with a reason, erring toward ask: contributor issues and
+  PRs, release-bearing changes, blocked items, public repos, changes touching CI, secrets or
+  deploy, large diffs, repeated failures, and issues that are not marked p1 with a small or
+  medium size all ask first; epics, research, and explorations are skipped. Asks are yes or
+  no buttons in the Watch panel, capped per tick so a backlog does not flood it.
+- **Spread the load across harnesses.** Claude and Codex are used about equally, and both
+  monthly budgets should stay alive. Round robin between the harnesses the available workers
+  can run is the starting rule; weights and budget awareness can follow.
+- **Every worker gets the same work-style rules**, kept as files under `skills/` and injected
+  into each job: conventional-commit prefixes on commits, issues, PRs and branches; an empty
+  draft PR claims the issue before implementation starts, with a body in a fixed structure
+  (summary, plan, done when, verification) kept current; formatter, linter and tests before
+  every push; no em dashes; the report fields at the end.
+- **Every PR gets a review cycle, by the other harness.** Claude builds, Codex reviews, and
+  the reverse. A PR stays a draft while it needs a review, its checks fail, it has no commits,
+  or it has conflicts; when none of those hold it is marked ready and merged, barring a
+  specific reason not to. One GitHub account cannot approve its own PR, so fio tracks review
+  state itself; a second account for the agents would make GitHub's own review state usable.
+- **Hermetic context.** A worker runs an agent with only the context the platform forces and
+  the context fio provides: a rebuilt environment from a short allowlist, no user-level
+  settings, hooks, MCP servers or memory, only the repo's own project settings and files.
+  This matters twice: a Sprite has no ambient context to lean on, and the laptop has too much.
+- **Model and effort come from a profile, not from the capo's judgment.** Each action has a
+  default profile (harness, model tier, effort): implementing an issue and reviewing a PR get
+  a strong model at high effort; fixing checks and resolving conflicts a mid tier at medium;
+  merging and other mechanical steps the cheapest tier at low; research and summaries a mid
+  tier. The profile is recorded on the job and shown in the panel, a job's input can override
+  it, and a failed attempt retries one step up. The capo is a broker, so it chooses by table
+  rather than per job; that keeps spend predictable and makes a wrong choice easy to find.
+  Open question: whether to let the capo lower a profile for trivial issues once there is a
+  record to tune against.
+- **One source of truth.** The capo's database holds the conversation, jobs, work, and later
+  the records; Sprites and the Mac are capacity.
+
 ## Table stakes
 
 - A chat with an LLM that streams replies.

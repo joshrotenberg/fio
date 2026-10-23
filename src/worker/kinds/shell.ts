@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import type { JobReport } from "../../shared/jobs.ts";
+import { hermeticEnv } from "./claude-code.ts";
 import { type JobKind, tail } from "./types.ts";
 
 const Input = z.object({
@@ -21,7 +22,11 @@ export const shell: JobKind = {
     const input = Input.parse(raw);
     const cwd = input.repo ? ctx.repoPath(input.repo) : process.cwd();
     ctx.emit({ type: "status", text: `running in ${cwd}`, data: { command: input.command } });
-    const child = spawn("sh", ["-c", input.command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("sh", ["-c", input.command], {
+      cwd,
+      env: hermeticEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const lines: string[] = [];
     const timer = setTimeout(() => child.kill(), input.timeout_s * 1000);
     ctx.signal.addEventListener("abort", () => child.kill());

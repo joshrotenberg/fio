@@ -5,3 +5,5 @@ data/
 *.log
 fio.token*
 snapshots/
+.clj-kondo/
+.lsp/

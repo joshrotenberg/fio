@@ -20,6 +20,7 @@ import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { githubTools, jobTools } from "./tools.ts";
+import type { Watch } from "./watch.ts";
 
 export type AppOptions = {
   token: string;
@@ -30,6 +31,7 @@ export type AppOptions = {
   dashboard: DashboardCache;
   repos: string[];
   jobs: JobStore;
+  watch: Watch;
   /** A running job whose worker is silent for this long goes back to the queue. */
   staleMs?: number;
 };
@@ -202,6 +204,45 @@ export function createApp(store: Store, o: AppOptions) {
   });
 
   app.get("/api/workers", (c) => c.json({ workers: o.jobs.workers() }));
+
+  // --- watch: repo state in, jobs and proposals out ---
+
+  const watchView = () => ({
+    last: o.watch.last
+      ? {
+          at: o.watch.last.at,
+          error: o.watch.last.error,
+          candidates: o.watch.last.candidates.map((c) => ({
+            repo: `${c.repo.owner}/${c.repo.name}`,
+            action: c.action,
+            number: c.number,
+            title: c.title,
+            ...c.decision,
+          })),
+        }
+      : null,
+    work: o.watch.list(),
+  });
+
+  app.get("/api/watch", (c) => c.json(watchView()));
+
+  // ?dry=1 looks without queuing or proposing anything.
+  app.post("/api/watch", async (c) => {
+    const d = await o.dashboard.get(c.req.query("refresh") === "1");
+    const touched = c.req.query("dry") === "1" ? [] : o.watch.tick(d);
+    if (c.req.query("dry") === "1") o.watch.preview(d);
+    return c.json({ touched, ...watchView() });
+  });
+
+  app.post("/api/work/:id/approve", (c) => {
+    const w = o.watch.approve(c.req.param("id"));
+    return w ? c.json(w) : c.json({ error: "not found" }, 404);
+  });
+
+  app.post("/api/work/:id/dismiss", (c) => {
+    const w = o.watch.dismiss(c.req.param("id"));
+    return w ? c.json(w) : c.json({ error: "not found" }, 404);
+  });
 
   // A worker asks for work and waits. The open request is also its heartbeat, and later
   // what keeps a Sprite capo awake.

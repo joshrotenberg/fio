@@ -85,6 +85,25 @@
                    (pp (api :post "/api/jobs" {:kind kind :project project
                                                :input (json/parse-string (or input "{}"))})))}
 
+  watch {:doc "Look at the repos and act: queue, propose, skip. `bb watch dry` only shows the plan"
+         :task (let [dry (= "dry" (first *command-line-args*))
+                     {:keys [touched last work]} (api :post (str "/api/watch?refresh=1" (when dry "&dry=1")) {})]
+                 (println (if dry "plan" "tick") "at" (str (java.time.Instant/ofEpochMilli (:at last)))
+                          (when (:error last) (str "(" (:error last) ")")))
+                 (doseq [c (:candidates last)]
+                   (println " " (:verdict c) (:action c) (str (:repo c) "#" (:number c)) (:title c) "·" (:rule c) "·" (:reason c)))
+                 (when (seq touched)
+                   (println "recorded:")
+                   (doseq [w touched] (println " " (:status w) (:action w) (str (:repo w) "#" (:number w)))))
+                 (let [open (filter (fn [w] (= "proposed" (:status w))) work)]
+                   (when (seq open)
+                     (println "proposals waiting:")
+                     (doseq [w open] (println " " (subs (:id w) 0 8) (:action w) (str (:repo w) "#" (:number w)) "·" (:reason w))))))}
+  approve {:doc "Approve a proposal: bb approve <id-prefix>"
+           :task (let [prefix (first *command-line-args*)
+                       id (->> (:work (api "/api/watch")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]
+                   (pp (api :post (str "/api/work/" id "/approve") {})))}
+
   ;; --- deploy ---
   deploy {:doc "Build, upload, install on the Sprite with backup and rollback"
           :task (shell "scripts/deploy.sh" sprite)}

@@ -34,9 +34,43 @@ export function renderDashboard(d: Dashboard): string {
     );
     for (const p of r.pulls) {
       out.push(
-        `  - #${p.number} ${p.title} (${p.branch}${p.draft ? ", draft" : ""}, checks ${p.checks})`,
+        `  - PR #${p.number} ${p.title} (${p.branch}${p.draft ? ", draft" : ""}, by ${p.author}, checks ${p.checks}, ${p.mergeable}, review ${p.review}, +${p.additions} -${p.deletions})`,
       );
     }
+    for (const i of r.issues.slice(0, 15)) {
+      out.push(
+        `  - issue #${i.number} ${i.title} (by ${i.author}${i.labels.length ? `, ${i.labels.join(" ")}` : ""}${i.linked_prs.length ? `, PR #${i.linked_prs.join(" #")}` : ""})`,
+      );
+    }
+    if (r.issues.length > 15) out.push(`  - and ${r.issues.length - 15} more issues`);
   }
   return out.join("\n");
+}
+
+/** The instruction a claude-code job gets for one piece of watched work. */
+export function workPrompt(w: {
+  repo: string;
+  action: string;
+  number: number;
+  title: string;
+  url: string;
+  reason: string;
+}): string {
+  const ref = `${w.repo}#${w.number} (${w.url}): ${w.title}`;
+  const common =
+    "Work in this checkout. Read CLAUDE.md and README.md first and follow their conventions for branches, commits, checks, and prose. Use the gh CLI for GitHub. Fetch and start from the default branch.";
+  switch (w.action) {
+    case "implement_issue":
+      return `Implement issue ${ref}.\n\n${common} Read the issue with gh. Work on a feature branch, open a draft pull request that references the issue, implement it, run the project's checks, push, and mark the PR ready when the checks pass. If the issue is unclear or too big for one PR, stop and say what you need in the attention field instead of guessing.`;
+    case "review_pr":
+      return `Review pull request ${ref}.\n\n${common} Read the PR, its diff, and its linked issue with gh. Check correctness, tests, and the repo's conventions. Post the review with gh: approve when it is ready, or request changes with specific, actionable comments. Do not merge.`;
+    case "fix_checks":
+      return `Fix the failing checks on pull request ${ref}.\n\n${common} Check out the PR branch, read the failing check output with gh, fix the cause, run the checks locally, and push to the same branch. If the failure is not caused by the PR, say so in the attention field and stop.`;
+    case "resolve_conflicts":
+      return `Resolve the merge conflicts on pull request ${ref}.\n\n${common} Check out the PR branch, merge the default branch into it, resolve conflicts preserving both intents, run the checks, and push to the same branch.`;
+    case "merge_pr":
+      return `Merge pull request ${ref}.\n\n${common} Confirm with gh that checks pass and nothing requests changes, then squash-merge it with gh and delete the branch. Report the merge commit.`;
+    default:
+      return `${w.action} on ${ref}.\n\n${common}`;
+  }
 }
