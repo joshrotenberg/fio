@@ -4,6 +4,7 @@ import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { RecordStore } from "../src/server/records.ts";
 import { Watch } from "../src/server/watch.ts";
 import type { JobKind } from "../src/worker/kinds/types.ts";
 import { runWorker, type WorkerConfig } from "../src/worker/worker.ts";
@@ -30,6 +31,7 @@ function harness() {
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
   const actions = new ActionStore(store.db);
+  const records = new RecordStore(store.db);
   const github = new FakeGitHub([]);
   const app = createApp(store, {
     token: "t",
@@ -41,6 +43,8 @@ function harness() {
     jobs,
     watch,
     actions,
+    records,
+    summarizeEvery: 0,
   });
   const cfg: WorkerConfig = {
     id: "w1",

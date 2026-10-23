@@ -9,11 +9,19 @@ export type SelfContext = {
   proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
 };
 
+export type Memory = {
+  /** The running summary of the conversation's earlier part, when some of it left the window. */
+  summary: string | null;
+  /** Records related to the person's message: title, kind, snippet. */
+  related: { id: string; kind: string; title: string; snippet: string }[];
+};
+
 export function capoSystem(o: {
   repos: string[];
   dashboard: Dashboard;
   tools: boolean;
   self?: SelfContext;
+  memory?: Memory;
 }): string {
   const lines = [
     "You are fio, a personal development agent for one person: a software developer who",
@@ -36,7 +44,27 @@ export function capoSystem(o: {
     renderDashboard(o.dashboard),
   ];
   if (o.self) lines.push("", renderSelf(o.self));
+  if (o.memory) lines.push("", renderMemory(o.memory));
   return lines.join("\n");
+}
+
+/** What the thread no longer holds verbatim, and what the records say about this message. */
+export function renderMemory(m: Memory): string {
+  const out: string[] = [];
+  if (m.summary)
+    out.push(
+      "Earlier in this conversation (summary of messages no longer shown):",
+      m.summary.trim(),
+    );
+  if (m.related.length) {
+    if (out.length) out.push("");
+    out.push(
+      "Related records (search_records and get_record for more; write_note to keep something):",
+    );
+    for (const r of m.related)
+      out.push(`- [${r.kind}] ${r.title} (${r.id.slice(0, 8)}): ${r.snippet.replace(/\s+/g, " ")}`);
+  }
+  return out.join("\n");
 }
 
 /** What fio knows about itself: the architecture, what is in force, and what went wrong lately. */

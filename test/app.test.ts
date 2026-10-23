@@ -4,6 +4,7 @@ import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { RecordStore } from "../src/server/records.ts";
 import { Watch } from "../src/server/watch.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
@@ -14,18 +15,21 @@ function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
   const actions = new ActionStore(store.db);
+  const records = new RecordStore(store.db);
   const app = createApp(store, {
     token: o.token ?? "",
     jobs,
     watch,
     actions,
+    records,
+    summarizeEvery: 0,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,
     dashboard: new DashboardCache(github, ["josh/fio", "josh/parole"]),
     repos: ["josh/fio", "josh/parole"],
   });
-  return { app, store, github, capo, jobs, actions };
+  return { app, store, github, capo, jobs, actions, records };
 }
 
 async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
@@ -328,5 +332,72 @@ describe("firstLine", () => {
       ),
     ).toBe("Invalid input: expected string");
     expect(firstLine("exit 1: boom\nmore\nlines")).toBe("exit 1: boom more lines");
+  });
+});
+
+describe("records in the turn", () => {
+  const post = (body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  it("retrieves related records into the prompt, indexes the turn, and serves search", async () => {
+    const provider = new FakeProvider([
+      [text("noted"), done()],
+      [text("ok"), done()],
+    ]);
+    const { app, records, jobs } = build({ provider });
+    records.add({
+      kind: "research",
+      title: "Tailscale serve for the PWA",
+      text: "Tailscale Serve gives HTTPS on the tailnet; the service worker needs it.",
+    });
+    await sse(
+      await app.request(
+        "/api/chat",
+        post({ text: "how do I get https for the pwa on the tailnet?" }),
+      ),
+    );
+    const system = provider.requests[0]?.system ?? "";
+    expect(system).toContain("Related records");
+    expect(system).toContain("Tailscale serve for the PWA");
+    expect(provider.requests[0]?.tools?.map((t) => t.name)).toContain("write_note");
+    // The turn's messages are indexed and searchable, and a finished job's report too.
+    expect(records.list({ kind: "message" }).map((r) => r.text)).toEqual([
+      "noted",
+      "how do I get https for the pwa on the tailnet?",
+    ]);
+    const j = jobs.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} });
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["shell"],
+      credentials: [],
+      repos: [],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(j.id, {
+      result: {
+        done: "ran the checks, all green",
+        next: "",
+        blockers: "",
+        decisions: "kept the old config",
+        snippet: "",
+        attention: [],
+        artifacts: { commits: [], prs: [], files: [] },
+      },
+    });
+    expect(records.search("checks green").map((h) => h.kind)).toEqual(["job_report"]);
+    const res = await (await app.request("/api/records?q=tailscale")).json();
+    expect(res.records.map((r: { title: string }) => r.title)).toEqual([
+      "Tailscale serve for the PWA",
+    ]);
+    expect(res.total).toBe(4);
+    const status = await (await app.request("/api/status")).json();
+    expect(status).toMatchObject({ records: 4, summarized: 0 });
   });
 });

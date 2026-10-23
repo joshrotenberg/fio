@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import type { Dashboard, RepoStatus, Status } from "../../shared/schema.ts";
 import type { JobsView, WatchView } from "../lib/api.ts";
 import { JobsPanel } from "./JobsPanel.tsx";
+import { RecordsPanel } from "./RecordsPanel.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
 /** The status column: facts about where things stand, modeled on the Claude Code sidebar. */
@@ -47,6 +48,11 @@ export function Panels({
               ["Messages", String(status.messages)],
               ["Tokens", `about ${formatTokens(status.context_tokens)}`],
               [
+                "Summarized",
+                status.summarized ? `up to message ${status.summarized}` : "nothing yet",
+              ],
+              ["Records", String(status.records)],
+              [
                 "Providers",
                 status.providers
                   .filter((p) => p.configured)
@@ -73,6 +79,9 @@ export function Panels({
         }
       >
         {dashboard ? <Repos dashboard={dashboard} /> : <Muted>Loading</Muted>}
+      </Panel>
+      <Panel title="Records">
+        {status ? <RecordsPanel total={status.records} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel title="Watch">
         {watch ? <WatchPanel view={watch} onChange={onRefresh} /> : <Muted>Loading</Muted>}

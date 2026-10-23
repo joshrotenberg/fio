@@ -7,6 +7,7 @@ import { Store } from "./db.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
+import { RecordStore } from "./records.ts";
 import { Sprites } from "./sprites.ts";
 import { Watch } from "./watch.ts";
 
@@ -34,6 +35,7 @@ const dashboard = new DashboardCache(github, repos);
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const watch = new Watch(store.db, jobs, me);
 const actions = new ActionStore(store.db);
+const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -57,7 +59,9 @@ const app = createApp(store, {
   jobs,
   watch,
   actions,
+  records,
   sprites,
+  summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
   distDir: existsSync(dist) ? dist : undefined,
 });

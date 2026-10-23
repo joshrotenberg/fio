@@ -115,6 +115,13 @@
                        id (->> (:work (api "/api/watch")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]
                    (pp (api :post (str "/api/work/" id "/approve") {})))}
 
+  search {:doc "Search fio's records (notes, research, reports, messages, summaries): bb search sprite wake"
+          :task (doseq [r (:records (api (str "/api/records?limit=20&q=" (java.net.URLEncoder/encode (str/join " " *command-line-args*) "UTF-8"))))]
+                  (println (subs (:id r) 0 8) (:kind r) (:title r) "·" (str/replace (:snippet r) (re-pattern "\\s+") " ")))}
+  notes {:doc "Recent notes and research"
+         :task (doseq [k ["note" "research"] r (:records (api (str "/api/records?limit=20&kind=" k)))]
+                 (println (subs (:id r) 0 8) (:kind r) (:title r) (when (seq (:tags r)) (str "[" (str/join " " (:tags r)) "]"))))}
+
   ;; --- deploy ---
   deploy {:doc "Build, upload, install on the Sprite with backup and rollback"
           :task (shell "scripts/deploy.sh" sprite)}

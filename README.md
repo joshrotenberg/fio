@@ -132,6 +132,16 @@ effort setting, or `FIO_CODEX_MODELS="strong=...,mid=...,cheap=..."`). A job's i
 override the profile, a retry after a failure moves one step up, and the Jobs panel shows it. Every job ends in the same report: done, next, blockers, decisions, snippet,
 and attention items (questions, approvals, choices) answered in the Jobs panel.
 
+## Records and memory
+
+Everything fio keeps is one table with a full-text index: notes and research it writes
+(`write_note`, also saved as Markdown under `data/outputs/notes`), every job's report, the
+conversation's messages, and summaries. The capo searches it as a tool, and before each turn
+the person's message is searched so related records land in the prompt. When the conversation
+outgrows the context window, a summary of the earlier part is kept as a record and shown to
+the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
+messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+
 ## Places
 
 The Mac is a worker, not the host: it connects out to the capo and holds a long-poll open,
