@@ -47,7 +47,6 @@ function harness() {
     url: "http://capo",
     token: "t",
     place: "local",
-    reposDir: "/nonexistent",
     dataDir: "/nonexistent",
     maxJobs: 2,
     credentials: ["gh"],
@@ -57,7 +56,15 @@ function harness() {
   };
   const fetch = ((url: string, init?: RequestInit) =>
     app.request(url.replace("http://capo", ""), init)) as typeof globalThis.fetch;
-  return { app, jobs, cfg, fetch };
+  const released: [string, string, boolean | undefined][] = [];
+  const checkouts = {
+    worktree: async (repo: string, jobId: string) => `/wt/${repo}/${jobId}`,
+    release: async (repo: string, jobId: string, failed?: boolean) => {
+      released.push([repo, jobId, failed]);
+    },
+    cacheEnv: (repo: string) => ({ CARGO_TARGET_DIR: `/cache/${repo}/target` }),
+  };
+  return { app, jobs, cfg, fetch, checkouts, released };
 }
 
 describe("runWorker", () => {
@@ -74,7 +81,7 @@ describe("runWorker", () => {
     const log: string[] = [];
     const n = await runWorker(
       cfg,
-      { kinds: [echo], fetch, log: (l) => log.push(l) },
+      { kinds: [echo], fetch, checkouts: harness().checkouts, log: (l) => log.push(l) },
       { stopWhenIdle: true },
     );
     expect(n).toBe(2);
@@ -100,7 +107,7 @@ describe("runWorker", () => {
     setTimeout(() => abort.abort(), 50);
     await runWorker(
       { ...cfg, token: "wrong" },
-      { kinds: [echo], fetch, log: (l) => log.push(l) },
+      { kinds: [echo], fetch, checkouts: harness().checkouts, log: (l) => log.push(l) },
       { signal: abort.signal },
     );
     expect(log.some((l) => l.includes("HTTP 401"))).toBe(true);
@@ -153,5 +160,58 @@ describe("codexEvent", () => {
     ).toEqual({
       usage: { input_tokens: 10, output_tokens: 2, cached_input_tokens: 8 },
     });
+  });
+});
+
+describe("worktrees per job", () => {
+  it("prepares a worktree for each repo the job needs, passes cache env, and releases it with the outcome", async () => {
+    const { jobs, cfg, fetch, checkouts, released } = harness();
+    const seen: { path: string; env: Record<string, string> }[] = [];
+    const kind: JobKind = {
+      name: "look",
+      needs: (input) => ({ repos: [String(input.repo)] }),
+      async run(input, ctx) {
+        seen.push({ path: ctx.repoPath(String(input.repo)), env: ctx.env });
+        if (input.fail) throw new Error("nope");
+        return {
+          done: "looked",
+          next: "",
+          blockers: "",
+          decisions: "",
+          snippet: "",
+          attention: [],
+        };
+      },
+    };
+    const ok = jobs.enqueue({
+      project: "josh/fio",
+      kind: "look",
+      input: { repo: "josh/fio" },
+      needs: {},
+    });
+    const bad = jobs.enqueue({
+      project: "josh/fio",
+      kind: "look",
+      input: { repo: "josh/fio", fail: true },
+      needs: {},
+    });
+    jobs.enqueue({ project: "x", kind: "look", input: { repo: "other/repo" }, needs: {} });
+    await runWorker(
+      { ...cfg, repos: ["josh/fio"] },
+      { kinds: [kind], fetch, checkouts },
+      { stopWhenIdle: true },
+    );
+    expect(seen[0]).toEqual({
+      path: `/wt/josh/fio/${ok.id}`,
+      env: { CARGO_TARGET_DIR: "/cache/josh/fio/target" },
+    });
+    expect(released).toEqual([
+      ["josh/fio", ok.id, false],
+      ["josh/fio", bad.id, true],
+    ]);
+    expect(jobs.get(bad.id)?.status).toBe("failed");
+    expect(jobs.list({ status: "failed" }).map((j) => j.error)).toContain(
+      "repo other/repo is not one this worker handles",
+    );
   });
 });

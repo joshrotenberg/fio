@@ -63,8 +63,10 @@
   start {:doc "Build and serve the app and API on :8080 (PORT to change), data in ./data"
          :task (do (shell "npm run build") (shell "npm start"))}
 
-  worker {:doc "Run a worker on this machine against the target: claims jobs, runs them, reports back"
-          :task (shell {:extra-env {"FIO_URL" url}} "npm run worker")}
+  worker {:doc "Run a worker on this machine against the target; `bb worker clean` prunes worktrees and caches"
+          :task (if (= "clean" (first *command-line-args*))
+                  (shell {:extra-env {"FIO_URL" url}} "npm run worker -- clean")
+                  (shell {:extra-env {"FIO_URL" url}} "npm run worker"))}
   jobs {:doc "The queue: running, queued, then finished jobs, and the workers"
         :task (let [{:keys [jobs workers]} (api "/api/jobs?limit=30")]
                 (doseq [w workers]

@@ -76,7 +76,7 @@ export const claudeCode: JobKind = {
     ctx.emit({ type: "status", text: `claude in ${cwd}`, data: {} });
     const child = spawn("claude", args, {
       cwd,
-      env: hermeticEnv(),
+      env: { ...hermeticEnv(), ...ctx.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     ctx.signal.addEventListener("abort", () => child.kill());

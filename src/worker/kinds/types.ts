@@ -9,6 +9,8 @@ export type KindContext = {
   dataDir: string;
   /** The work-style rules every agent gets, from skills/ in the fio checkout. */
   rules: string;
+  /** Extra environment for the job's processes: build caches outside the worktree. */
+  env: Record<string, string>;
 };
 
 /** One kind of work a worker can do. The input shape is the kind's own; the report is shared. */

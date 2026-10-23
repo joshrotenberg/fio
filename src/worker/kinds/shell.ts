@@ -24,7 +24,7 @@ export const shell: JobKind = {
     ctx.emit({ type: "status", text: `running in ${cwd}`, data: { command: input.command } });
     const child = spawn("sh", ["-c", input.command], {
       cwd,
-      env: hermeticEnv(),
+      env: { ...hermeticEnv(), ...ctx.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const lines: string[] = [];
