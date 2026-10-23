@@ -35,10 +35,10 @@ fragment RepoFields on Repository {
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName mergeable reviewDecision additions deletions body
+      number title url isDraft updatedAt headRefName headRefOid mergeable reviewDecision additions deletions body
       author { login }
       labels(first: 10) { nodes { name } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
     }
   }
   openIssues: issues(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
@@ -66,6 +66,7 @@ type RepoNode = {
       isDraft: boolean;
       updatedAt: string;
       headRefName: string;
+      headRefOid: string;
       mergeable: string;
       reviewDecision: string | null;
       additions: number;
@@ -73,7 +74,10 @@ type RepoNode = {
       body: string | null;
       author: { login: string } | null;
       labels: { nodes: { name: string }[] };
-      commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+      commits: {
+        totalCount: number;
+        nodes: { commit: { statusCheckRollup: { state: string } | null } }[];
+      };
     }[];
   };
   openIssues: {
@@ -175,6 +179,8 @@ function toStatus(n: RepoNode): RepoStatus {
       deletions: p.deletions,
       labels: p.labels.nodes.map((l) => l.name),
       body: (p.body ?? "").slice(0, 4000),
+      commits: p.commits.totalCount,
+      head_sha: p.headRefOid,
       updated_at: p.updatedAt,
     })),
     issues: n.openIssues.nodes.map((i) => ({

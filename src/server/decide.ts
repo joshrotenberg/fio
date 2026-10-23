@@ -9,8 +9,10 @@ import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts"
 export const ACTIONS = [
   "implement_issue",
   "review_pr",
+  "address_review",
   "fix_checks",
   "resolve_conflicts",
+  "ready_pr",
   "merge_pr",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -61,7 +63,10 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       reason: "the title or body says it waits on something",
     };
   }
-  if (pull?.draft && action !== "fix_checks" && action !== "resolve_conflicts") {
+  if (
+    pull?.draft &&
+    !["fix_checks", "resolve_conflicts", "review_pr", "address_review", "ready_pr"].includes(action)
+  ) {
     return { verdict: "skip", rule: "draft", reason: "still a draft" };
   }
   if (ctx.failed_attempts >= 1) {
@@ -78,10 +83,10 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   ) {
     return { verdict: "ask", rule: "release", reason: "looks release-bearing" };
   }
-  if (!ctx.repo.private && action !== "review_pr") {
+  if (!ctx.repo.private && action !== "review_pr" && action !== "ready_pr") {
     return { verdict: "ask", rule: "public-repo", reason: "public repo" };
   }
-  if (REACH_TEXT.test(text) && action !== "review_pr") {
+  if (REACH_TEXT.test(text) && action !== "review_pr" && action !== "ready_pr") {
     return { verdict: "ask", rule: "reach", reason: "touches CI, secrets, deploy, or permissions" };
   }
   if (pull && pull.additions + pull.deletions > LARGE_DIFF && action === "merge_pr") {
@@ -120,7 +125,9 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       break;
     }
     case "fix_checks":
-    case "resolve_conflicts": {
+    case "resolve_conflicts":
+    case "address_review":
+    case "ready_pr": {
       if (!pull) return { verdict: "skip", rule: "no-pr", reason: "no PR given" };
       if (!own(pull.author)) {
         return { verdict: "ask", rule: "contributor-pr", reason: `PR by ${pull.author}` };

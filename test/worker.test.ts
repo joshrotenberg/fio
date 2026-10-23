@@ -50,6 +50,7 @@ function harness() {
     credentials: ["gh"],
     repos: [],
     waitMs: 10,
+    rules: "Be brief.",
   };
   const fetch = ((url: string, init?: RequestInit) =>
     app.request(url.replace("http://capo", ""), init)) as typeof globalThis.fetch;
@@ -115,5 +116,39 @@ describe("hermeticEnv", () => {
       FIO_JOB_GIT_AUTHOR_NAME: "fio",
     });
     expect(env).toEqual({ HOME: "/h", PATH: "/bin", GIT_AUTHOR_NAME: "fio" });
+  });
+});
+
+describe("codexEvent", () => {
+  it("reduces JSONL events to progress, text, and usage", async () => {
+    const { codexEvent } = await import("../src/worker/kinds/codex.ts");
+    expect(codexEvent("not json")).toBeNull();
+    expect(codexEvent(JSON.stringify({ type: "thread.started" }))).toBeNull();
+    expect(
+      codexEvent(
+        JSON.stringify({
+          type: "item.completed",
+          item: { type: "command_execution", command: "ls -la" },
+        }),
+      ),
+    ).toEqual({ progress: "shell ls -la" });
+    expect(
+      codexEvent(
+        JSON.stringify({
+          type: "item.completed",
+          item: { type: "agent_message", text: '{"done":"x"}' },
+        }),
+      ),
+    ).toEqual({ text: '{"done":"x"}' });
+    expect(
+      codexEvent(
+        JSON.stringify({
+          type: "turn.completed",
+          usage: { input_tokens: 10, output_tokens: 2, cached_input_tokens: 8 },
+        }),
+      ),
+    ).toEqual({
+      usage: { input_tokens: 10, output_tokens: 2, cached_input_tokens: 8 },
+    });
   });
 });

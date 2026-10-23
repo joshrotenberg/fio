@@ -15,6 +15,7 @@ import { type ChatEvent, ChatRequest, type Status } from "../shared/schema.ts";
 import { runCapo } from "./agents/capo.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
+import { monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
@@ -153,7 +154,12 @@ export function createApp(store: Store, o: AppOptions) {
       })
       .safeParse(c.req.query());
     if (!q.success) return c.json({ error: q.error.message }, 400);
-    return c.json({ jobs: o.jobs.list(q.data), workers: o.jobs.workers() });
+    return c.json({
+      jobs: o.jobs.list(q.data),
+      workers: o.jobs.workers(),
+      usage: o.jobs.harnessUsage(monthStart()),
+      harnesses: o.jobs.availableHarnesses(),
+    });
   });
 
   app.post("/api/jobs", async (c) => {

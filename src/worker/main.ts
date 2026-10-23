@@ -20,6 +20,16 @@ function findRepos(dir: string): string[] {
   return out.sort();
 }
 
+/** Every Markdown file under skills/, joined, so each harness gets the same rules. */
+function loadRules(dir: string): string {
+  if (!existsSync(dir)) return "";
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => readFileSync(join(dir, f), "utf8").trim())
+    .join("\n\n");
+}
+
 function has(cmd: string, args: string[]): boolean {
   try {
     execFileSync(cmd, args, { stdio: "ignore" });
@@ -36,6 +46,7 @@ const reposDir = resolve(process.env.FIO_REPOS_DIR ?? join(homedir(), "Code/gith
 const credentials = [
   ...(has("gh", ["auth", "token"]) ? ["gh"] : []),
   ...(has("claude", ["--version"]) ? ["claude"] : []),
+  ...(has("codex", ["--version"]) ? ["codex"] : []),
   ...(process.env.ANTHROPIC_API_KEY || existsSync(join(dataDir, "anthropic.key"))
     ? ["anthropic"]
     : []),
@@ -53,6 +64,7 @@ const cfg: WorkerConfig = {
   credentials,
   repos: findRepos(reposDir),
   waitMs: 25_000,
+  rules: loadRules(join(root, "skills")),
 };
 
 const abort = new AbortController();

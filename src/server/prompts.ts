@@ -63,7 +63,11 @@ export function workPrompt(w: {
     case "implement_issue":
       return `Implement issue ${ref}.\n\n${common} Read the issue with gh. Work on a feature branch, open a draft pull request that references the issue, implement it, run the project's checks, push, and mark the PR ready when the checks pass. If the issue is unclear or too big for one PR, stop and say what you need in the attention field instead of guessing.`;
     case "review_pr":
-      return `Review pull request ${ref}.\n\n${common} Read the PR, its diff, and its linked issue with gh. Check correctness, tests, and the repo's conventions. Post the review with gh: approve when it is ready, or request changes with specific, actionable comments. Do not merge.`;
+      return `Review pull request ${ref}.\n\n${common} Read the PR, its diff, and its linked issue with gh. Check correctness, tests, and the repo's conventions. Post the review as a comment review with gh (one account cannot approve its own PR; fio records the verdict itself). Then make the first line of your report's done field exactly "VERDICT: approve" when it is ready to merge, or "VERDICT: changes" when it needs work, followed by the summary. Do not merge, do not push to the branch.`;
+    case "address_review":
+      return `Address the review on pull request ${ref}.\n\n${common} Check out the PR branch, read the latest review comments with gh, make the changes they ask for or answer them in a comment when they are wrong, run the checks, push to the same branch, and update the PR body.`;
+    case "ready_pr":
+      return `Mark pull request ${ref} ready for review.\n\n${common} Confirm with gh that the branch has commits, the checks pass, there are no conflicts, and the body is current and ends with its "Built by fio" line. Then mark it ready with gh. Do not merge.`;
     case "fix_checks":
       return `Fix the failing checks on pull request ${ref}.\n\n${common} Check out the PR branch, read the failing check output with gh, fix the cause, run the checks locally, and push to the same branch. If the failure is not caused by the PR, say so in the attention field and stop.`;
     case "resolve_conflicts":

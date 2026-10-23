@@ -6,15 +6,22 @@ import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
 import { pull, repo } from "./fakes.ts";
 
+const queuedHarness = (jobs: JobStore) => jobs.list({ status: "queued" }).map((j) => j.harness);
 const dash = (repos: Dashboard["repos"]): Dashboard => ({ repos, fetched_at: 1, error: null });
+const noDeps = {
+  me: "josh",
+  activeJobs: () => 0,
+  failedAttempts: () => 0,
+  harnesses: ["claude-code", "codex"] as ("claude-code" | "codex")[],
+};
 
 const fio = repo("fio", {
   pulls: [
     pull(1, { mergeable: "conflicting" }),
     pull(2, { checks: "failure" }),
-    pull(3),
+    pull(3, { body: "Built by fio (claude-code)" }),
     pull(4, { review: "approved", author: "ann" }),
-    pull(5, { draft: true }),
+    pull(5, { draft: true, body: "Built by fio (claude-code)" }),
   ],
   issues: [
     {
@@ -76,18 +83,77 @@ const fio = repo("fio", {
 
 describe("plan", () => {
   it("lists one candidate per PR and per issue without a PR", () => {
-    const out = plan(dash([fio]), { me: "josh", activeJobs: () => 0, failedAttempts: () => 0 });
-    expect(out.map((c) => [c.action, c.number, c.decision.verdict])).toEqual([
-      ["resolve_conflicts", 1, "act"],
-      ["fix_checks", 2, "act"],
-      ["review_pr", 3, "act"],
-      ["merge_pr", 4, "ask"],
-      ["implement_issue", 6, "act"],
-      ["implement_issue", 10, "skip"],
-      ["implement_issue", 11, "ask"],
-      ["implement_issue", 9, "ask"],
-      ["implement_issue", 8, "ask"],
+    const reviews: Record<string, "approve" | "changes"> = {
+      "4:sha4": "approve",
+      "5:sha5": "changes",
+    };
+    const out = plan(dash([fio]), {
+      me: "josh",
+      activeJobs: () => 0,
+      failedAttempts: () => 0,
+      reviewOf: (_repo, n, sha) => {
+        const v = reviews[`${n}:${sha}`];
+        return v
+          ? { repo: "josh/fio", number: n, sha, harness: "codex", verdict: v, job_id: "j", at: 1 }
+          : undefined;
+      },
+      harnesses: ["claude-code", "codex"],
+    });
+    // PR 3 was built by claude-code, so codex reviews it; PR 4 is reviewed and approved, so it merges
+    // (and asks, being a contributor's); PR 5 is a draft with a review asking for changes.
+    expect(out.map((c) => [c.action, c.number, c.decision.verdict, c.harness])).toEqual([
+      ["resolve_conflicts", 1, "act", null],
+      ["fix_checks", 2, "act", null],
+      ["review_pr", 3, "act", "codex"],
+      ["merge_pr", 4, "ask", null],
+      ["address_review", 5, "act", "claude-code"],
+      ["implement_issue", 6, "act", null],
+      ["implement_issue", 10, "skip", null],
+      ["implement_issue", 11, "ask", null],
+      ["implement_issue", 9, "ask", null],
+      ["implement_issue", 8, "ask", null],
     ]);
+  });
+
+  it("walks a PR through review, ready, and merge", () => {
+    const base = pull(7, { draft: true, body: "Built by fio (codex)" });
+    const none = plan(dash([repo("fio", { pulls: [base] })]), {
+      ...noDeps,
+      reviewOf: () => undefined,
+    });
+    expect(none.map((c) => [c.action, c.harness])).toEqual([["review_pr", "claude-code"]]);
+    const approved = {
+      repo: "josh/fio",
+      number: 7,
+      sha: "sha7",
+      harness: "claude-code",
+      verdict: "approve" as const,
+      job_id: "j",
+      at: 1,
+    };
+    const ready = plan(dash([repo("fio", { pulls: [base] })]), {
+      ...noDeps,
+      reviewOf: () => approved,
+    });
+    expect(ready.map((c) => [c.action, c.harness])).toEqual([["ready_pr", "codex"]]);
+    const merge = plan(dash([repo("fio", { pulls: [{ ...base, draft: false }] })]), {
+      ...noDeps,
+      reviewOf: () => approved,
+    });
+    expect(merge.map((c) => [c.action, c.decision.verdict])).toEqual([["merge_pr", "act"]]);
+    // A new head commit invalidates the review.
+    const moved = plan(dash([repo("fio", { pulls: [{ ...base, head_sha: "sha8" }] })]), {
+      ...noDeps,
+      reviewOf: (_r, _n, sha) => (sha === "sha7" ? approved : undefined),
+    });
+    expect(moved.map((c) => c.action)).toEqual(["review_pr"]);
+    // No commits yet: nothing to do.
+    expect(
+      plan(dash([repo("fio", { pulls: [{ ...base, commits: 0 }] })]), {
+        ...noDeps,
+        reviewOf: () => undefined,
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -101,11 +167,12 @@ describe("Watch.tick", () => {
     // Asks are capped at three per repo per tick, highest priority first; skips are noted once.
     expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
       ["resolve_conflicts", 1, "queued"],
-      ["merge_pr", 4, "proposed"],
       ["implement_issue", 10, "skipped"],
       ["implement_issue", 11, "proposed"],
       ["implement_issue", 9, "proposed"],
+      ["implement_issue", 8, "proposed"],
     ]);
+    expect(queuedHarness(jobs)).toEqual(["claude-code"]);
     const queued = jobs.list({ status: "queued" });
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({
@@ -122,22 +189,26 @@ describe("Watch.tick", () => {
 
     // Approving a proposal queues a job; dismissing closes it; a later tick does not re-propose while open.
     const proposed = w.list().filter((x) => x.status === "proposed");
-    const merge = proposed.find((x) => x.action === "merge_pr");
-    const approved = w.approve(merge?.id ?? "");
+    const eleven = proposed.find((x) => x.number === 11);
+    const approved = w.approve(eleven?.id ?? "");
     expect(approved?.status).toBe("queued");
-    expect(jobs.list({ status: "queued" })).toHaveLength(2);
-    for (const x of proposed.filter((x) => x.action !== "merge_pr"))
+    // Round robin: the second agent job this month goes to codex.
+    expect(
+      jobs
+        .list({ status: "queued" })
+        .map((j) => j.harness)
+        .sort(),
+    ).toEqual(["claude-code", "codex"]);
+    for (const x of proposed.filter((x) => x.number !== 11))
       expect(w.dismiss(x.id)?.status).toBe("dismissed");
-    // With the proposals closed, the next tick proposes the remaining ask.
-    expect(w.tick(dash([fio]), 2500).map((x) => [x.action, x.number, x.status])).toEqual([
-      ["implement_issue", 8, "proposed"],
-    ]);
+    // With the proposals closed, nothing is left to propose: the dismissed ones hold for a week.
+    expect(w.tick(dash([fio]), 2500)).toEqual([]);
 
     // When the job finishes, the work row follows it, and the item is a fresh candidate again.
     const mac = {
       place: "local" as const,
-      kinds: ["claude-code"],
-      credentials: ["gh", "claude"],
+      kinds: ["claude-code", "codex"],
+      credentials: ["gh", "claude", "codex"],
       repos: ["josh/fio"],
       max_jobs: 2,
       running: 0,
@@ -145,18 +216,16 @@ describe("Watch.tick", () => {
       free_mb: 1,
       wait_ms: 0,
     };
-    const firstJob = jobs.claim("mac", mac);
-    const mergeJob = jobs.claim("mac", { ...mac, running: 1 });
-    expect([firstJob?.id, mergeJob?.id]).toEqual([
-      jobs.list().find((j) => String(j.input.prompt).includes("#1"))?.id,
-      approved?.job_id,
-    ]);
-    jobs.finish(mergeJob?.id ?? "", { error: "could not" });
+    const claimed = [jobs.claim("mac", mac), jobs.claim("mac", { ...mac, running: 1 })];
+    const firstJob = claimed.find((j) => String(j?.input.prompt).includes("#1"));
+    const elevenJob = claimed.find((j) => j?.id === approved?.job_id);
+    expect(firstJob && elevenJob).toBeTruthy();
+    jobs.finish(elevenJob?.id ?? "", { error: "could not" });
     expect(w.get(approved?.id ?? "")?.status).toBe("failed");
     const again = w.tick(dash([fio]), 3000);
     expect(again.map((x) => [x.action, x.number, x.rule])).toContainEqual([
-      "merge_pr",
-      4,
+      "implement_issue",
+      11,
       "failed-before",
     ]);
 
@@ -164,5 +233,46 @@ describe("Watch.tick", () => {
     jobs.finish(firstJob?.id ?? "", { result: JobResult.parse({ done: "resolved" }) });
     const third = w.tick(dash([{ ...fio, pulls: fio.pulls.slice(1) }]), 4000);
     expect(third.map((x) => [x.action, x.status])).toEqual([["fix_checks", "queued"]]);
+  });
+
+  it("records a review verdict from a finished review job and uses it on the next tick", () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const pr = pull(3, { draft: true, body: "Built by fio (claude-code)" });
+    const state = dash([repo("fio", { pulls: [pr] })]);
+    const [review] = w.tick(state, 1000);
+    expect(review).toMatchObject({
+      action: "review_pr",
+      harness: "codex",
+      status: "queued",
+      sha: "sha3",
+    });
+    const job = jobs.get(review?.job_id ?? "");
+    expect(job).toMatchObject({
+      kind: "codex",
+      harness: "codex",
+      needs: { credentials: ["gh", "codex"] },
+    });
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["codex"],
+      credentials: ["gh", "codex"],
+      repos: ["josh/fio"],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(job?.id ?? "", {
+      result: JobResult.parse({ done: "VERDICT: approve\nLooks right." }),
+    });
+    expect(w.reviewOf("josh/fio", 3, "sha3")).toMatchObject({
+      verdict: "approve",
+      harness: "codex",
+    });
+    const [ready] = w.tick(state, 2000);
+    expect(ready).toMatchObject({ action: "ready_pr", harness: "claude-code", status: "queued" });
   });
 });

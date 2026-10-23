@@ -7,6 +7,8 @@ export type KindContext = {
   /** Absolute path of a repo checkout on this machine, or throws when it is not here. */
   repoPath: (repo: string) => string;
   dataDir: string;
+  /** The work-style rules every agent gets, from skills/ in the fio checkout. */
+  rules: string;
 };
 
 /** One kind of work a worker can do. The input shape is the kind's own; the report is shared. */

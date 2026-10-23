@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   kind TEXT NOT NULL,
   input TEXT NOT NULL,
   needs TEXT NOT NULL,
+  harness TEXT,
   status TEXT NOT NULL,
   place TEXT,
   worker TEXT,
@@ -54,6 +55,7 @@ type JobRow = {
   kind: string;
   input: string;
   needs: string;
+  harness: string | null;
   status: JobStatus;
   place: Job["place"];
   worker: string | null;
@@ -84,14 +86,20 @@ export class JobStore {
     this.db = db;
     this.db.exec(SCHEMA);
     this.events.setMaxListeners(100);
+    // Databases from before the harness column.
+    const cols = this.db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "harness"))
+      this.db.exec("ALTER TABLE jobs ADD COLUMN harness TEXT");
   }
 
   enqueue(input: JobInput, now = Date.now()): Job {
     const id = randomUUID();
+    const harness =
+      input.harness ?? (input.kind === "claude-code" || input.kind === "codex" ? input.kind : null);
     this.db
       .prepare(
-        `INSERT INTO jobs (id, project, kind, input, needs, status, created_at)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
+        `INSERT INTO jobs (id, project, kind, input, needs, harness, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
       )
       .run(
         id,
@@ -99,6 +107,7 @@ export class JobStore {
         input.kind,
         JSON.stringify(input.input),
         JSON.stringify(input.needs),
+        harness,
         now,
       );
     const job = this.get(id);
@@ -240,6 +249,29 @@ export class JobStore {
       .run(id, JSON.stringify(info), now);
   }
 
+  /** Jobs per harness since `since`, for round robin and the panel. */
+  harnessUsage(since: number): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT harness, COUNT(*) AS n FROM jobs WHERE harness IS NOT NULL AND created_at >= ? GROUP BY harness",
+      )
+      .all(since) as { harness: string; n: number }[];
+    return Object.fromEntries(rows.map((r) => [r.harness, r.n]));
+  }
+
+  /** Harnesses some worker seen in the last `freshMs` can run. */
+  availableHarnesses(freshMs = 120_000, now = Date.now()): string[] {
+    const creds = new Set(
+      this.workers()
+        .filter((w) => now - w.last_seen < freshMs)
+        .flatMap((w) => w.credentials),
+    );
+    const out: string[] = [];
+    if (creds.has("claude")) out.push("claude-code");
+    if (creds.has("codex")) out.push("codex");
+    return out;
+  }
+
   workers(): WorkerInfo[] {
     const rows = this.db.prepare("SELECT * FROM workers ORDER BY id").all() as {
       id: string;
@@ -257,6 +289,7 @@ function fromRow(r: JobRow): Job {
     kind: r.kind,
     input: JSON.parse(r.input),
     needs: JSON.parse(r.needs),
+    harness: r.harness,
     status: r.status,
     place: r.place,
     worker: r.worker,

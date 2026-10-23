@@ -27,7 +27,12 @@ export function App() {
   const [authFailed, setAuthFailed] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
-  const [jobs, setJobs] = useState<{ jobs: Job[]; workers: WorkerInfo[] } | null>(null);
+  const [jobs, setJobs] = useState<{
+    jobs: Job[];
+    workers: WorkerInfo[];
+    usage: Record<string, number>;
+    harnesses: string[];
+  } | null>(null);
   const [watch, setWatch] = useState<WatchView | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sheet, setSheet] = useState(false);

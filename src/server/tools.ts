@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JobInput } from "../shared/jobs.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
+import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import type { ToolSpec } from "./providers/types.ts";
 
@@ -159,10 +160,21 @@ export function jobTools(jobs: JobStore): Tool[] {
   return [
     tool(
       "enqueue_job",
-      "Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), claude-code (input: {repo, prompt}), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude), isolation.",
+      "Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), isolation.",
       JobInput,
       async (input) => {
-        const j = jobs.enqueue(input);
+        let kind = input.kind;
+        if (kind === "agent") {
+          const live = jobs.availableHarnesses() as Harness[];
+          kind =
+            chooseHarness(live.length ? live : [...HARNESSES], jobs.harnessUsage(monthStart())) ??
+            "claude-code";
+        }
+        const j = jobs.enqueue({
+          ...input,
+          kind,
+          harness: kind === "claude-code" || kind === "codex" ? kind : null,
+        });
         return { id: j.id, status: j.status, kind: j.kind, project: j.project };
       },
     ),

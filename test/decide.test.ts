@@ -78,7 +78,8 @@ describe("decide", () => {
       "ask",
       "large-diff",
     ],
-    ["draft review", "review_pr", { pull: pull(1, { draft: true }) }, "skip", "draft"],
+    ["draft review", "review_pr", { pull: pull(1, { draft: true }) }, "act", "default"],
+    ["draft merge", "merge_pr", { pull: pull(1, { draft: true }) }, "skip", "draft"],
     ["draft fix checks", "fix_checks", { pull: pull(1, { draft: true }) }, "act", "default"],
     ["contributor PR review", "review_pr", { pull: pull(1, { author: "ann" }) }, "act", "default"],
     [
