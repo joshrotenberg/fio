@@ -1,24 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
+import { Checkouts } from "./checkouts.ts";
 import { KINDS } from "./kinds/index.ts";
 import { runWorker, type WorkerConfig } from "./worker.ts";
-
-/** Repos checked out under the repos dir, as owner/name. */
-function findRepos(dir: string): string[] {
-  const out: string[] = [];
-  if (!existsSync(dir)) return out;
-  for (const owner of readdirSync(dir, { withFileTypes: true })) {
-    if (!owner.isDirectory() || owner.name.startsWith(".")) continue;
-    for (const repo of readdirSync(join(dir, owner.name), { withFileTypes: true })) {
-      if (repo.isDirectory() && existsSync(join(dir, owner.name, repo.name, ".git"))) {
-        out.push(`${owner.name}/${repo.name}`);
-      }
-    }
-  }
-  return out.sort();
-}
 
 /** Every Markdown file under skills/, joined, so each harness gets the same rules. */
 function loadRules(dir: string): string {
@@ -42,7 +28,42 @@ function has(cmd: string, args: string[]): boolean {
 const root = resolve(import.meta.dirname, "../..");
 const dataDir = resolve(process.env.FIO_DATA ?? join(root, "data"));
 const tokenFile = join(dataDir, "fio.token");
-const reposDir = resolve(process.env.FIO_REPOS_DIR ?? join(homedir(), "Code/github.com"));
+const workDir = resolve(process.env.FIO_WORK_DIR ?? join(dataDir, "work"));
+const url = process.env.FIO_URL ?? `http://localhost:${process.env.PORT ?? 8080}`;
+const token =
+  process.env.FIO_TOKEN ?? (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
+const checkouts = new Checkouts({
+  workDir,
+  cacheMaxMb: Number(process.env.FIO_CACHE_MB ?? 20_000),
+  log: (l) => console.error(`[worker] ${l}`),
+});
+
+/** The repos the capo manages, so the worker can clone them, plus anything already cloned. */
+async function managedRepos(): Promise<string[]> {
+  const fromEnv = (process.env.FIO_REPOS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  try {
+    const res = await fetch(`${url}/api/status`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    const status = (await res.json()) as { repos?: string[] };
+    return [...new Set([...(status.repos ?? []), ...fromEnv, ...checkouts.cloned()])].sort();
+  } catch {
+    return [...new Set([...fromEnv, ...checkouts.cloned()])].sort();
+  }
+}
+
+if (process.argv[2] === "clean") {
+  const r = await checkouts.clean();
+  console.error(
+    `[worker] removed ${r.worktrees.length} worktree(s), dropped ${r.caches.length} cache(s)`,
+  );
+  for (const [repo, mb] of Object.entries(r.sizes))
+    console.error(`[worker] cache ${repo}: ${mb} MB`);
+  process.exit(0);
+}
 const credentials = [
   ...(has("gh", ["auth", "token"]) ? ["gh"] : []),
   ...(has("claude", ["--version"]) ? ["claude"] : []),
@@ -54,15 +75,13 @@ const credentials = [
 
 const cfg: WorkerConfig = {
   id: process.env.FIO_WORKER_ID ?? hostname().replace(/\.local$/, ""),
-  url: process.env.FIO_URL ?? `http://localhost:${process.env.PORT ?? 8080}`,
-  token:
-    process.env.FIO_TOKEN ?? (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : ""),
+  url,
+  token,
   place: "local",
-  reposDir,
   dataDir,
   maxJobs: Number(process.env.FIO_WORKER_JOBS ?? 2),
   credentials,
-  repos: findRepos(reposDir),
+  repos: await managedRepos(),
   waitMs: 25_000,
   rules: loadRules(join(root, "skills")),
 };
@@ -72,7 +91,7 @@ process.on("SIGINT", () => abort.abort());
 process.on("SIGTERM", () => abort.abort());
 runWorker(
   cfg,
-  { kinds: KINDS, fetch, log: (l) => console.error(`[worker] ${l}`) },
+  { kinds: KINDS, fetch, checkouts, log: (l) => console.error(`[worker] ${l}`) },
   { signal: abort.signal },
 )
   .then((n) => console.error(`[worker] stopped after ${n} jobs`))

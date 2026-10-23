@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { LocalRunner } from "../server/runner/local.ts";
 import {
   type Job,
@@ -15,7 +13,6 @@ export type WorkerConfig = {
   url: string;
   token: string;
   place: "local" | "sprite";
-  reposDir: string;
   dataDir: string;
   maxJobs: number;
   credentials: string[];
@@ -25,9 +22,17 @@ export type WorkerConfig = {
   rules: string;
 };
 
+/** What a worker needs from its checkouts; `Checkouts` is the real one, tests fake it. */
+export type CheckoutsLike = {
+  worktree: (repo: string, jobId: string) => Promise<string>;
+  release: (repo: string, jobId: string, failed?: boolean) => Promise<void>;
+  cacheEnv: (repo: string) => Record<string, string>;
+};
+
 export type WorkerDeps = {
   kinds: JobKind[];
   fetch: typeof fetch;
+  checkouts: CheckoutsLike;
   log?: (line: string) => void;
   runner?: LocalRunner;
 };
@@ -84,6 +89,9 @@ export async function runWorker(
       await flushing;
     };
     const timer = setInterval(() => void flush(), 500);
+    // Every repo the job touches gets its own worktree, released when the job ends.
+    const used = new Set<string>();
+    const paths = new Map<string, string>();
     const handle = runner.run<JobResult>({
       id: job.id,
       kind: job.kind,
@@ -91,6 +99,16 @@ export async function runWorker(
       needs: job.needs,
       body: async ({ signal, emit }) => {
         if (!kind) throw new Error(`this worker has no kind ${job.kind}`);
+        const wanted = new Set<string>([
+          ...(job.needs.repos ?? []),
+          ...(kind.needs?.(job.input).repos ?? []),
+        ]);
+        for (const repo of wanted) {
+          if (!cfg.repos.includes(repo))
+            throw new Error(`repo ${repo} is not one this worker handles`);
+          paths.set(repo, await deps.checkouts.worktree(repo, job.id));
+          used.add(repo);
+        }
         const report = await kind.run(job.input, {
           job,
           signal,
@@ -101,10 +119,17 @@ export async function runWorker(
             emit({ type: "progress", text: e.text });
           },
           repoPath: (repo) => {
-            const p = join(cfg.reposDir, ...repo.split("/"));
-            if (!existsSync(p)) throw new Error(`repo ${repo} is not checked out at ${p}`);
-            return p;
+            if (!cfg.repos.includes(repo))
+              throw new Error(`repo ${repo} is not one this worker handles`);
+            used.add(repo);
+            return (
+              paths.get(repo) ??
+              (() => {
+                throw new Error(`worktree for ${repo} was not prepared`);
+              })()
+            );
           },
+          env: Object.assign({}, ...[...paths.keys()].map((r) => deps.checkouts.cacheEnv(r))),
         });
         const r = JobReport.parse(report);
         return {
@@ -119,6 +144,7 @@ export async function runWorker(
       },
     });
     o.signal?.addEventListener("abort", handle.cancel);
+    let failed = false;
     try {
       const result = await handle.result;
       clearInterval(timer);
@@ -126,6 +152,7 @@ export async function runWorker(
       await api(`/api/jobs/${job.id}/finish`, { result });
       log(`done ${job.kind} ${job.id}`);
     } catch (e) {
+      failed = true;
       clearInterval(timer);
       await flush();
       const error = e instanceof Error ? e.message : String(e);
@@ -135,6 +162,11 @@ export async function runWorker(
       log(`failed ${job.kind} ${job.id}: ${error.split("\n")[0]}`);
     } finally {
       finished++;
+      for (const repo of used) {
+        await deps.checkouts
+          .release(repo, job.id, failed)
+          .catch((err) => log(`release ${repo}: ${err}`));
+      }
     }
   };
 

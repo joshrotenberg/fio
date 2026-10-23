@@ -99,9 +99,15 @@ the repos, `gh`, and `claude`:
 npm run worker       # or: bb worker
 ```
 
-It reads `FIO_URL` (default `http://localhost:8080`), the token, `FIO_REPOS_DIR` (default
-`~/Code/github.com`), and `FIO_WORKER_JOBS` (default 2), declares what it has (kinds,
-credentials, repos checked out), and long-polls the capo for jobs. Kinds: `shell` (a command
+It reads `FIO_URL` (default `http://localhost:8080`), the token, `FIO_WORK_DIR` (default
+`data/work`), and `FIO_WORKER_JOBS` (default 2), declares what it has (kinds, credentials, the
+repos the capo manages), and long-polls the capo for jobs. A worker never works in your own
+checkout: each repo gets a base clone under the work dir, each job a worktree on a `job/<id>`
+branch from the default branch, removed when the job ends and kept a day when it failed.
+Build caches live beside the clone, shared per repo and outside the worktrees
+(`CARGO_TARGET_DIR`, `MIX_BUILD_PATH`, `MIX_DEPS_PATH`, `npm_config_cache`, Zig and Go
+caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
+worktrees and oversized caches and reports sizes. Kinds: `shell` (a command
 in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
 `FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout, `--full-auto`
 by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface

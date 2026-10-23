@@ -119,7 +119,7 @@ export const codex: JobKind = {
     ctx.emit({ type: "status", text: `codex in ${cwd}`, data: {} });
     const child = spawn("codex", args, {
       cwd,
-      env: { ...hermeticEnv(), CODEX_HOME: hermeticCodexHome(ctx.dataDir) },
+      env: { ...hermeticEnv(), ...ctx.env, CODEX_HOME: hermeticCodexHome(ctx.dataDir) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     ctx.signal.addEventListener("abort", () => child.kill());
