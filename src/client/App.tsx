@@ -70,8 +70,7 @@ export function App() {
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
-          <img src="/icon.svg" alt="" className="h-6 w-6 rounded-md" />
-          <span className="font-semibold">fio</span>
+          <Lockup className="h-7 w-auto" />
           {status && (
             <span className="truncate text-xs text-muted">
               {status.capo.provider} / {status.capo.model}
@@ -119,6 +118,16 @@ export function App() {
   );
 }
 
+/** The logo: color on light surfaces, white on dark. */
+function Lockup({ className }: { className: string }) {
+  return (
+    <picture>
+      <source srcSet="/brand/fio-lockup-white.svg" media="(prefers-color-scheme: dark)" />
+      <img src="/brand/fio-lockup-color.svg" alt="fio" className={className} />
+    </picture>
+  );
+}
+
 function SignIn() {
   const [key, setKey] = useState("");
   const [error, setError] = useState("");
@@ -137,10 +146,7 @@ function SignIn() {
   };
   return (
     <div className="mx-auto flex h-full max-w-sm flex-col justify-center gap-4 px-6">
-      <div className="flex items-center gap-2">
-        <img src="/icon.svg" alt="" className="h-8 w-8 rounded-lg" />
-        <span className="text-xl font-semibold">fio</span>
-      </div>
+      <Lockup className="h-10 w-auto self-start" />
       <p className="text-muted">Open your sign-in link, or paste the key here. Once per device.</p>
       <form
         onSubmit={(e) => {

@@ -1,4 +1,4 @@
-# fio
+<p align="center"><img src="public/brand/fio-lockup-color.svg" alt="fio" width="220"></p>
 
 A personal, development-focused agent: one conversation, status panels beside it, a capo on
 one provider and subagents on any. It is a single point of entry for developing and managing a
@@ -117,6 +117,10 @@ answer within 30 seconds. Put `github.token` and, optionally, `anthropic.key` in
 the Sprite before the first deploy; `fio.token` is created there on first install. `claude` is
 preinstalled on Sprites; sign in once with `sprite console`. The deploy has not been run yet
 from this repo.
+
+## Brand
+
+Logo assets are in `public/brand`; see its README for colors and usage.
 
 ## Checks
 
