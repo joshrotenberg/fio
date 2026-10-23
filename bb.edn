@@ -99,6 +99,15 @@
                    (when (seq open)
                      (println "proposals waiting:")
                      (doseq [w open] (println " " (subs (:id w) 0 8) (:action w) (str (:repo w) "#" (:number w)) "·" (:reason w))))))}
+  self-review {:doc "Queue a subagent job that reviews fio from the inside and suggests issues"
+               :task (pp (select-keys (api :post "/api/self-review" {}) [:id :kind :project :status]))}
+  actions {:doc "Writes the capo proposed in the chat, waiting for confirmation"
+           :task (doseq [a (:actions (api "/api/actions"))]
+                   (println (subs (:id a) 0 8) (:status a) (:summary a)))}
+  confirm {:doc "Confirm a proposed write: bb confirm <id-prefix>"
+           :task (let [prefix (first *command-line-args*)
+                       id (->> (:actions (api "/api/actions")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]
+                   (pp (api :post (str "/api/actions/" id "/confirm") {})))}
   approve {:doc "Approve a proposal: bb approve <id-prefix>"
            :task (let [prefix (first *command-line-args*)
                        id (->> (:work (api "/api/watch")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]

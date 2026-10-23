@@ -12,6 +12,7 @@ import {
   WorkerClaim,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, type Status } from "../shared/schema.ts";
+import type { ActionStore, FileIssue } from "./actions.ts";
 import { runCapo } from "./agents/capo.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
@@ -20,7 +21,8 @@ import type { JobStore } from "./jobs.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
-import { githubTools, jobTools } from "./tools.ts";
+import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
+import { githubTools, jobTools, watchTools, writeTools } from "./tools.ts";
 import type { Watch } from "./watch.ts";
 
 export type AppOptions = {
@@ -33,6 +35,11 @@ export type AppOptions = {
   repos: string[];
   jobs: JobStore;
   watch: Watch;
+  actions: ActionStore;
+  /** docs/architecture.md; empty when not found. */
+  architecture?: string;
+  /** Job kinds workers can run, for the capo's self-knowledge. */
+  kinds?: string[];
   /** A running job whose worker is silent for this long goes back to the queue. */
   staleMs?: number;
 };
@@ -49,7 +56,18 @@ function setAuthCookie(c: Context, token: string) {
 
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
-  const tools = [...githubTools(o.github, o.dashboard), ...jobTools(o.jobs)];
+  const readTools = [
+    ...githubTools(o.github, o.dashboard),
+    ...jobTools(o.jobs),
+    ...watchTools(o.watch),
+  ];
+  const self = () =>
+    gatherSelf({
+      architecture: o.architecture ?? "",
+      kinds: o.kinds ?? ["shell", "claude-code", "codex", "subagent"],
+      jobs: o.jobs,
+      watch: o.watch,
+    });
   const staleMs = o.staleMs ?? 120_000;
   let login: string | null | undefined;
 
@@ -117,6 +135,14 @@ export function createApp(store: Store, o: AppOptions) {
       const emit = (e: ChatEvent) => {
         void stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
       };
+      const tools = [
+        ...readTools,
+        ...writeTools(o.actions, (id) => {
+          const a = o.actions.get(id);
+          if (a)
+            emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
+        }),
+      ];
       try {
         await runCapo(
           {
@@ -128,6 +154,7 @@ export function createApp(store: Store, o: AppOptions) {
                 repos: o.repos,
                 dashboard: await o.dashboard.get(),
                 tools: o.capo.capabilities.tools,
+                self: self(),
               }),
           },
           body.data.text,
@@ -210,6 +237,54 @@ export function createApp(store: Store, o: AppOptions) {
   });
 
   app.get("/api/workers", (c) => c.json({ workers: o.jobs.workers() }));
+
+  // --- actions: writes the capo proposed, waiting for the person ---
+
+  app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
+
+  // A self review: a subagent reads what fio is, what failed, and what is open, and suggests issues.
+  app.post("/api/self-review", async (c) => {
+    const d = await o.dashboard.get();
+    const fio = d.repos.find((r) => `${r.owner}/${r.name}`.endsWith("/fio"));
+    const job = o.jobs.enqueue({
+      project: fio ? `${fio.owner}/${fio.name}` : "fio",
+      kind: "subagent",
+      input: { system: SELF_REVIEW_SYSTEM, prompt: selfReviewPrompt(self(), fio?.issues ?? []) },
+      needs: {},
+    });
+    return c.json(job, 201);
+  });
+
+  app.post("/api/actions/:id/confirm", async (c) => {
+    const a = await o.actions.confirm(c.req.param("id"), async (action) => {
+      if (action.kind === "file_issue") {
+        const i = action.input as z.infer<typeof FileIssue>;
+        const created = await o.github.post<{ number: number; html_url: string }>(
+          `/repos/${i.repo}/issues`,
+          {
+            title: i.title,
+            body: i.body,
+            labels: i.labels,
+          },
+        );
+        return { number: created.number, url: created.html_url };
+      }
+      throw new Error(`unknown action kind ${action.kind}`);
+    });
+    if (!a) return c.json({ error: "not found" }, 404);
+    // The conversation records what happened, so every device sees it.
+    const note =
+      a.status === "done"
+        ? `Filed ${String(a.result?.url ?? "")}: ${a.summary.replace(/^File issue on [^:]+: /, "")}`
+        : `${a.summary}: ${a.status}${a.error ? ` (${a.error})` : ""}`;
+    store.add("assistant", [{ type: "text", text: note }], { provider: "fio", model: "action" });
+    return c.json(a);
+  });
+
+  app.post("/api/actions/:id/dismiss", (c) => {
+    const a = o.actions.dismiss(c.req.param("id"));
+    return a ? c.json(a) : c.json({ error: "not found" }, 404);
+  });
 
   // --- watch: repo state in, jobs and proposals out ---
 

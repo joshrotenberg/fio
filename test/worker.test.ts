@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
@@ -28,6 +29,7 @@ function harness() {
   const store = new Store(":memory:");
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
+  const actions = new ActionStore(store.db);
   const github = new FakeGitHub([]);
   const app = createApp(store, {
     token: "t",
@@ -38,6 +40,7 @@ function harness() {
     repos: [],
     jobs,
     watch,
+    actions,
   });
   const cfg: WorkerConfig = {
     id: "w1",

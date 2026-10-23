@@ -102,3 +102,16 @@ describe("JobStore", () => {
     expect(seen).toEqual([j.id]);
   });
 });
+
+describe("JobStore.find", () => {
+  it("finds by id or a unique prefix and refuses an ambiguous one", () => {
+    const s = store();
+    const a = s.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    const b = s.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    expect(s.find(a.id)?.id).toBe(a.id);
+    expect(s.find(a.id.slice(0, 8))?.id).toBe(a.id);
+    expect(s.find("zzzz")).toBeUndefined();
+    const common = a.id[0] === b.id[0] ? a.id[0] : "";
+    if (common) expect(() => s.find(common)).toThrow("matches 2 jobs");
+  });
+});

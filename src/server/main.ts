@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
+import { ActionStore } from "./actions.ts";
 import { createApp } from "./app.ts";
 import { Store } from "./db.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
@@ -29,6 +30,9 @@ const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, repos);
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const watch = new Watch(store.db, jobs, me);
+const actions = new ActionStore(store.db);
+const architectureFile = join(root, "docs/architecture.md");
+const architecture = existsSync(architectureFile) ? readFileSync(architectureFile, "utf8") : "";
 const dist = join(root, "dist");
 const app = createApp(store, {
   token,
@@ -39,6 +43,8 @@ const app = createApp(store, {
   repos,
   jobs,
   watch,
+  actions,
+  architecture,
   distDir: existsSync(dist) ? dist : undefined,
 });
 
