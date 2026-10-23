@@ -3,7 +3,10 @@
 #
 #   scripts/deploy.sh SPRITE_NAME
 #
-# Needs the sprite CLI, signed in. FIO_REPOS and FIO_CAPO_PROVIDER pass through to the service.
+# Needs the sprite CLI, signed in. FIO_REPOS, FIO_CAPO_PROVIDER, FIO_WATCH_MINUTES,
+# FIO_SPRITE_WORKERS and FIO_SUMMARIZE_EVERY pass through to the service. With
+# FIO_PUSH_GH_TOKEN=1, this machine's `gh auth token` is placed in ~/data/github.token on the
+# Sprite (the dashboard and the watch loop need one). The app token comes back to ./fio.token.
 set -euo pipefail
 
 sprite_name=${1:?usage: scripts/deploy.sh SPRITE_NAME}
@@ -12,10 +15,22 @@ cd "$(dirname "$0")/.."
 npm run build
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$tmp/app.tgz" dist src scripts package.json package-lock.json
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$tmp/app.tgz" dist src skills docs scripts package.json package-lock.json
 
-sprite exec -s "$sprite_name" --no-stdin \
-  --file "$tmp/app.tgz:/home/sprite/app.tgz" \
-  --file "scripts/install.sh:/home/sprite/install.sh" \
+files=(--file "$tmp/app.tgz:/home/sprite/app.tgz" --file "scripts/install.sh:/home/sprite/install.sh")
+if [ "${FIO_PUSH_GH_TOKEN:-}" = "1" ]; then
+  gh auth token >"$tmp/github.token"
+  chmod 600 "$tmp/github.token"
+  files+=(--file "$tmp/github.token:/home/sprite/github.token.new")
+fi
+
+sprite exec -s "$sprite_name" --no-stdin "${files[@]}" \
   -- env FIO_REPOS="${FIO_REPOS:-}" FIO_CAPO_PROVIDER="${FIO_CAPO_PROVIDER:-}" \
+  FIO_WATCH_MINUTES="${FIO_WATCH_MINUTES:-}" FIO_SPRITE_WORKERS="${FIO_SPRITE_WORKERS:-}" \
+  FIO_SUMMARIZE_EVERY="${FIO_SUMMARIZE_EVERY:-}" \
   bash /home/sprite/install.sh
+
+# The app token, for the bb tasks (TARGET=sprite) and for a worker pointed at this capo.
+sprite exec -s "$sprite_name" --no-stdin -- cat /home/sprite/data/fio.token >fio.token
+chmod 600 fio.token
+echo "deploy: app token saved to ./fio.token"
