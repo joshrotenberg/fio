@@ -8,8 +8,8 @@ import { OpenAICompatibleProvider, toMessages } from "../src/server/providers/op
 import type { ProviderMessage, StreamEvent } from "../src/server/providers/types.ts";
 import { ProviderError } from "../src/server/providers/types.ts";
 
-const sseResponse = (chunks: unknown[], split = 7) => {
-  const text = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+const sseResponse = (chunks: unknown[], split = 7, done = true) => {
+  const text = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}${done ? "data: [DONE]\n\n" : ""}`;
   // Cut the stream at odd places so lines arrive in pieces, as they do over a network.
   const bytes = new TextEncoder().encode(text);
   const body = new ReadableStream<Uint8Array>({
@@ -223,6 +223,75 @@ describe("OpenAICompatibleProvider.stream", () => {
       { type: "tool_call", id: "call_1", name: "b", input: {} },
       { type: "done", stop: "tool_calls", usage: { input_tokens: 0, output_tokens: 0 } },
     ]);
+  });
+
+  it("throws on an in-band error payload instead of releasing partial tool calls", async () => {
+    const call = {
+      tool_calls: [{ index: 0, id: "c1", function: { name: "t", arguments: '{"a":' } }],
+    };
+    stubFetch(() =>
+      sseResponse([
+        { choices: [{ delta: call }] },
+        { error: { message: "model server failed", type: "server_error" } },
+      ]),
+    );
+    const seen: StreamEvent[] = [];
+    const run = async () => {
+      for await (const e of new OpenAICompatibleProvider({ model: "m" }).stream({
+        system: "",
+        messages: [],
+      })) {
+        seen.push(e);
+      }
+    };
+    await expect(run()).rejects.toThrow(/model server failed/);
+    expect(seen).toEqual([]);
+  });
+
+  it("rejects a stream that ends before the turn finished", async () => {
+    const p = new OpenAICompatibleProvider({ model: "m" });
+    const call = {
+      tool_calls: [{ index: 0, id: "c1", function: { name: "t", arguments: '{"r":' } }],
+    };
+    stubFetch(() => sseResponse([{ choices: [{ delta: call }] }], 7, false));
+    const events: StreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const e of p.stream({ system: "", messages: [] })) events.push(e);
+      })(),
+    ).rejects.toBeInstanceOf(ProviderError);
+    expect(events.some((e) => e.type === "tool_call" || e.type === "done")).toBe(false);
+
+    stubFetch(() => sseResponse([{ choices: [{ delta: { content: "par" } }] }], 7, false));
+    await expect(collect(p.stream({ system: "", messages: [] }))).rejects.toThrow(
+      /before the turn/,
+    );
+  });
+
+  it("accepts a stream that finishes without [DONE]", async () => {
+    stubFetch(() =>
+      sseResponse([{ choices: [{ delta: { content: "hi" }, finish_reason: "stop" }] }], 7, false),
+    );
+    const events = await collect(
+      new OpenAICompatibleProvider({ model: "m" }).stream({ system: "", messages: [] }),
+    );
+    expect(events.at(-1)).toMatchObject({ type: "done", stop: "end" });
+  });
+
+  it("keeps streamed refusal text and reports a refusal stop", async () => {
+    stubFetch(() =>
+      sseResponse([
+        { choices: [{ delta: { refusal: "I can't " } }] },
+        { choices: [{ delta: { refusal: "help." }, finish_reason: "stop" }] },
+      ]),
+    );
+    const events = await collect(
+      new OpenAICompatibleProvider({ model: "m" }).stream({ system: "", messages: [] }),
+    );
+    expect(
+      events.filter((e) => e.type === "text").map((e) => (e as { text: string }).text),
+    ).toEqual(["I can't ", "help."]);
+    expect(events.at(-1)).toMatchObject({ type: "done", stop: "refusal" });
   });
 
   it("sends no key or tools when there are none, and maps length to max_tokens", async () => {

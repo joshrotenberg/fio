@@ -37,10 +37,12 @@ type ChunkToolCall = {
 
 type Chunk = {
   choices?: {
-    delta?: { content?: string | null; tool_calls?: ChunkToolCall[] };
+    delta?: { content?: string | null; refusal?: string | null; tool_calls?: ChunkToolCall[] };
     finish_reason?: string | null;
   }[];
   usage?: ChatUsage | null;
+  /** Servers report failures that start after the 200 as an error payload in the stream. */
+  error?: { message?: string } | string | null;
 };
 
 type Completion = {
@@ -98,15 +100,32 @@ export class OpenAICompatibleProvider implements Provider {
     // once the stream ends, with their arguments complete and parsed.
     const calls = new Map<number, { id: string; name: string; args: string }>();
     let finish: string | null = null;
+    let refused = false;
+    let complete = false;
     let usage: Usage = { input_tokens: 0, output_tokens: 0 };
     try {
       for await (const chunk of sse(res.body)) {
+        if (chunk === DONE) {
+          complete = true;
+          continue;
+        }
+        if (chunk.error) {
+          const msg = typeof chunk.error === "string" ? chunk.error : chunk.error.message;
+          throw new ProviderError(this.id, `${this.id} stream error: ${msg ?? "unknown error"}`);
+        }
         if (chunk.usage) usage = usageOf(chunk.usage);
         const choice = chunk.choices?.[0];
         if (!choice) continue;
-        if (choice.finish_reason) finish = choice.finish_reason;
+        if (choice.finish_reason) {
+          finish = choice.finish_reason;
+          complete = true;
+        }
         const delta = choice.delta;
         if (delta?.content) yield { type: "text", text: delta.content };
+        if (delta?.refusal) {
+          refused = true;
+          yield { type: "text", text: delta.refusal };
+        }
         for (const tc of delta?.tool_calls ?? []) {
           const index = tc.index ?? calls.size;
           const call = calls.get(index) ?? { id: "", name: "", args: "" };
@@ -119,6 +138,9 @@ export class OpenAICompatibleProvider implements Provider {
     } catch (e) {
       throw this.wrap(e);
     }
+    // Nothing is released from the buffered tool calls unless the turn finished.
+    if (!complete)
+      throw new ProviderError(this.id, `${this.id} stream ended before the turn finished`);
     const ordered = [...calls.entries()].sort(([a], [b]) => a - b);
     for (const [index, call] of ordered) {
       yield {
@@ -128,7 +150,7 @@ export class OpenAICompatibleProvider implements Provider {
         input: parseArguments(call.args),
       };
     }
-    yield { type: "done", stop: stopReason(finish, calls.size > 0), usage };
+    yield { type: "done", stop: stopReason(finish, calls.size > 0, refused), usage };
   }
 
   async json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }> {
@@ -270,8 +292,10 @@ export function toTools(tools: ToolSpec[]) {
   }));
 }
 
+const DONE = Symbol("done");
+
 /** Server-sent events from a chat completions stream, one parsed chunk per `data:` line. */
-export async function* sse(body: ReadableStream<Uint8Array>): AsyncIterable<Chunk> {
+export async function* sse(body: ReadableStream<Uint8Array>): AsyncIterable<Chunk | typeof DONE> {
   const decoder = new TextDecoder();
   let buf = "";
   for await (const bytes of body) {
@@ -283,13 +307,17 @@ export async function* sse(body: ReadableStream<Uint8Array>): AsyncIterable<Chun
       nl = buf.indexOf("\n");
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
-      if (data === "[DONE]") return;
+      if (data === "[DONE]") {
+        yield DONE;
+        return;
+      }
       yield JSON.parse(data) as Chunk;
     }
   }
   const rest = buf.trim();
-  if (rest.startsWith("data:") && rest.slice(5).trim() !== "[DONE]") {
-    yield JSON.parse(rest.slice(5).trim()) as Chunk;
+  if (rest.startsWith("data:")) {
+    const data = rest.slice(5).trim();
+    yield data === "[DONE]" ? DONE : (JSON.parse(data) as Chunk);
   }
 }
 
@@ -303,7 +331,8 @@ function parseArguments(args: string): Record<string, unknown> {
   }
 }
 
-function stopReason(finish: string | null, hasCalls: boolean): StopReason {
+function stopReason(finish: string | null, hasCalls: boolean, refused: boolean): StopReason {
+  if (refused) return "refusal";
   if (finish === "length") return "max_tokens";
   if (finish === "content_filter") return "refusal";
   // Some local servers report "stop" even when the turn ends in tool calls.
