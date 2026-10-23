@@ -9,6 +9,8 @@ export type LocalRunnerOptions = {
   credentials?: string[];
   /** Repos checked out on this machine, as owner/name. */
   repos?: string[];
+  /** Toolchains installed here; "mise" means the rest can be installed. */
+  tools?: string[];
   cpuCount?: () => number;
   freeMb?: () => number;
 };
@@ -23,6 +25,7 @@ export class LocalRunner implements Runner {
   private maxJobs: number;
   private credentials: Set<string>;
   private repos: Set<string>;
+  private tools: Set<string>;
   private cpuCount: () => number;
   private freeMb: () => number;
   private records = new Map<string, JobRecord>();
@@ -36,6 +39,7 @@ export class LocalRunner implements Runner {
     this.maxJobs = o.maxJobs ?? Math.max(1, Math.min(4, Math.floor(this.cpuCount() / 2)));
     this.credentials = new Set(o.credentials ?? []);
     this.repos = new Set(o.repos ?? []);
+    this.tools = new Set(o.tools ?? []);
   }
 
   can(needs: JobNeeds | undefined): boolean {
@@ -43,6 +47,7 @@ export class LocalRunner implements Runner {
     if (needs.isolation) return false;
     if (needs.credentials?.some((c) => !this.credentials.has(c))) return false;
     if (needs.repos?.some((r) => !this.repos.has(r))) return false;
+    if (needs.tools?.some((t) => !this.tools.has(t)) && !this.tools.has("mise")) return false;
     return true;
   }
 

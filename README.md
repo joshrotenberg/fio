@@ -107,7 +107,17 @@ branch from the default branch, removed when the job ends and kept a day when it
 Build caches live beside the clone, shared per repo and outside the worktrees
 (`CARGO_TARGET_DIR`, `MIX_BUILD_PATH`, `MIX_DEPS_PATH`, `npm_config_cache`, Zig and Go
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
-worktrees and oversized caches and reports sizes. Kinds: `shell` (a command
+worktrees and oversized caches and reports sizes.
+
+Toolchains: a repo says what it needs through its files (`Cargo.toml` and `rust-toolchain`,
+`mix.exs`, `.tool-versions`, `package.json` with `.nvmrc`, `build.zig`, `bb.edn`, `go.mod`,
+`pyproject.toml`) or a `[toolchains]` table in `fio.toml`. A worker declares what it has (from
+`mise ls` when mise is installed, else by probing the commands), and placement matches the two;
+a worker with mise counts as able to install the rest. Before a job, a worker that lacks a tool
+the repo needs provisions it with `mise use -g` (`FIO_AUTO_PROVISION=0` turns that off), and a
+`provision` job (`bb enqueue provision owner/name '{"repo":"owner/name","dry":true}'`) reports
+or installs on demand. A fresh Linux host becomes a worker with `scripts/provision-worker.sh`
+(mise, node, gh); on a Sprite, provision once, checkpoint, and clone workers from it. Kinds: `shell` (a command
 in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
 `FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout, `--full-auto`
 by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface

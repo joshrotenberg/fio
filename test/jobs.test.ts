@@ -115,3 +115,14 @@ describe("JobStore.find", () => {
     if (common) expect(() => s.find(common)).toThrow("matches 2 jobs");
   });
 });
+
+describe("canRun with tools", () => {
+  it("needs the tools unless the worker has mise to install them", async () => {
+    const { canRun } = await import("../src/shared/jobs.ts");
+    const w = { place: "local" as const, credentials: [], repos: [], tools: ["node"] };
+    expect(canRun(w, { tools: ["node"] })).toBe(true);
+    expect(canRun(w, { tools: ["rust"] })).toBe(false);
+    expect(canRun({ ...w, tools: ["node", "mise"] }, { tools: ["rust"] })).toBe(true);
+    expect(canRun({ ...w, tools: undefined }, {})).toBe(true);
+  });
+});

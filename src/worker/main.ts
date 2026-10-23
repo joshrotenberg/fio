@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { Checkouts } from "./checkouts.ts";
 import { KINDS } from "./kinds/index.ts";
+import { installedToolchains } from "./toolchains.ts";
 import { runWorker, type WorkerConfig } from "./worker.ts";
 
 /** Every Markdown file under skills/, joined, so each harness gets the same rules. */
@@ -82,6 +83,8 @@ const cfg: WorkerConfig = {
   maxJobs: Number(process.env.FIO_WORKER_JOBS ?? 2),
   credentials,
   repos: await managedRepos(),
+  tools: [...(await installedToolchains()), ...(has("mise", ["--version"]) ? ["mise"] : [])],
+  autoProvision: process.env.FIO_AUTO_PROVISION !== "0",
   waitMs: 25_000,
   rules: loadRules(join(root, "skills")),
 };
@@ -91,7 +94,16 @@ process.on("SIGINT", () => abort.abort());
 process.on("SIGTERM", () => abort.abort());
 runWorker(
   cfg,
-  { kinds: KINDS, fetch, checkouts, log: (l) => console.error(`[worker] ${l}`) },
+  {
+    kinds: KINDS,
+    fetch,
+    checkouts,
+    installed: async () => [
+      ...(await installedToolchains()),
+      ...(has("mise", ["--version"]) ? ["mise"] : []),
+    ],
+    log: (l) => console.error(`[worker] ${l}`),
+  },
   { signal: abort.signal },
 )
   .then((n) => console.error(`[worker] stopped after ${n} jobs`))

@@ -17,6 +17,10 @@ export type WorkerConfig = {
   maxJobs: number;
   credentials: string[];
   repos: string[];
+  /** Toolchains installed here; refreshed after a provision job. */
+  tools: string[];
+  /** Install missing toolchains before a job that needs them (needs mise). */
+  autoProvision: boolean;
   waitMs: number;
   /** The work-style rules, prepended to every agent job's instructions. */
   rules: string;
@@ -33,6 +37,8 @@ export type WorkerDeps = {
   kinds: JobKind[];
   fetch: typeof fetch;
   checkouts: CheckoutsLike;
+  /** Re-detect installed toolchains, after a provision job. */
+  installed?: () => Promise<string[]>;
   log?: (line: string) => void;
   runner?: LocalRunner;
 };
@@ -151,6 +157,7 @@ export async function runWorker(
       await flush();
       await api(`/api/jobs/${job.id}/finish`, { result });
       log(`done ${job.kind} ${job.id}`);
+      if (job.kind === "provision" && deps.installed) cfg.tools = await deps.installed();
     } catch (e) {
       failed = true;
       clearInterval(timer);
@@ -171,7 +178,7 @@ export async function runWorker(
   };
 
   log(
-    `worker ${cfg.id} (${cfg.place}) on ${cfg.url}, kinds ${deps.kinds.map((k) => k.name).join(",")}, up to ${cfg.maxJobs} jobs`,
+    `worker ${cfg.id} (${cfg.place}) on ${cfg.url}, kinds ${deps.kinds.map((k) => k.name).join(",")}, tools ${cfg.tools.join(",") || "none"}, up to ${cfg.maxJobs} jobs`,
   );
   while (!o.signal?.aborted) {
     const cap = runner.capacity();
@@ -180,6 +187,7 @@ export async function runWorker(
       kinds: [...byName.keys()],
       credentials: cfg.credentials,
       repos: cfg.repos,
+      tools: cfg.tools,
       max_jobs: cfg.maxJobs,
       running: cap.running,
       cpus: cap.cpus,

@@ -51,6 +51,8 @@ function harness() {
     maxJobs: 2,
     credentials: ["gh"],
     repos: [],
+    tools: ["node"],
+    autoProvision: false,
     waitMs: 10,
     rules: "Be brief.",
   };
