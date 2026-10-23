@@ -1,5 +1,5 @@
 import { cpus, freemem } from "node:os";
-import type { Capacity, Job, JobEvent, JobHandle, JobNeeds, JobRecord, Runner } from "./types.ts";
+import type { Capacity, JobEvent, JobHandle, JobNeeds, JobRecord, Runner, Work } from "./types.ts";
 
 export type LocalRunnerOptions = {
   id?: string;
@@ -60,7 +60,7 @@ export class LocalRunner implements Runner {
     return [...this.records.values()];
   }
 
-  run<R>(job: Job<R>): JobHandle<R> {
+  run<R>(job: Work<R>): JobHandle<R> {
     const record: JobRecord = {
       id: job.id,
       kind: job.kind,
@@ -193,7 +193,7 @@ export class Runners {
     );
   }
 
-  run<R>(job: Job<R>): JobHandle<R> {
+  run<R>(job: Work<R>): JobHandle<R> {
     const r = this.place(job.needs);
     if (!r) throw new Error(`no runner can take job ${job.id} (${job.kind})`);
     return r.run(job);

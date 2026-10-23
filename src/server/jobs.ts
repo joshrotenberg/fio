@@ -1,0 +1,269 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  canRun,
+  type FinishInput,
+  type Job,
+  type JobEvent,
+  type JobEventInput,
+  type JobInput,
+  JobResult,
+  type JobStatus,
+  type WorkerClaim,
+  type WorkerInfo,
+} from "../shared/jobs.ts";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  input TEXT NOT NULL,
+  needs TEXT NOT NULL,
+  status TEXT NOT NULL,
+  place TEXT,
+  worker TEXT,
+  created_at INTEGER NOT NULL,
+  claimed_at INTEGER,
+  heartbeat_at INTEGER,
+  finished_at INTEGER,
+  result TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, created_at);
+CREATE TABLE IF NOT EXISTS job_events (
+  id INTEGER PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS job_events_job ON job_events (job_id, id);
+CREATE TABLE IF NOT EXISTS workers (
+  id TEXT PRIMARY KEY,
+  info TEXT NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+`;
+
+type JobRow = {
+  id: string;
+  project: string;
+  kind: string;
+  input: string;
+  needs: string;
+  status: JobStatus;
+  place: Job["place"];
+  worker: string | null;
+  created_at: number;
+  claimed_at: number | null;
+  heartbeat_at: number | null;
+  finished_at: number | null;
+  result: string | null;
+  error: string | null;
+};
+
+type EventRow = {
+  id: number;
+  job_id: string;
+  type: JobEvent["type"];
+  text: string;
+  data: string;
+  created_at: number;
+};
+
+/** The job queue, on the capo's database. One writer, so claims are plain updates. */
+export class JobStore {
+  private db: DatabaseSync;
+  /** Fires "job" when something is enqueued, so a waiting claim can retry. */
+  readonly events = new EventEmitter();
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    this.db.exec(SCHEMA);
+    this.events.setMaxListeners(100);
+  }
+
+  enqueue(input: JobInput, now = Date.now()): Job {
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO jobs (id, project, kind, input, needs, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
+      )
+      .run(
+        id,
+        input.project,
+        input.kind,
+        JSON.stringify(input.input),
+        JSON.stringify(input.needs),
+        now,
+      );
+    const job = this.get(id);
+    if (!job) throw new Error("insert failed");
+    this.events.emit("job", job);
+    return job;
+  }
+
+  get(id: string): Job | undefined {
+    const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
+    return row ? fromRow(row) : undefined;
+  }
+
+  list(o: { status?: JobStatus; project?: string; limit?: number } = {}): Job[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (o.status) {
+      where.push("status = ?");
+      args.push(o.status);
+    }
+    if (o.project) {
+      where.push("project = ?");
+      args.push(o.project);
+    }
+    const sql = `SELECT * FROM jobs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, created_at DESC
+      LIMIT ?`;
+    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
+  }
+
+  /** The oldest queued job this worker can run, claimed for it. */
+  claim(workerId: string, w: WorkerClaim, now = Date.now()): Job | undefined {
+    this.touchWorker(workerId, w, now);
+    if (w.running >= w.max_jobs) return undefined;
+    const rows = this.db
+      .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT 200")
+      .all() as JobRow[];
+    for (const row of rows) {
+      if (!w.kinds.includes(row.kind)) continue;
+      const job = fromRow(row);
+      if (!canRun(w, job.needs)) continue;
+      const res = this.db
+        .prepare(
+          `UPDATE jobs SET status = 'running', place = ?, worker = ?, claimed_at = ?, heartbeat_at = ?
+           WHERE id = ? AND status = 'queued'`,
+        )
+        .run(w.place, workerId, now, now, job.id);
+      if (res.changes === 1) return this.get(job.id);
+    }
+    return undefined;
+  }
+
+  addEvents(jobId: string, events: JobEventInput[], now = Date.now()): number {
+    const job = this.get(jobId);
+    if (!job) throw new Error(`no job ${jobId}`);
+    const insert = this.db.prepare(
+      "INSERT INTO job_events (job_id, type, text, data, created_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    for (const e of events) insert.run(jobId, e.type, e.text, JSON.stringify(e.data), now);
+    this.db.prepare("UPDATE jobs SET heartbeat_at = ? WHERE id = ?").run(now, jobId);
+    return events.length;
+  }
+
+  eventsOf(jobId: string, after = 0, limit = 500): JobEvent[] {
+    const rows = this.db
+      .prepare("SELECT * FROM job_events WHERE job_id = ? AND id > ? ORDER BY id LIMIT ?")
+      .all(jobId, after, limit) as EventRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      job_id: r.job_id,
+      type: r.type,
+      text: r.text,
+      data: JSON.parse(r.data),
+      created_at: r.created_at,
+    }));
+  }
+
+  finish(jobId: string, outcome: FinishInput, now = Date.now()): Job {
+    const job = this.get(jobId);
+    if (!job) throw new Error(`no job ${jobId}`);
+    if (job.status !== "running") throw new Error(`job ${jobId} is ${job.status}`);
+    if ("result" in outcome) {
+      const result = JobResult.parse(outcome.result);
+      this.db
+        .prepare("UPDATE jobs SET status = 'done', result = ?, finished_at = ? WHERE id = ?")
+        .run(JSON.stringify(result), now, jobId);
+    } else {
+      this.db
+        .prepare("UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?")
+        .run(outcome.error, now, jobId);
+    }
+    const done = this.get(jobId) as Job;
+    this.events.emit("finished", done);
+    return done;
+  }
+
+  cancel(jobId: string, now = Date.now()): Job | undefined {
+    const job = this.get(jobId);
+    if (!job || job.status === "done" || job.status === "failed") return job;
+    this.db
+      .prepare("UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?")
+      .run(now, jobId);
+    const cancelled = this.get(jobId);
+    this.events.emit("cancelled", cancelled);
+    return cancelled;
+  }
+
+  /** Record an answer to an attention item on a finished job. */
+  answer(jobId: string, itemId: string, answer: string): Job | undefined {
+    const job = this.get(jobId);
+    if (!job?.result) return job;
+    const result = {
+      ...job.result,
+      attention: job.result.attention.map((a) => (a.id === itemId ? { ...a, answer } : a)),
+    };
+    this.db.prepare("UPDATE jobs SET result = ? WHERE id = ?").run(JSON.stringify(result), jobId);
+    return this.get(jobId);
+  }
+
+  /** Running jobs whose worker has not been heard from for `staleMs` go back to the queue. */
+  requeueStale(staleMs: number, now = Date.now()): number {
+    const res = this.db
+      .prepare(
+        `UPDATE jobs SET status = 'queued', place = NULL, worker = NULL, claimed_at = NULL, heartbeat_at = NULL
+         WHERE status = 'running' AND heartbeat_at < ?`,
+      )
+      .run(now - staleMs);
+    if (res.changes) this.events.emit("job", null);
+    return Number(res.changes);
+  }
+
+  private touchWorker(id: string, w: WorkerClaim, now: number) {
+    const { wait_ms: _wait, ...info } = w;
+    this.db
+      .prepare(
+        `INSERT INTO workers (id, info, last_seen) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET info = excluded.info, last_seen = excluded.last_seen`,
+      )
+      .run(id, JSON.stringify(info), now);
+  }
+
+  workers(): WorkerInfo[] {
+    const rows = this.db.prepare("SELECT * FROM workers ORDER BY id").all() as {
+      id: string;
+      info: string;
+      last_seen: number;
+    }[];
+    return rows.map((r) => ({ id: r.id, last_seen: r.last_seen, ...JSON.parse(r.info) }));
+  }
+}
+
+function fromRow(r: JobRow): Job {
+  return {
+    id: r.id,
+    project: r.project,
+    kind: r.kind,
+    input: JSON.parse(r.input),
+    needs: JSON.parse(r.needs),
+    status: r.status,
+    place: r.place,
+    worker: r.worker,
+    created_at: r.created_at,
+    claimed_at: r.claimed_at,
+    finished_at: r.finished_at,
+    result: r.result ? JobResult.parse(JSON.parse(r.result)) : null,
+    error: r.error,
+  };
+}

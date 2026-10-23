@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { JobInput } from "../shared/jobs.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
+import type { JobStore } from "./jobs.ts";
 import type { ToolSpec } from "./providers/types.ts";
 
 /** A tool the capo can call: a provider-neutral spec plus the function behind it. */
@@ -147,6 +149,52 @@ export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
           additions: f.additions,
           deletions: f.deletions,
         }));
+      },
+    ),
+  ];
+}
+
+/** The broker's own tools: put work on the queue and read what workers did with it. */
+export function jobTools(jobs: JobStore): Tool[] {
+  return [
+    tool(
+      "enqueue_job",
+      "Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), claude-code (input: {repo, prompt}), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude), isolation.",
+      JobInput,
+      async (input) => {
+        const j = jobs.enqueue(input);
+        return { id: j.id, status: j.status, kind: j.kind, project: j.project };
+      },
+    ),
+    tool(
+      "list_jobs",
+      "Jobs on the queue and recent results: running first, then queued, then finished.",
+      z.object({
+        status: z.enum(["queued", "running", "done", "failed", "cancelled"]).optional(),
+        project: z.string().optional(),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      async ({ status, project, limit }) =>
+        jobs.list({ status, project, limit }).map((j) => ({
+          id: j.id,
+          kind: j.kind,
+          project: j.project,
+          status: j.status,
+          worker: j.worker,
+          created_at: new Date(j.created_at).toISOString(),
+          done: j.result?.done ?? null,
+          error: j.error,
+        })),
+    ),
+    tool(
+      "get_job",
+      "One job with its report and the last events.",
+      z.object({ id: z.string() }),
+      async ({ id }) => {
+        const j = jobs.get(id);
+        if (!j) throw new Error(`no job ${id}`);
+        const events = jobs.eventsOf(id).slice(-30);
+        return { ...j, events: events.map((e) => ({ type: e.type, text: e.text.slice(0, 500) })) };
       },
     ),
   ];

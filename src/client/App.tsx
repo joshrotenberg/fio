@@ -1,5 +1,6 @@
 import { PanelRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import type { Job, WorkerInfo } from "../shared/jobs.ts";
 import type { Dashboard, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Panels } from "./components/Panels.tsx";
@@ -25,15 +26,17 @@ export function App() {
   const [authFailed, setAuthFailed] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [jobs, setJobs] = useState<{ jobs: Job[]; workers: WorkerInfo[] } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sheet, setSheet] = useState(false);
 
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true);
     try {
-      const [s, d] = await Promise.all([api.status(), api.repos(refresh)]);
+      const [s, d, j] = await Promise.all([api.status(), api.repos(refresh), api.jobs()]);
       setStatus(s);
       setDashboard(d);
+      setJobs(j);
     } catch (e) {
       if (e instanceof AuthError) setAuthFailed(true);
     } finally {
@@ -48,7 +51,7 @@ export function App() {
       if (e.reason instanceof AuthError) setAuthFailed(true);
     };
     addEventListener("unhandledrejection", onError);
-    const timer = setInterval(() => void load(), 120_000);
+    const timer = setInterval(() => void load(), 15_000);
     return () => {
       removeEventListener("unhandledrejection", onError);
       clearInterval(timer);
@@ -61,6 +64,7 @@ export function App() {
     <Panels
       status={status}
       dashboard={dashboard}
+      jobs={jobs}
       onRefresh={() => void load(true)}
       refreshing={refreshing}
     />

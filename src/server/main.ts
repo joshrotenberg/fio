@@ -4,6 +4,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { Store } from "./db.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
+import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -20,6 +21,7 @@ const repos = (process.env.FIO_REPOS ?? "joshrotenberg/fio,joshrotenberg/parole"
   .filter(Boolean);
 
 const store = new Store(join(dataDir, "fio.db"));
+const jobs = new JobStore(store.db);
 const providers = new Providers({ dataDir });
 const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
@@ -32,6 +34,7 @@ const app = createApp(store, {
   github,
   dashboard,
   repos,
+  jobs,
   distDir: existsSync(dist) ? dist : undefined,
 });
 
