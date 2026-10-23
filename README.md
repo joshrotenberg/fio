@@ -119,8 +119,8 @@ the repo needs provisions it with `mise use -g` (`FIO_AUTO_PROVISION=0` turns th
 or installs on demand. A fresh Linux host becomes a worker with `scripts/provision-worker.sh`
 (mise, node, gh); on a Sprite, provision once, checkpoint, and clone workers from it. Kinds: `shell` (a command
 in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
-`FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout, `--full-auto`
-by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
+`FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout,
+`--dangerously-bypass-approvals-and-sandbox` by default, like the claude-code kind; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
 for LLM-only work). Agent jobs alternate between the harnesses live workers can run, by jobs
 this month, so both subscriptions stay in use; `kind: agent` on `enqueue_job` asks for that.
 Every agent job gets the rules in `skills/` prepended to its instructions. Each job carries a
