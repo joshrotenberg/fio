@@ -81,9 +81,15 @@ export class JobStore {
   private db: DatabaseSync;
   /** Fires "job" when something is enqueued, so a waiting claim can retry. */
   readonly events = new EventEmitter();
+  /** A worker heard from within this window counts as live. */
+  freshMs = 90_000;
+  /** How long a job waits for a local worker before a Sprite may take it. */
+  patienceMs = 120_000;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, o: { freshMs?: number; patienceMs?: number } = {}) {
     this.db = db;
+    if (o.freshMs) this.freshMs = o.freshMs;
+    if (o.patienceMs !== undefined) this.patienceMs = o.patienceMs;
     this.db.exec(SCHEMA);
     this.events.setMaxListeners(100);
     // Databases from before the harness column.
@@ -152,17 +158,34 @@ export class JobStore {
     return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
   }
 
-  /** The oldest queued job this worker can run, claimed for it. */
+  /**
+   * The oldest queued job this worker can run, claimed for it. Placement is local first: a
+   * Sprite worker leaves a job that a fresh local worker with a free slot could run, until the
+   * job has waited past the patience window.
+   */
   claim(workerId: string, w: WorkerClaim, now = Date.now()): Job | undefined {
     this.touchWorker(workerId, w, now);
     if (w.running >= w.max_jobs) return undefined;
     const rows = this.db
       .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT 200")
       .all() as JobRow[];
+    const locals =
+      w.place === "sprite"
+        ? this.liveWorkers(now).filter((x) => x.place === "local" && x.id !== workerId)
+        : [];
     for (const row of rows) {
       if (!w.kinds.includes(row.kind)) continue;
       const job = fromRow(row);
       if (!canRun(w, job.needs)) continue;
+      if (
+        w.place === "sprite" &&
+        now - job.created_at < this.patienceMs &&
+        locals.some(
+          (x) => x.running < x.max_jobs && x.kinds.includes(job.kind) && canRun(x, job.needs),
+        )
+      ) {
+        continue;
+      }
       const res = this.db
         .prepare(
           `UPDATE jobs SET status = 'running', place = ?, worker = ?, claimed_at = ?, heartbeat_at = ?
@@ -253,6 +276,11 @@ export class JobStore {
     return Number(res.changes);
   }
 
+  /** Record a worker's declaration without claiming, for a heartbeat or a test. */
+  touch(id: string, w: WorkerClaim, now = Date.now()) {
+    this.touchWorker(id, w, now);
+  }
+
   private touchWorker(id: string, w: WorkerClaim, now: number) {
     const { wait_ms: _wait, ...info } = w;
     this.db
@@ -284,6 +312,10 @@ export class JobStore {
     if (creds.has("claude")) out.push("claude-code");
     if (creds.has("codex")) out.push("codex");
     return out;
+  }
+
+  liveWorkers(now = Date.now()): WorkerInfo[] {
+    return this.workers().filter((x) => now - x.last_seen < this.freshMs);
   }
 
   workers(): WorkerInfo[] {

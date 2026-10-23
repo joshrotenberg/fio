@@ -9,10 +9,12 @@ export function JobsPanel({
   jobs,
   workers,
   usage,
+  sprites = [],
 }: {
   jobs: Job[];
   workers: WorkerInfo[];
   usage: Record<string, number>;
+  sprites?: { name: string; last_wake: number | null; last_error: string | null }[];
 }) {
   if (!jobs.length && !workers.length) return <p className="text-sm text-muted">No jobs yet</p>;
   const month = Object.entries(usage)
@@ -27,6 +29,17 @@ export function JobsPanel({
             .map(
               (w) =>
                 `${w.id} (${w.place}, ${w.running}/${w.max_jobs}${fresh(w) ? "" : ", silent"})`,
+            )
+            .join(" · ")}
+        </p>
+      )}
+      {sprites.length > 0 && (
+        <p className="text-xs text-muted">
+          sprites:{" "}
+          {sprites
+            .map(
+              (s) =>
+                `${s.name}${s.last_wake ? ` (woken ${relativeTime(s.last_wake)})` : ""}${s.last_error ? " (wake failed)" : ""}`,
             )
             .join(" · ")}
         </p>

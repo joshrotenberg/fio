@@ -22,6 +22,8 @@ export type WorkerConfig = {
   /** Install missing toolchains before a job that needs them (needs mise). */
   autoProvision: boolean;
   waitMs: number;
+  /** How often a busy worker and a running job check in, so neither looks dead. */
+  heartbeatMs?: number;
   /** The work-style rules, prepended to every agent job's instructions. */
   rules: string;
 };
@@ -31,6 +33,8 @@ export type CheckoutsLike = {
   worktree: (repo: string, jobId: string) => Promise<string>;
   release: (repo: string, jobId: string, failed?: boolean) => Promise<void>;
   cacheEnv: (repo: string) => Record<string, string>;
+  /** Housekeeping: kept worktrees past their hold, caches over the cap. */
+  clean?: () => Promise<unknown>;
 };
 
 export type WorkerDeps = {
@@ -95,6 +99,13 @@ export async function runWorker(
       await flushing;
     };
     const timer = setInterval(() => void flush(), 500);
+    // A long, quiet job (a model thinking) still shows a pulse: an empty batch bumps its heartbeat.
+    const pulse = setInterval(() => {
+      if (!buffer.length)
+        void api(`/api/jobs/${job.id}/events`, { events: [] }).catch((e) =>
+          log(`heartbeat ${job.id}: ${e}`),
+        );
+    }, cfg.heartbeatMs ?? 30_000);
     // Every repo the job touches gets its own worktree, released when the job ends.
     const used = new Set<string>();
     const paths = new Map<string, string>();
@@ -154,6 +165,7 @@ export async function runWorker(
     try {
       const result = await handle.result;
       clearInterval(timer);
+      clearInterval(pulse);
       await flush();
       await api(`/api/jobs/${job.id}/finish`, { result });
       log(`done ${job.kind} ${job.id}`);
@@ -161,6 +173,7 @@ export async function runWorker(
     } catch (e) {
       failed = true;
       clearInterval(timer);
+      clearInterval(pulse);
       await flush();
       const error = e instanceof Error ? e.message : String(e);
       await api(`/api/jobs/${job.id}/finish`, { error }).catch((err) =>
@@ -180,6 +193,11 @@ export async function runWorker(
   log(
     `worker ${cfg.id} (${cfg.place}) on ${cfg.url}, kinds ${deps.kinds.map((k) => k.name).join(",")}, tools ${cfg.tools.join(",") || "none"}, up to ${cfg.maxJobs} jobs`,
   );
+  // Housekeeping on a timer, not an agent: prune kept worktrees and trim caches once an hour.
+  const chores = setInterval(
+    () => void deps.checkouts.clean?.().catch((e) => log(`clean: ${e}`)),
+    3600_000,
+  );
   while (!o.signal?.aborted) {
     const cap = runner.capacity();
     const claim: WorkerClaim = {
@@ -197,7 +215,11 @@ export async function runWorker(
     let job: Job | null = null;
     try {
       if (cap.running >= cfg.maxJobs) {
-        await Promise.race(inflight);
+        // Full: check in without taking work, so the capo keeps seeing this worker.
+        await api(`/api/workers/${cfg.id}/claim`, { ...claim, wait_ms: 0 }, o.signal).catch((e) =>
+          log(`heartbeat: ${e}`),
+        );
+        await Promise.race([...inflight, sleep(cfg.heartbeatMs ?? 30_000, o.signal)]);
         continue;
       }
       ({ job } = await api(`/api/workers/${cfg.id}/claim`, claim, o.signal));
@@ -219,6 +241,7 @@ export async function runWorker(
     inflight.add(p);
   }
   await Promise.all(inflight);
+  clearInterval(chores);
   return finished;
 }
 

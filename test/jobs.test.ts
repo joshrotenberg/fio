@@ -126,3 +126,38 @@ describe("canRun with tools", () => {
     expect(canRun({ ...w, tools: undefined }, {})).toBe(true);
   });
 });
+
+describe("placement in claim", () => {
+  const local = { ...mac, place: "local" as const };
+  const sprite = { ...mac, place: "sprite" as const, repos: ["josh/fio"] };
+
+  it("leaves a job for a fresh local worker, and lets a Sprite take it after the patience window", () => {
+    const s = new JobStore(new DatabaseSync(":memory:"), { freshMs: 1000, patienceMs: 500 });
+    s.touch("mac", local, 1000);
+    const j = s.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} }, 1000);
+    expect(s.claim("box", sprite, 1100)).toBeUndefined();
+    expect(s.claim("box", sprite, 1600)?.id).toBe(j.id);
+  });
+
+  it("gives a Sprite the job at once when no local worker can take it", () => {
+    const s = new JobStore(new DatabaseSync(":memory:"), { freshMs: 1000, patienceMs: 500 });
+    const k = s.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} }, 1000);
+    // No local worker seen at all.
+    expect(s.claim("box", sprite, 1100)?.id).toBe(k.id);
+    // A local worker that is full or stale does not hold a job back.
+    const m = s.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} }, 1200);
+    s.touch("mac", { ...local, running: 2 }, 1200);
+    expect(s.claim("box", sprite, 1250)?.id).toBe(m.id);
+    const n = s.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} }, 1300);
+    s.touch("mac", local, 100);
+    expect(s.claim("box", sprite, 1350)?.id).toBe(n.id);
+    // Isolation goes to a Sprite only.
+    const iso = s.enqueue(
+      { project: "x", kind: "shell", input: {}, needs: { isolation: true } },
+      1400,
+    );
+    s.touch("mac", local, 1400);
+    expect(s.claim("mac", local, 1450)).toBeUndefined();
+    expect(s.claim("box", sprite, 1450)?.id).toBe(iso.id);
+  });
+});

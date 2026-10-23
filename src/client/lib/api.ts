@@ -47,6 +47,15 @@ export type WatchView = {
   }[];
 };
 
+export type JobsView = {
+  jobs: Job[];
+  workers: WorkerInfo[];
+  live: string[];
+  sprites: { name: string; last_wake: number | null; last_error: string | null }[];
+  usage: Record<string, number>;
+  harnesses: string[];
+};
+
 export const api = {
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: () => req<Status>("/api/status"),
@@ -54,9 +63,14 @@ export const api = {
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
   jobs: () =>
-    req<{ jobs: Job[]; workers: WorkerInfo[]; usage: Record<string, number>; harnesses: string[] }>(
-      "/api/jobs?limit=30",
-    ),
+    req<{
+      jobs: Job[];
+      workers: WorkerInfo[];
+      live: string[];
+      sprites: { name: string; last_wake: number | null; last_error: string | null }[];
+      usage: Record<string, number>;
+      harnesses: string[];
+    }>("/api/jobs?limit=30"),
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
