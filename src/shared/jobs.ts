@@ -73,6 +73,8 @@ export const JobInput = z.object({
   kind: z.string(),
   input: z.record(z.string(), z.unknown()).default({}),
   needs: JobNeeds.default({}),
+  /** The agent harness for kinds that have one (claude-code, codex); the kind for the others. */
+  harness: z.string().nullable().optional(),
 });
 export type JobInput = z.infer<typeof JobInput>;
 
@@ -82,6 +84,7 @@ export const Job = z.object({
   kind: z.string(),
   input: z.record(z.string(), z.unknown()),
   needs: JobNeeds,
+  harness: z.string().nullable(),
   status: z.enum(JOB_STATUSES),
   place: z.enum(PLACES).nullable(),
   worker: z.string().nullable(),

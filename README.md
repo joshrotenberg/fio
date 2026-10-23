@@ -103,8 +103,11 @@ It reads `FIO_URL` (default `http://localhost:8080`), the token, `FIO_REPOS_DIR`
 `~/Code/github.com`), and `FIO_WORKER_JOBS` (default 2), declares what it has (kinds,
 credentials, repos checked out), and long-polls the capo for jobs. Kinds: `shell` (a command
 in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
-`FIO_CLAUDE_ARGS` changes its flags), and `subagent` (fio's own provider interface for
-LLM-only work). Every job ends in the same report: done, next, blockers, decisions, snippet,
+`FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout, `--full-auto`
+by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
+for LLM-only work). Agent jobs alternate between the harnesses live workers can run, by jobs
+this month, so both subscriptions stay in use; `kind: agent` on `enqueue_job` asks for that.
+Every agent job gets the rules in `skills/` prepended to its instructions. Every job ends in the same report: done, next, blockers, decisions, snippet,
 and attention items (questions, approvals, choices) answered in the Jobs panel.
 
 ## Watch
@@ -112,9 +115,13 @@ and attention items (questions, approvals, choices) answered in the Jobs panel.
 Every `FIO_WATCH_MINUTES` (default 10; 0 turns it off) the capo looks at the managed repos and
 turns their state into work: failing checks, conflicts, PRs to review or merge, issues with no
 PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
-become `claude-code` jobs, asks become proposals in the Watch panel with go and not-now
-buttons, skips are noted. `bb watch dry` prints the plan without recording anything; `bb
-watch` runs a tick; `bb approve <id>` approves a proposal. Jobs run with a hermetic context:
+become agent jobs, asks become proposals in the Watch panel with go and not-now
+buttons, skips are noted. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
+current head by the other harness (the one that did not build it, from the "Built by fio"
+line in the body), then changes the review asked for, then marking it ready, then merging.
+fio records review verdicts itself, since one account cannot approve its own PR. `bb watch
+dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
+approves a proposal. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 
@@ -150,6 +157,7 @@ src/server     Hono app, SQLite store, GitHub client, tools, prompts
 src/client     React PWA: App shell, Chat, Panels
 src/worker     the worker loop and the job kinds (shell, claude-code, subagent)
 test           Vitest, with fakes for the provider and GitHub; no model calls
+skills         work-style rules every agent job gets
 scripts        deploy.sh and install.sh for a Fly Sprite
 bb.edn         babashka tasks for develop, deploy, observe, data, and auth
 ```

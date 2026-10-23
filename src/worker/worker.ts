@@ -21,6 +21,8 @@ export type WorkerConfig = {
   credentials: string[];
   repos: string[];
   waitMs: number;
+  /** The work-style rules, prepended to every agent job's instructions. */
+  rules: string;
 };
 
 export type WorkerDeps = {
@@ -93,6 +95,7 @@ export async function runWorker(
           job,
           signal,
           dataDir: cfg.dataDir,
+          rules: cfg.rules,
           emit: (e) => {
             buffer.push(e);
             emit({ type: "progress", text: e.text });

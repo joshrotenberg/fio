@@ -56,7 +56,7 @@ export const claudeCode: JobKind = {
       "-p",
       input.prompt,
       "--append-system-prompt",
-      SYSTEM,
+      `${ctx.rules}\n\n${SYSTEM} You are running on the claude-code harness.`,
       "--output-format",
       "stream-json",
       "--verbose",

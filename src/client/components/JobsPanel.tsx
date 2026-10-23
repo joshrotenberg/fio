@@ -5,8 +5,19 @@ import { api } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
 
 /** The queue: what is running, what waits, what finished, and where each one ran. */
-export function JobsPanel({ jobs, workers }: { jobs: Job[]; workers: WorkerInfo[] }) {
+export function JobsPanel({
+  jobs,
+  workers,
+  usage,
+}: {
+  jobs: Job[];
+  workers: WorkerInfo[];
+  usage: Record<string, number>;
+}) {
   if (!jobs.length && !workers.length) return <p className="text-sm text-muted">No jobs yet</p>;
+  const month = Object.entries(usage)
+    .map(([h, n]) => `${h} ${n}`)
+    .join(" · ");
   const fresh = (w: WorkerInfo) => Date.now() - w.last_seen < 90_000;
   return (
     <div className="flex flex-col gap-2">
@@ -20,6 +31,7 @@ export function JobsPanel({ jobs, workers }: { jobs: Job[]; workers: WorkerInfo[
             .join(" · ")}
         </p>
       )}
+      {month && <p className="text-xs text-muted">this month: {month}</p>}
       {jobs.map((j) => (
         <JobRow key={j.id} job={j} />
       ))}
@@ -78,7 +90,7 @@ function JobRow({ job }: { job: Job }) {
           title={job.status}
           className={`h-2 w-2 shrink-0 rounded-full ${DOT[job.status]}`}
         />
-        <span className="font-mono">{job.kind}</span>
+        <span className="font-mono">{job.harness ?? job.kind}</span>
         <span className="truncate text-muted">{job.project}</span>
         {open_attention.length > 0 && <span className="shrink-0 text-brand">needs you</span>}
         <span className="ml-auto shrink-0 text-muted">

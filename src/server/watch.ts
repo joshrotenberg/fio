@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Dashboard, RepoStatus } from "../shared/schema.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
+import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { workPrompt } from "./prompts.ts";
 
@@ -28,6 +29,10 @@ export type Work = {
   number: number;
   title: string;
   url: string;
+  /** For PR work: the head commit the decision looked at. */
+  sha: string;
+  /** The harness this work wants, when the lifecycle fixes it (a review by the other one). */
+  harness: Harness | null;
   verdict: Decision["verdict"];
   rule: string;
   reason: string;
@@ -43,8 +48,34 @@ export type Candidate = {
   number: number;
   title: string;
   url: string;
+  sha: string;
+  harness: Harness | null;
   decision: Decision;
 };
+
+export type Review = {
+  repo: string;
+  number: number;
+  sha: string;
+  harness: string;
+  verdict: "approve" | "changes";
+  job_id: string;
+  at: number;
+};
+
+const BUILT_BY = /Built by fio \((claude-code|codex)\)/;
+
+/** The harness that built a PR, from the marker line the work-style rules require. */
+export function builderOf(body: string): Harness | undefined {
+  const m = BUILT_BY.exec(body);
+  return m ? (m[1] as Harness) : undefined;
+}
+
+/** "VERDICT: approve" or "VERDICT: changes" on the first line of a review's done field. */
+export function reviewVerdict(done: string): Review["verdict"] | undefined {
+  const m = /^\s*VERDICT:\s*(approve|changes)/i.exec(done);
+  return m ? (m[1]?.toLowerCase() as Review["verdict"]) : undefined;
+}
 
 /** New proposals per repo per tick, so a backlog does not flood the panel. */
 const MAX_PROPOSALS_PER_REPO = 3;
@@ -63,6 +94,8 @@ CREATE TABLE IF NOT EXISTS work (
   number INTEGER NOT NULL,
   title TEXT NOT NULL,
   url TEXT NOT NULL,
+  sha TEXT NOT NULL DEFAULT '',
+  harness TEXT,
   verdict TEXT NOT NULL,
   rule TEXT NOT NULL,
   reason TEXT NOT NULL,
@@ -72,6 +105,16 @@ CREATE TABLE IF NOT EXISTS work (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS work_key ON work (repo, action, number, status);
+CREATE TABLE IF NOT EXISTS reviews (
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  sha TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reviews_key ON reviews (repo, number, sha, at);
 `;
 
 /** Every candidate action the current state suggests, with its decision. */
@@ -81,6 +124,9 @@ export function plan(
     me: string;
     activeJobs: (repo: string) => number;
     failedAttempts: (repo: string, action: Action, n: number) => number;
+    /** fio's own review of this head commit, if any. */
+    reviewOf: (repo: string, n: number, sha: string) => Review | undefined;
+    harnesses: Harness[];
   },
 ): Candidate[] {
   const out: Candidate[] = [];
@@ -98,24 +144,31 @@ export function plan(
       ...extra,
     });
     for (const pull of repo.pulls) {
-      const add = (action: Action) =>
+      const add = (action: Action, harness: Harness | null = null) =>
         out.push({
           repo,
           action,
           number: pull.number,
           title: pull.title,
           url: pull.url,
+          sha: pull.head_sha,
+          harness,
           decision: decide(action, ctx({ pull }, action, pull.number)),
         });
+      // The lifecycle: conflicts and failing checks first; then a review of the current head
+      // by the other harness; then changes it asked for; then ready; then merge.
       if (pull.mergeable === "conflicting") add("resolve_conflicts");
       else if (pull.checks === "failure") add("fix_checks");
-      else if (!pull.draft && pull.review === "none") add("review_pr");
-      else if (
-        !pull.draft &&
-        (pull.review === "approved" || pull.review === "review_required") &&
-        pull.checks !== "pending"
-      )
-        add("merge_pr");
+      else if (pull.checks === "pending" || pull.commits === 0) continue;
+      else {
+        const review = o.reviewOf(full, pull.number, pull.head_sha);
+        const builder = builderOf(pull.body);
+        if (!review)
+          add("review_pr", builder ? (otherHarness(builder, o.harnesses) ?? null) : null);
+        else if (review.verdict === "changes") add("address_review", builder ?? null);
+        else if (pull.draft) add("ready_pr", builder ?? null);
+        else add("merge_pr");
+      }
     }
     const issues = [...repo.issues].sort((a, b) => PRIORITY(a.labels) - PRIORITY(b.labels));
     for (const issue of issues) {
@@ -126,6 +179,8 @@ export function plan(
         number: issue.number,
         title: issue.title,
         url: issue.url,
+        sha: "",
+        harness: null,
         decision: decide("implement_issue", ctx({ issue }, "implement_issue", issue.number)),
       });
     }
@@ -144,8 +199,18 @@ export class Watch {
     this.jobs = jobs;
     this.me = me;
     this.db.exec(SCHEMA);
-    this.jobs.events.on("finished", (job: { id: string; status: string }) =>
-      this.jobFinished(job.id, job.status === "done" ? "done" : "failed"),
+    this.jobs.events.on(
+      "finished",
+      (job: {
+        id: string;
+        status: string;
+        harness: string | null;
+        result: { done: string } | null;
+      }) => {
+        this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
+        if (job.status === "done" && job.result)
+          this.recordReview(job.id, job.harness ?? "", job.result.done);
+      },
     );
     this.jobs.events.on(
       "cancelled",
@@ -159,6 +224,8 @@ export class Watch {
       me: this.me,
       activeJobs: (repo) => this.activeJobs(repo),
       failedAttempts: (repo, action, n) => this.count(repo, action, n, "failed"),
+      reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
+      harnesses: this.harnesses(),
     });
     this.last = { at: now, candidates, error: d.error };
     return candidates;
@@ -196,6 +263,8 @@ export class Watch {
         number: c.number,
         title: c.title,
         url: c.url,
+        sha: c.sha,
+        harness: c.harness,
         verdict: c.decision.verdict,
         rule: c.decision.rule,
         reason: c.decision.reason,
@@ -214,7 +283,7 @@ export class Watch {
         this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
       )
         continue;
-      if (w.status === "queued") w.job_id = this.enqueue(w, c).id;
+      if (w.status === "queued") w.job_id = this.enqueue(w).id;
       this.insert(w);
       touched.push(w);
     }
@@ -224,12 +293,7 @@ export class Watch {
   approve(id: string): Work | undefined {
     const w = this.get(id);
     if (w?.status !== "proposed") return w;
-    const job = this.jobs.enqueue({
-      project: w.repo,
-      kind: "claude-code",
-      input: { repo: w.repo, prompt: workPrompt(w) },
-      needs: { repos: [w.repo], credentials: ["gh", "claude"] },
-    });
+    const job = this.enqueue(w);
     this.db
       .prepare("UPDATE work SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?")
       .run(job.id, Date.now(), id);
@@ -264,13 +328,74 @@ export class Watch {
     );
   }
 
-  private enqueue(w: Work, c: Candidate) {
+  /** Harnesses a live worker can run; every harness when no worker has been seen, so work still queues. */
+  harnesses(): Harness[] {
+    const live = this.jobs.availableHarnesses() as Harness[];
+    return live.length ? live : [...HARNESSES];
+  }
+
+  private enqueue(w: Work) {
+    const harness =
+      chooseHarness(
+        this.harnesses(),
+        this.jobs.harnessUsage(monthStart()),
+        w.harness ?? undefined,
+      ) ?? "claude-code";
     return this.jobs.enqueue({
       project: w.repo,
-      kind: "claude-code",
-      input: { repo: w.repo, prompt: workPrompt(w), decision: c.decision },
-      needs: { repos: [w.repo], credentials: ["gh", "claude"] },
+      kind: harness,
+      harness,
+      input: {
+        repo: w.repo,
+        prompt: workPrompt(w),
+        action: w.action,
+        number: w.number,
+        sha: w.sha,
+        decision: { rule: w.rule, reason: w.reason },
+      },
+      needs: { repos: [w.repo], credentials: ["gh", harness === "codex" ? "codex" : "claude"] },
     });
+  }
+
+  reviewOf(repo: string, n: number, sha: string): Review | undefined {
+    return this.db
+      .prepare(
+        "SELECT * FROM reviews WHERE repo = ? AND number = ? AND sha = ? ORDER BY at DESC LIMIT 1",
+      )
+      .get(repo, n, sha) as Review | undefined;
+  }
+
+  /** A finished review job records its verdict against the head commit it looked at. */
+  recordReview(jobId: string, harness: string, done: string): Review | undefined {
+    const w = this.db
+      .prepare("SELECT * FROM work WHERE job_id = ? AND action = 'review_pr'")
+      .get(jobId) as Work | undefined;
+    if (!w) return undefined;
+    const verdict = reviewVerdict(done);
+    if (!verdict) return undefined;
+    const review: Review = {
+      repo: w.repo,
+      number: w.number,
+      sha: w.sha,
+      harness,
+      verdict,
+      job_id: jobId,
+      at: Date.now(),
+    };
+    this.db
+      .prepare(
+        "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        review.repo,
+        review.number,
+        review.sha,
+        review.harness,
+        review.verdict,
+        review.job_id,
+        review.at,
+      );
+    return review;
   }
 
   private open(repo: string, action: Action, n: number): Work | undefined {
@@ -302,8 +427,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, verdict, rule, reason, status, job_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -312,6 +437,8 @@ export class Watch {
         w.number,
         w.title,
         w.url,
+        w.sha,
+        w.harness,
         w.verdict,
         w.rule,
         w.reason,

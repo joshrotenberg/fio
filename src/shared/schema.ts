@@ -66,6 +66,9 @@ export const PullSummary = z.object({
   deletions: z.number().int(),
   labels: z.array(z.string()),
   body: z.string(),
+  /** Commits on the branch and the head commit, so a review can be tied to what it saw. */
+  commits: z.number().int(),
+  head_sha: z.string(),
   updated_at: z.string(),
 });
 

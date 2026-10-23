@@ -17,7 +17,12 @@ export function Panels({
 }: {
   status: Status | null;
   dashboard: Dashboard | null;
-  jobs: { jobs: Job[]; workers: WorkerInfo[] } | null;
+  jobs: {
+    jobs: Job[];
+    workers: WorkerInfo[];
+    usage: Record<string, number>;
+    harnesses: string[];
+  } | null;
   watch: WatchView | null;
   onRefresh: () => void;
   refreshing: boolean;
@@ -79,7 +84,11 @@ export function Panels({
         {watch ? <WatchPanel view={watch} onChange={onRefresh} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel title="Jobs">
-        {jobs ? <JobsPanel jobs={jobs.jobs} workers={jobs.workers} /> : <Muted>Loading</Muted>}
+        {jobs ? (
+          <JobsPanel jobs={jobs.jobs} workers={jobs.workers} usage={jobs.usage} />
+        ) : (
+          <Muted>Loading</Muted>
+        )}
       </Panel>
     </div>
   );

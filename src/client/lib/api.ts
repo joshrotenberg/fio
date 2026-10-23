@@ -53,7 +53,10 @@ export const api = {
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
-  jobs: () => req<{ jobs: Job[]; workers: WorkerInfo[] }>("/api/jobs?limit=30"),
+  jobs: () =>
+    req<{ jobs: Job[]; workers: WorkerInfo[]; usage: Record<string, number>; harnesses: string[] }>(
+      "/api/jobs?limit=30",
+    ),
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
