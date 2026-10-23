@@ -91,6 +91,7 @@ function JobRow({ job }: { job: Job }) {
           className={`h-2 w-2 shrink-0 rounded-full ${DOT[job.status]}`}
         />
         <span className="font-mono">{job.harness ?? job.kind}</span>
+        {profileLabel(job) && <span className="shrink-0 text-muted">{profileLabel(job)}</span>}
         <span className="truncate text-muted">{job.project}</span>
         {open_attention.length > 0 && <span className="shrink-0 text-brand">needs you</span>}
         <span className="ml-auto shrink-0 text-muted">
@@ -198,4 +199,11 @@ function Attention({ job, item }: { job: Job; item: AttentionItem }) {
       )}
     </div>
   );
+}
+
+/** "cheap/low" from a job's recorded profile, or nothing. */
+function profileLabel(job: Job): string {
+  const p = job.input.profile as { tier?: string; effort?: string; model?: string } | undefined;
+  if (!p) return "";
+  return p.model ? `${p.model}/${p.effort ?? ""}` : `${p.tier ?? ""}/${p.effort ?? ""}`;
 }

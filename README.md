@@ -123,7 +123,13 @@ in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended b
 by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
 for LLM-only work). Agent jobs alternate between the harnesses live workers can run, by jobs
 this month, so both subscriptions stay in use; `kind: agent` on `enqueue_job` asks for that.
-Every agent job gets the rules in `skills/` prepended to its instructions. Every job ends in the same report: done, next, blockers, decisions, snippet,
+Every agent job gets the rules in `skills/` prepended to its instructions. Each job carries a
+profile, a model tier (cheap, mid, strong) and an effort (low, medium, high), from a table per
+action in `src/server/profiles.ts`: implementing and reviewing strong at high, fixing checks
+and conflicts mid at medium, marking ready and merging cheap at low, research mid. Tiers map
+to models per harness (claude-code: haiku, sonnet, opus; codex: the configured model with the
+effort setting, or `FIO_CODEX_MODELS="strong=...,mid=...,cheap=..."`). A job's input can
+override the profile, a retry after a failure moves one step up, and the Jobs panel shows it. Every job ends in the same report: done, next, blockers, decisions, snippet,
 and attention items (questions, approvals, choices) answered in the Jobs panel.
 
 ## Watch

@@ -68,7 +68,7 @@ describe("toolchains", () => {
       throw new Error("not found");
     }) as unknown as Parameters<typeof installedToolchains>[0];
     const installed = await installedToolchains(run);
-    expect(installed).toEqual(["babashka", "node", "rust"]);
+    expect(installed).toEqual(["babashka", "mise", "node", "rust"]);
     expect(calls).toContain("mise");
     expect(
       missingToolchains(

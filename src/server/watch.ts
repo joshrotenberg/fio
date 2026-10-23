@@ -4,6 +4,7 @@ import type { Dashboard, RepoStatus } from "../shared/schema.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
 
 /**
@@ -351,6 +352,7 @@ export class Watch {
         action: w.action,
         number: w.number,
         sha: w.sha,
+        profile: profileFor(w.action, this.count(w.repo, w.action, w.number, "failed")),
         decision: { rule: w.rule, reason: w.reason },
       },
       needs: { repos: [w.repo], credentials: ["gh", harness === "codex" ? "codex" : "claude"] },

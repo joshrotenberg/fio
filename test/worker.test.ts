@@ -217,3 +217,33 @@ describe("worktrees per job", () => {
     );
   });
 });
+
+describe("profiles in kinds", () => {
+  it("turns a job profile into claude and codex flags, with explicit models winning", async () => {
+    const claude = (await import("../src/worker/kinds/claude-code.ts")).profileArgs;
+    const codex = (await import("../src/worker/kinds/codex.ts")).profileArgs;
+    expect(claude({ profile: { tier: "cheap", effort: "low" } })).toEqual([
+      "--model",
+      "haiku",
+      "--effort",
+      "low",
+    ]);
+    expect(claude({ model: "opus", profile: { tier: "cheap", effort: "high" } })).toEqual([
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+    ]);
+    expect(claude({})).toEqual([]);
+    expect(codex({ profile: { tier: "strong", effort: "high" } })).toEqual([
+      "-c",
+      'model_reasoning_effort="high"',
+    ]);
+    expect(codex({ profile: { tier: "mid", effort: "low", model: "gpt-x" } })).toEqual([
+      "-m",
+      "gpt-x",
+      "-c",
+      'model_reasoning_effort="low"',
+    ]);
+  });
+});

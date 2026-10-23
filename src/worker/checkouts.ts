@@ -35,6 +35,8 @@ const KEEP_MARKER = ".fio-keep-until";
  */
 export class Checkouts {
   private o: Required<CheckoutsOptions>;
+  /** One git operation on a base clone at a time: two jobs fetching at once fight over refs. */
+  private locks = new Map<string, Promise<unknown>>();
 
   constructor(o: CheckoutsOptions) {
     this.o = {
@@ -79,8 +81,22 @@ export class Checkouts {
     return out.sort();
   }
 
+  private locked<T>(repo: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(repo) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.locks.set(
+      repo,
+      next.catch(() => {}),
+    );
+    return next;
+  }
+
   /** The base clone, fresh: cloned when missing, fetched when present. */
-  async base(repo: string): Promise<string> {
+  base(repo: string): Promise<string> {
+    return this.locked(repo, () => this.baseUnlocked(repo));
+  }
+
+  private async baseUnlocked(repo: string): Promise<string> {
     const path = this.basePath(repo);
     if (!existsSync(join(path, ".git"))) {
       mkdirSync(join(path, ".."), { recursive: true });
@@ -142,7 +158,11 @@ export class Checkouts {
     await this.remove(repo, path);
   }
 
-  private async remove(repo: string, path: string) {
+  private remove(repo: string, path: string) {
+    return this.locked(repo, () => this.removeUnlocked(repo, path));
+  }
+
+  private async removeUnlocked(repo: string, path: string) {
     const base = this.basePath(repo);
     try {
       await exec("git", ["-C", base, "worktree", "remove", "--force", path]);

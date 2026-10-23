@@ -44,6 +44,17 @@ describe("Checkouts", () => {
     await c.release("josh/demo", "job-bbbbbbbb-2");
   });
 
+  it("serializes concurrent worktrees on one repo", async () => {
+    const c = new Checkouts({ workDir: join(root, "work4"), urlFor: () => origin });
+    const paths = await Promise.all(
+      ["j1", "j2", "j3"].map((j) => c.worktree("josh/demo", `${j}-xxxxxxxx`)),
+    );
+    expect(new Set(paths).size).toBe(3);
+    for (const p of paths) expect(existsSync(join(p, "README.md"))).toBe(true);
+    await Promise.all(["j1", "j2", "j3"].map((j) => c.release("josh/demo", `${j}-xxxxxxxx`)));
+    for (const p of paths) expect(existsSync(p)).toBe(false);
+  });
+
   it("keeps a failed job's worktree until the hold passes, then clean removes it", async () => {
     const c = new Checkouts({
       workDir: join(root, "work2"),

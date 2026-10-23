@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { z } from "zod";
+import { modelFor, profileOf } from "../../server/profiles.ts";
 import { JobReport } from "../../shared/jobs.ts";
 import type { JobKind } from "./types.ts";
 
@@ -11,6 +12,16 @@ const Input = z.object({
   /** Extra flags for claude; the default lets it edit and run commands unattended. */
   args: z.array(z.string()).optional(),
 });
+
+/** The model and effort flags a job's profile means for claude; an explicit model wins. */
+export function profileArgs(input: { model?: string; profile?: unknown }): string[] {
+  const profile = profileOf(input as Record<string, unknown>);
+  const model = input.model ?? modelFor("claude-code", profile);
+  return [
+    ...(model ? ["--model", model] : []),
+    ...(profile?.effort ? ["--effort", profile.effort] : []),
+  ];
+}
 
 const SYSTEM = [
   "You are a worker for fio, a development agent. Do the task in this repository, running",
@@ -67,13 +78,18 @@ export const claudeCode: JobKind = {
       "--no-session-persistence",
       "--setting-sources",
       process.env.FIO_CLAUDE_SETTINGS ?? "project",
-      ...(input.model ? ["--model", input.model] : []),
+      ...profileArgs(raw as { model?: string; profile?: unknown }),
       ...(input.args ??
         process.env.FIO_CLAUDE_ARGS?.split(" ").filter(Boolean) ?? [
           "--dangerously-skip-permissions",
         ]),
     ];
-    ctx.emit({ type: "status", text: `claude in ${cwd}`, data: {} });
+    const flags = profileArgs(raw as { model?: string; profile?: unknown });
+    ctx.emit({
+      type: "status",
+      text: `claude in ${cwd}${flags.length ? ` (${flags.join(" ")})` : ""}`,
+      data: {},
+    });
     const child = spawn("claude", args, {
       cwd,
       env: { ...hermeticEnv(), ...ctx.env },
@@ -130,7 +146,10 @@ export const claudeCode: JobKind = {
             text: "",
             data: {
               provider: "claude-code",
-              model: input.model ?? "default",
+              model:
+                input.model ??
+                modelFor("claude-code", profileOf(raw as Record<string, unknown>)) ??
+                "default",
               input_tokens: e.usage.input_tokens ?? 0,
               output_tokens: e.usage.output_tokens ?? 0,
             },

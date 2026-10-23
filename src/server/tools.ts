@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { JobInput } from "../shared/jobs.ts";
+import { JobInput, Profile } from "../shared/jobs.ts";
 import { type ActionStore, FileIssue } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { PROFILES, profileFor } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import type { Watch } from "./watch.ts";
 
@@ -162,9 +163,9 @@ export function jobTools(jobs: JobStore): Tool[] {
   return [
     tool(
       "enqueue_job",
-      "Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), isolation.",
-      JobInput,
-      async (input) => {
+      `Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), tools, isolation. profile sets the model tier (cheap, mid, strong) and effort (low, medium, high); the default per action is ${JSON.stringify(PROFILES)}.`,
+      JobInput.extend({ profile: Profile.partial().optional() }),
+      async ({ profile, ...input }) => {
         let kind = input.kind;
         if (kind === "agent") {
           const live = jobs.availableHarnesses() as Harness[];
