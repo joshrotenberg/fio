@@ -53,24 +53,24 @@ npm run build        # client into dist/; `npm start` serves it with the API
 
 The server keeps its data in `data/` (or `FIO_DATA`):
 
-| File            |                                                                        |
-| --------------- | ---------------------------------------------------------------------- |
-| `fio.db`        | the conversation                                                       |
-| `fio.token`     | the app's own key; with no token, auth is off                          |
-| `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent      |
-| `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`                |
+| File            |                                                                   |
+| --------------- | ----------------------------------------------------------------- |
+| `fio.db`        | the conversation                                                  |
+| `fio.token`     | the app's own key; with no token, auth is off                     |
+| `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
+| `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
 
-| Variable              | Default                      |                                              |
-| --------------------- | ---------------------------- | -------------------------------------------- |
-| `PORT`                | 8080                         |                                              |
-| `FIO_DATA`            | `./data`                     | database and secrets                         |
-| `FIO_TOKEN`           | contents of `fio.token`      | required as `?k=`, cookie, or Bearer         |
-| `FIO_REPOS`           | `joshrotenberg/fio,joshrotenberg/parole` | repos fio manages, comma-separated |
-| `FIO_CAPO_PROVIDER`   | `anthropic` if configured, else `claude-code` | the capo's provider            |
-| `FIO_ANTHROPIC_MODEL` | `claude-opus-5-5`            | model for the Anthropic provider             |
-| `FIO_CLAUDE_MODEL`    | `sonnet`                     | model passed to `claude -p`                  |
-| `ANTHROPIC_API_KEY`   | contents of `anthropic.key`  |                                              |
-| `GITHUB_TOKEN`        | contents of `github.token`   |                                              |
+| Variable              | Default                                       |                                      |
+| --------------------- | --------------------------------------------- | ------------------------------------ |
+| `PORT`                | 8080                                          |                                      |
+| `FIO_DATA`            | `./data`                                      | database and secrets                 |
+| `FIO_TOKEN`           | contents of `fio.token`                       | required as `?k=`, cookie, or Bearer |
+| `FIO_REPOS`           | `joshrotenberg/fio,joshrotenberg/parole`      | repos fio manages, comma-separated   |
+| `FIO_CAPO_PROVIDER`   | `anthropic` if configured, else `claude-code` | the capo's provider                  |
+| `FIO_ANTHROPIC_MODEL` | `claude-opus-5-5`                             | model for the Anthropic provider     |
+| `FIO_CLAUDE_MODEL`    | `sonnet`                                      | model passed to `claude -p`          |
+| `ANTHROPIC_API_KEY`   | contents of `anthropic.key`                   |                                      |
+| `GITHUB_TOKEN`        | contents of `github.token`                    |                                      |
 
 ## Layout
 
