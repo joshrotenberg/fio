@@ -72,6 +72,7 @@ const credentials = [
   ...(process.env.ANTHROPIC_API_KEY || existsSync(join(dataDir, "anthropic.key"))
     ? ["anthropic"]
     : []),
+  ...(process.env.OPENAI_API_KEY || existsSync(join(dataDir, "openai.key")) ? ["openai"] : []),
 ];
 
 const cfg: WorkerConfig = {

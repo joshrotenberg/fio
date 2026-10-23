@@ -24,7 +24,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
 - Providers: Anthropic through the official SDK (with read-only GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
-  snapshot in its system prompt instead).
+  snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
+  or a local model server (Ollama, LM Studio, vLLM), with the same tools.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API.
 - Layout: the chat fills a phone; at tablet width and up, panels sit in a column beside it.
@@ -38,7 +39,7 @@ The rest is in the issues.
 | Client    | React 19, Vite 8, Tailwind 4, vite-plugin-pwa, react-markdown                     |
 | Server    | Hono on Node 24, `node:sqlite`, TypeScript run directly by Node (no server build) |
 | Shared    | zod schemas and types in `src/shared`                                             |
-| Providers | `@anthropic-ai/sdk`; `claude -p` subprocess; OpenAI-compatible endpoints next     |
+| Providers | `@anthropic-ai/sdk`; `claude -p` subprocess; OpenAI-compatible chat over `fetch`  |
 | Checks    | `tsc`, Biome, Vitest                                                              |
 
 ## Run locally
@@ -73,6 +74,11 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
+| `openai.key`    | OpenAI API key; enables the `openai` provider                     |
+
+`FIO_CAPO_PROVIDER` is one of `anthropic`, `claude-code`, `openai`, or `local`. The `local`
+provider is configured when both `FIO_LOCAL_URL` (for Ollama, `http://localhost:11434/v1`)
+and `FIO_LOCAL_MODEL` are set; it sends no key.
 
 Every external dependency comes from configuration with local defaults, read once at
 startup, so the same build runs locally and on a Sprite.
@@ -86,7 +92,12 @@ startup, so the same build runs locally and on a Sprite.
 | `FIO_CAPO_PROVIDER`   | `anthropic` if configured, else `claude-code` | the capo's provider                  |
 | `FIO_ANTHROPIC_MODEL` | `claude-opus-5-5`                             | model for the Anthropic provider     |
 | `FIO_CLAUDE_MODEL`    | `sonnet`                                      | model passed to `claude -p`          |
+| `FIO_OPENAI_MODEL`    | `gpt-5`                                       | model for the OpenAI provider        |
+| `FIO_OPENAI_URL`      | `https://api.openai.com/v1`                   | base URL for the OpenAI provider     |
+| `FIO_LOCAL_URL`       | none                                          | `local` provider, with the model     |
+| `FIO_LOCAL_MODEL`     | none                                          | model on the local server            |
 | `ANTHROPIC_API_KEY`   | contents of `anthropic.key`                   |                                      |
+| `OPENAI_API_KEY`      | contents of `openai.key`                      |                                      |
 | `GITHUB_TOKEN`        | contents of `github.token`                    |                                      |
 
 ## Jobs and workers
