@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "npm run dev:server & vite",
-    "dev:server": "PORT=${PORT:-8788} node --watch src/server/main.ts",
+    "dev:server": "PORT=${API_PORT:-8788} node --watch src/server/main.ts",
     "dev:client": "vite",
     "build": "vite build",
     "start": "node src/server/main.ts",

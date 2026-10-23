@@ -186,11 +186,11 @@ function MessageView({ message }: { message: Message }) {
 
 function Bubble({ from, children }: { from: Message["role"]; children: ReactNode }) {
   return from === "user" ? (
-    <div className="ml-12 self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
+    <div className="max-w-[85%] self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
       {children}
     </div>
   ) : (
-    <div className="prose-chat mr-8 self-start rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
+    <div className="prose-chat max-w-[92%] self-start rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
       {children}
     </div>
   );

@@ -45,7 +45,7 @@ The rest is in the issues.
 
 ```sh
 npm install
-npm run dev:server   # API on :8788
+npm run dev:server   # API on :8788 (API_PORT to change)
 npm run dev:client   # Vite on :5174, proxies /api to :8788
 npm run check        # tsc, biome, vitest
 npm run build        # client into dist/; `npm start` serves it with the API
