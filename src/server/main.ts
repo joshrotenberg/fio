@@ -7,6 +7,7 @@ import { Store } from "./db.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
+import { Sprites } from "./sprites.ts";
 import { Watch } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -23,7 +24,9 @@ const repos = (process.env.FIO_REPOS ?? "joshrotenberg/fio,joshrotenberg/parole"
   .filter(Boolean);
 
 const store = new Store(join(dataDir, "fio.db"));
-const jobs = new JobStore(store.db);
+const jobs = new JobStore(store.db, {
+  patienceMs: Number(process.env.FIO_PLACEMENT_PATIENCE ?? 120) * 1000,
+});
 const providers = new Providers({ dataDir });
 const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
@@ -31,6 +34,16 @@ const dashboard = new DashboardCache(github, repos);
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const watch = new Watch(store.db, jobs, me);
 const actions = new ActionStore(store.db);
+// Sprite workers the capo may wake when work waits; none by default.
+const sprites = new Sprites({
+  names: (process.env.FIO_SPRITE_WORKERS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+  wakeMs: Number(process.env.FIO_SPRITE_WAKE_MINUTES ?? 5) * 60_000,
+  log: (l) => console.error(`sprites: ${l}`),
+});
+if (sprites.list().length) setInterval(() => void sprites.wakeIfNeeded(jobs), 30_000);
 const architectureFile = join(root, "docs/architecture.md");
 const architecture = existsSync(architectureFile) ? readFileSync(architectureFile, "utf8") : "";
 const dist = join(root, "dist");
@@ -44,6 +57,7 @@ const app = createApp(store, {
   jobs,
   watch,
   actions,
+  sprites,
   architecture,
   distDir: existsSync(dist) ? dist : undefined,
 });

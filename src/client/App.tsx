@@ -1,10 +1,9 @@
 import { PanelRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import type { Job, WorkerInfo } from "../shared/jobs.ts";
 import type { Dashboard, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Panels } from "./components/Panels.tsx";
-import type { WatchView } from "./lib/api.ts";
+import type { JobsView, WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
 /** Track the visual viewport so the layout fits above the on-screen keyboard. */
@@ -27,12 +26,7 @@ export function App() {
   const [authFailed, setAuthFailed] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
-  const [jobs, setJobs] = useState<{
-    jobs: Job[];
-    workers: WorkerInfo[];
-    usage: Record<string, number>;
-    harnesses: string[];
-  } | null>(null);
+  const [jobs, setJobs] = useState<JobsView | null>(null);
   const [watch, setWatch] = useState<WatchView | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sheet, setSheet] = useState(false);

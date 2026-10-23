@@ -23,6 +23,7 @@ import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
+import type { Sprites } from "./sprites.ts";
 import { githubTools, jobTools, watchTools, writeTools } from "./tools.ts";
 import type { Watch } from "./watch.ts";
 
@@ -37,6 +38,7 @@ export type AppOptions = {
   jobs: JobStore;
   watch: Watch;
   actions: ActionStore;
+  sprites?: Sprites;
   /** docs/architecture.md; empty when not found. */
   architecture?: string;
   /** Job kinds workers can run, for the capo's self-knowledge. */
@@ -185,6 +187,8 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({
       jobs: o.jobs.list(q.data),
       workers: o.jobs.workers(),
+      live: o.jobs.liveWorkers().map((w) => w.id),
+      sprites: o.sprites?.list() ?? [],
       usage: o.jobs.harnessUsage(monthStart()),
       harnesses: o.jobs.availableHarnesses(),
     });
@@ -193,7 +197,9 @@ export function createApp(store: Store, o: AppOptions) {
   app.post("/api/jobs", async (c) => {
     const body = JobInput.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
-    return c.json(o.jobs.enqueue(body.data), 201);
+    const job = o.jobs.enqueue(body.data);
+    void o.sprites?.wakeIfNeeded(o.jobs);
+    return c.json(job, 201);
   });
 
   app.get("/api/jobs/:id", (c) => {
@@ -237,7 +243,13 @@ export function createApp(store: Store, o: AppOptions) {
     }
   });
 
-  app.get("/api/workers", (c) => c.json({ workers: o.jobs.workers() }));
+  app.get("/api/workers", (c) =>
+    c.json({
+      workers: o.jobs.workers(),
+      live: o.jobs.liveWorkers().map((w) => w.id),
+      sprites: o.sprites?.list() ?? [],
+    }),
+  );
 
   // --- actions: writes the capo proposed, waiting for the person ---
 

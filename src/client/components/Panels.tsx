@@ -1,8 +1,7 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import type { Job, WorkerInfo } from "../../shared/jobs.ts";
 import type { Dashboard, RepoStatus, Status } from "../../shared/schema.ts";
-import type { WatchView } from "../lib/api.ts";
+import type { JobsView, WatchView } from "../lib/api.ts";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
@@ -17,12 +16,7 @@ export function Panels({
 }: {
   status: Status | null;
   dashboard: Dashboard | null;
-  jobs: {
-    jobs: Job[];
-    workers: WorkerInfo[];
-    usage: Record<string, number>;
-    harnesses: string[];
-  } | null;
+  jobs: JobsView | null;
   watch: WatchView | null;
   onRefresh: () => void;
   refreshing: boolean;
@@ -85,7 +79,12 @@ export function Panels({
       </Panel>
       <Panel title="Jobs">
         {jobs ? (
-          <JobsPanel jobs={jobs.jobs} workers={jobs.workers} usage={jobs.usage} />
+          <JobsPanel
+            jobs={jobs.jobs}
+            workers={jobs.workers}
+            usage={jobs.usage}
+            sprites={jobs.sprites}
+          />
         ) : (
           <Muted>Loading</Muted>
         )}

@@ -118,6 +118,15 @@
   ;; --- deploy ---
   deploy {:doc "Build, upload, install on the Sprite with backup and rollback"
           :task (shell "scripts/deploy.sh" sprite)}
+  deploy-worker {:doc "Install the worker on a Sprite, pointed at the capo: FIO_URL=... bb deploy-worker"
+                 :task (shell "scripts/deploy-worker.sh" sprite)}
+  workers {:doc "Workers the capo has heard from, which are live, and the Sprites it can wake"
+           :task (let [{:keys [workers live sprites]} (api "/api/workers")]
+                   (doseq [w workers]
+                     (println (:id w) (:place w) (str (:running w) "/" (:max_jobs w))
+                              (if (some #{(:id w)} live) "live" "silent") (str/join "," (:tools w))))
+                   (doseq [s sprites]
+                     (println "sprite" (:name s) (if (:last_wake s) (str "woken " (:last_wake s)) "never woken") (or (:last_error s) ""))))}
   restart {:doc "Restart the Sprite service without redeploying"
            :task (do (sprite-only) (print (on-sprite "sprite-env services restart fio --no-stream")))}
 

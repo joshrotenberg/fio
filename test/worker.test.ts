@@ -247,3 +247,44 @@ describe("profiles in kinds", () => {
     ]);
   });
 });
+
+describe("heartbeats", () => {
+  it("checks in while full and pulses a quiet job", async () => {
+    const { jobs, cfg, fetch, checkouts } = harness();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const slow: JobKind = {
+      name: "slow",
+      async run() {
+        await gate;
+        return { done: "slept", next: "", blockers: "", decisions: "", snippet: "", attention: [] };
+      },
+    };
+    const j = jobs.enqueue({ project: "p", kind: "slow", input: {}, needs: {} });
+    const claims: number[] = [];
+    const counting = (async (url: string, init?: RequestInit) => {
+      if (url.includes("/claim")) claims.push(JSON.parse(String(init?.body)).wait_ms);
+      return fetch(url, init);
+    }) as typeof globalThis.fetch;
+    const run = runWorker(
+      { ...cfg, maxJobs: 1, heartbeatMs: 40 },
+      { kinds: [slow], fetch: counting, checkouts },
+      { stopWhenIdle: true },
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    const before = jobs.get(j.id)?.claimed_at ?? 0;
+    const heartbeat = (
+      jobs as unknown as { db: { prepare: (s: string) => { get: (id: string) => { h: number } } } }
+    ).db
+      .prepare("SELECT heartbeat_at AS h FROM jobs WHERE id = ?")
+      .get(j.id).h;
+    expect(heartbeat).toBeGreaterThanOrEqual(before);
+    expect(claims.filter((w) => w === 0).length).toBeGreaterThanOrEqual(2);
+    expect(jobs.workers()[0]?.running).toBe(1);
+    release();
+    await run;
+    expect(jobs.get(j.id)?.status).toBe("done");
+  });
+});

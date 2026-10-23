@@ -4,7 +4,7 @@ import { type ActionStore, FileIssue } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
-import { PROFILES, profileFor } from "./profiles.ts";
+import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import type { Watch } from "./watch.ts";
 
