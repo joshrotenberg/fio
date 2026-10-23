@@ -121,6 +121,20 @@ export class JobStore {
     return row ? fromRow(row) : undefined;
   }
 
+  /** A job by id or a unique prefix of it; throws when the prefix is ambiguous. */
+  find(idOrPrefix: string): Job | undefined {
+    const exact = this.get(idOrPrefix);
+    if (exact) return exact;
+    const rows = this.db
+      .prepare("SELECT * FROM jobs WHERE id LIKE ? ORDER BY created_at DESC LIMIT 3")
+      .all(`${idOrPrefix}%`) as JobRow[];
+    if (rows.length > 1)
+      throw new Error(
+        `${idOrPrefix} matches ${rows.length} jobs: ${rows.map((r) => r.id).join(", ")}`,
+      );
+    return rows[0] ? fromRow(rows[0]) : undefined;
+  }
+
   list(o: { status?: JobStatus; project?: string; limit?: number } = {}): Job[] {
     const where: string[] = [];
     const args: (string | number)[] = [];

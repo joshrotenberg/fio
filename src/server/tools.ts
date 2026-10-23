@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { JobInput } from "../shared/jobs.ts";
+import { type ActionStore, FileIssue } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import type { ToolSpec } from "./providers/types.ts";
+import type { Watch } from "./watch.ts";
 
 /** A tool the capo can call: a provider-neutral spec plus the function behind it. */
 export type Tool = {
@@ -200,13 +202,80 @@ export function jobTools(jobs: JobStore): Tool[] {
     ),
     tool(
       "get_job",
-      "One job with its report and the last events.",
+      "One job with its report and the last events, by id or a unique id prefix.",
       z.object({ id: z.string() }),
       async ({ id }) => {
-        const j = jobs.get(id);
+        const j = jobs.find(id);
         if (!j) throw new Error(`no job ${id}`);
-        const events = jobs.eventsOf(id).slice(-30);
+        const events = jobs.eventsOf(j.id).slice(-30);
         return { ...j, events: events.map((e) => ({ type: e.type, text: e.text.slice(0, 500) })) };
+      },
+    ),
+  ];
+}
+
+/**
+ * Write tools. Each one records a proposal and tells the model so; the person confirms in the
+ * chat and only then does anything reach GitHub. `onProposal` lets the chat stream show the card.
+ */
+export function writeTools(actions: ActionStore, onProposal: (id: string) => void): Tool[] {
+  return [
+    tool(
+      "propose_issue",
+      "Propose filing a GitHub issue. Nothing is created until the person confirms the card in the chat. Use conventional-commit title prefixes (feat:, fix:, chore:, docs:) and the repo's labels (p1/p2/p3, area/*, size/*). Say in your text what you proposed and why.",
+      FileIssue,
+      async (input) => {
+        const a = actions.propose(
+          "file_issue",
+          input,
+          `File issue on ${input.repo}: ${input.title}`,
+        );
+        onProposal(a.id);
+        return { proposed: a.id, status: "awaiting confirmation" };
+      },
+    ),
+  ];
+}
+
+/** Acting on the watch loop's proposals from the chat, the same as the panel's buttons. */
+export function watchTools(watch: Watch): Tool[] {
+  return [
+    tool(
+      "list_work",
+      "What the watch loop proposed, queued, or skipped lately, with reasons.",
+      z.object({ limit: z.number().int().min(1).max(50).default(20) }),
+      async ({ limit }) =>
+        watch.list(limit).map((w) => ({
+          id: w.id,
+          status: w.status,
+          action: w.action,
+          repo: w.repo,
+          number: w.number,
+          title: w.title,
+          rule: w.rule,
+          reason: w.reason,
+          job_id: w.job_id,
+        })),
+    ),
+    tool(
+      "approve_work",
+      "Approve a proposal from the watch loop by id (a prefix is enough): queues the job on the chosen harness.",
+      z.object({ id: z.string() }),
+      async ({ id }) => {
+        const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
+        if (!full) throw new Error(`no open proposal matching ${id}`);
+        const w = watch.approve(full.id);
+        return { id: w?.id, status: w?.status, job_id: w?.job_id };
+      },
+    ),
+    tool(
+      "dismiss_work",
+      "Dismiss a proposal from the watch loop by id (a prefix is enough); it stays dismissed for a week.",
+      z.object({ id: z.string() }),
+      async ({ id }) => {
+        const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
+        if (!full) throw new Error(`no open proposal matching ${id}`);
+        return { id: full.id, status: watch.dismiss(full.id)?.status };
       },
     ),
   ];

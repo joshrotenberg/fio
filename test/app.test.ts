@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
@@ -12,17 +13,19 @@ function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub
   const capo = o.provider ?? new FakeProvider([[text("hello"), done()]]);
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
+  const actions = new ActionStore(store.db);
   const app = createApp(store, {
     token: o.token ?? "",
     jobs,
     watch,
+    actions,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,
     dashboard: new DashboardCache(github, ["josh/fio", "josh/parole"]),
     repos: ["josh/fio", "josh/parole"],
   });
-  return { app, store, github, capo, jobs };
+  return { app, store, github, capo, jobs, actions };
 }
 
 async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
@@ -206,5 +209,124 @@ describe("jobs endpoints", () => {
       await app.request(`/api/jobs/${k.id}/answer`, post("", { item: "a1", answer: "yes" }))
     ).json();
     expect(answered.result.attention[0].answer).toBe("yes");
+  });
+});
+
+describe("confirmed writes", () => {
+  const post = (body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  it("proposes an issue from the chat, files it only on confirm, and notes it in the conversation", async () => {
+    const provider = new FakeProvider([
+      [
+        call("c1", "propose_issue", {
+          repo: "josh/fio",
+          title: "fix: thing",
+          body: "why",
+          labels: ["p2"],
+        }),
+        done("tool_calls"),
+      ],
+      [text("Proposed it."), done()],
+    ]);
+    const { app, store, github, actions } = build({ provider });
+    const events = await sse(
+      await app.request("/api/chat", post({ text: "file an issue for the thing" })),
+    );
+    const proposal = events.find((e) => e.event === "proposal")?.data as {
+      id: string;
+      summary: string;
+    };
+    expect(proposal.summary).toBe("File issue on josh/fio: fix: thing");
+    expect(github.posts).toEqual([]);
+    expect(actions.list("proposed")).toHaveLength(1);
+
+    const confirmed = await (
+      await app.request(`/api/actions/${proposal.id}/confirm`, { method: "POST" })
+    ).json();
+    expect(confirmed).toMatchObject({ status: "done", result: { number: 99 } });
+    expect(github.posts).toEqual([
+      {
+        path: "/repos/josh/fio/issues",
+        body: { title: "fix: thing", body: "why", labels: ["p2"] },
+      },
+    ]);
+    expect(store.list().at(-1)?.parts[0]).toMatchObject({
+      type: "text",
+      text: "Filed https://github.com/josh/fio/issues/99: fix: thing",
+    });
+    // A second confirm does nothing.
+    expect(
+      (await (await app.request(`/api/actions/${proposal.id}/confirm`, { method: "POST" })).json())
+        .status,
+    ).toBe("done");
+    expect(github.posts).toHaveLength(1);
+  });
+
+  it("dismisses a proposal", async () => {
+    const { app, actions, github } = build();
+    const a = actions.propose(
+      "file_issue",
+      { repo: "josh/fio", title: "feat: x" },
+      "File issue on josh/fio: feat: x",
+    );
+    expect(
+      (await (await app.request(`/api/actions/${a.id}/dismiss`, { method: "POST" })).json()).status,
+    ).toBe("dismissed");
+    expect(
+      (await (await app.request(`/api/actions/${a.id}/confirm`, { method: "POST" })).json()).status,
+    ).toBe("dismissed");
+    expect(github.posts).toEqual([]);
+  });
+});
+
+describe("self knowledge", () => {
+  it("puts the architecture, failures and proposals in the capo's system prompt and builds a self review", async () => {
+    const provider = new FakeProvider([[text("ok"), done()]]);
+    const { app, jobs } = build({ provider });
+    const failed = jobs.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} });
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["shell"],
+      credentials: [],
+      repos: [],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(failed.id, { error: "exit 1: boom" });
+    await app.request("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "hi" }),
+    });
+    const system = provider.requests[0]?.system ?? "";
+    expect(system).toContain("About fio itself");
+    expect(system).toContain("shell on josh/fio");
+    expect(system).toContain("boom");
+    expect(provider.requests[0]?.tools?.map((t) => t.name)).toContain("approve_work");
+    expect(provider.requests[0]?.tools?.map((t) => t.name)).toContain("propose_issue");
+
+    const review = await (await app.request("/api/self-review", { method: "POST" })).json();
+    expect(review).toMatchObject({ kind: "subagent", project: "josh/fio", status: "queued" });
+    expect(String(review.input.prompt)).toContain("Recent failed jobs:");
+    expect(String(review.input.prompt)).toContain("File issue:");
+  });
+});
+
+describe("firstLine", () => {
+  it("turns a zod error array into its messages and flattens other errors", async () => {
+    const { firstLine } = await import("../src/server/selfreview.ts");
+    expect(
+      firstLine(
+        '[{"code":"invalid_type","path":["repo"],"message":"Invalid input: expected string"}]',
+      ),
+    ).toBe("Invalid input: expected string");
+    expect(firstLine("exit 1: boom\nmore\nlines")).toBe("exit 1: boom more lines");
   });
 });

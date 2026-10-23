@@ -61,6 +61,23 @@ export const api = {
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
   watch: () => req<WatchView>("/api/watch"),
+  actions: () =>
+    req<{
+      actions: {
+        id: string;
+        kind: string;
+        summary: string;
+        input: Record<string, unknown>;
+        status: string;
+      }[];
+    }>("/api/actions"),
+  action: (id: string, what: "confirm" | "dismiss") =>
+    req<{
+      id: string;
+      status: string;
+      result: Record<string, unknown> | null;
+      error: string | null;
+    }>(`/api/actions/${id}/${what}`, { method: "POST" }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
 };

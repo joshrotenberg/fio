@@ -1,6 +1,20 @@
 import type { Dashboard } from "../shared/schema.ts";
 
-export function capoSystem(o: { repos: string[]; dashboard: Dashboard; tools: boolean }): string {
+export type SelfContext = {
+  /** docs/architecture.md, so the capo knows what it is made of. */
+  architecture: string;
+  kinds: string[];
+  harnesses: string[];
+  failed: { id: string; kind: string; project: string; error: string; when: string }[];
+  proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
+};
+
+export function capoSystem(o: {
+  repos: string[];
+  dashboard: Dashboard;
+  tools: boolean;
+  self?: SelfContext;
+}): string {
   const lines = [
     "You are fio, a personal development agent for one person: a software developer who",
     "maintains a handful of GitHub repositories. This is a single ongoing conversation that",
@@ -21,7 +35,31 @@ export function capoSystem(o: { repos: string[]; dashboard: Dashboard; tools: bo
     "",
     renderDashboard(o.dashboard),
   ];
+  if (o.self) lines.push("", renderSelf(o.self));
   return lines.join("\n");
+}
+
+/** What fio knows about itself: the architecture, what is in force, and what went wrong lately. */
+export function renderSelf(s: SelfContext): string {
+  const out = [
+    "About fio itself (the system you are part of), so you can reason about it, file issues on",
+    "joshrotenberg/fio for fixes and improvements alike, and assign work to workers:",
+    "",
+    s.architecture.trim(),
+    "",
+    `Job kinds available: ${s.kinds.join(", ") || "none"}. Harnesses live workers can run: ${s.harnesses.join(", ") || "none seen"}.`,
+  ];
+  if (s.failed.length) {
+    out.push("", "Recent failed jobs:");
+    for (const f of s.failed)
+      out.push(`- ${f.when} ${f.kind} on ${f.project} (${f.id.slice(0, 8)}): ${f.error}`);
+  }
+  if (s.proposals.length) {
+    out.push("", "Proposals waiting in the Watch panel (approve_work or dismiss_work by id):");
+    for (const p of s.proposals)
+      out.push(`- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.reason}`);
+  }
+  return out.join("\n");
 }
 
 export function renderDashboard(d: Dashboard): string {

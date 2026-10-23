@@ -103,4 +103,14 @@ export class FakeGitHub implements GitHub {
     if (!(path in this.restData)) throw new Error(`GitHub 404 for ${path}`);
     return this.restData[path] as T;
   }
+  posts: { path: string; body: Record<string, unknown> }[] = [];
+  async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
+    this.posts.push({ path, body });
+    if (path.endsWith("/issues"))
+      return {
+        number: 99,
+        html_url: `https://github.com/${path.split("/").slice(2, 4).join("/")}/issues/99`,
+      } as T;
+    throw new Error(`no fake for POST ${path}`);
+  }
 }

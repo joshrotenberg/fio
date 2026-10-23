@@ -11,6 +11,14 @@ type Activity = {
   done: boolean;
   error: boolean;
 };
+type Proposal = {
+  id: string;
+  kind: string;
+  summary: string;
+  input: Record<string, unknown>;
+  status: string;
+  note?: string;
+};
 
 /** The one conversation: stored messages, then the turn in flight. */
 export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
@@ -18,6 +26,7 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -28,6 +37,10 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
+    api
+      .actions()
+      .then((r) => setProposals(r.actions.filter((a) => a.status === "proposed")))
+      .catch(() => {});
     api
       .messages()
       .then((r) => setMessages(r.messages))
@@ -75,6 +88,12 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
         setActivity([]);
         setMessages((m) => [...m, e.message]);
         break;
+      case "proposal":
+        setProposals((p) => [
+          ...p,
+          { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
+        ]);
+        break;
       case "error":
         setError(e.error);
         break;
@@ -116,6 +135,17 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
           ))}
           {activity.map((a) => (
             <ActivityLine key={a.id} name={a.name} input={a.input} done={a.done} error={a.error} />
+          ))}
+          {proposals.map((p) => (
+            <ProposalCard
+              key={p.id}
+              proposal={p}
+              onResolved={(next) => {
+                setProposals((all) => all.map((x) => (x.id === p.id ? next : x)));
+                if (next.status === "done")
+                  void api.messages().then((r) => setMessages(r.messages));
+              }}
+            />
           ))}
           {busy && (draft || activity.length === 0) && (
             <Bubble from="assistant">
@@ -258,6 +288,65 @@ function ActivityLine({
       <Wrench size={12} className={done ? "" : "animate-pulse text-brand"} />
       <span className="font-mono">{name}</span>
       <span className="truncate">{args}</span>
+    </div>
+  );
+}
+
+/** A write the capo proposed. Nothing happens until confirm; the result lands in the conversation. */
+function ProposalCard({
+  proposal,
+  onResolved,
+}: {
+  proposal: Proposal;
+  onResolved: (p: Proposal) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const act = async (what: "confirm" | "dismiss") => {
+    setBusy(true);
+    try {
+      const a = await api.action(proposal.id, what);
+      onResolved({
+        ...proposal,
+        status: a.status,
+        note: a.status === "done" ? String(a.result?.url ?? "") : (a.error ?? undefined),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const body = typeof proposal.input.body === "string" ? proposal.input.body : "";
+  return (
+    <div className="mr-8 max-w-[92%] self-start rounded-2xl rounded-bl-md border border-brand/50 bg-card px-4 py-3 text-sm">
+      <p className="text-xs uppercase tracking-wide text-brand">
+        {proposal.kind.replace("_", " ")}
+      </p>
+      <p className="font-medium">{proposal.summary}</p>
+      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body.slice(0, 600)}</p>}
+      {proposal.status === "proposed" ? (
+        <div className="mt-2 flex gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void act("confirm")}
+            className="rounded-full bg-accent px-3 py-1 text-white disabled:opacity-50"
+          >
+            Confirm
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void act("dismiss")}
+            className="rounded-full border border-line px-3 py-1 disabled:opacity-50"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : (
+        <p className="mt-1 text-xs text-muted">
+          {proposal.status}
+          {proposal.note ? `: ${proposal.note}` : ""}
+        </p>
+      )}
     </div>
   );
 }

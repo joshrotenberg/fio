@@ -44,6 +44,7 @@ export type ChatEvent =
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; call_id: string; name: string; is_error: boolean; summary: string }
   | { type: "assistant"; message: Message }
+  | { type: "proposal"; id: string; kind: string; summary: string; input: Record<string, unknown> }
   | { type: "error"; error: string };
 
 export const CHECK_STATES = ["success", "failure", "pending", "none"] as const;

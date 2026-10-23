@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitHubApi } from "../src/server/github.ts";
 import { renderDashboard } from "../src/server/prompts.ts";
-import { renderConversation } from "../src/server/providers/claude-code.ts";
+import {
+  ClaudeCodeProvider,
+  renderConversation,
+  renderTools,
+} from "../src/server/providers/claude-code.ts";
 import { pull, repo } from "./fakes.ts";
 
 describe("renderConversation", () => {
@@ -31,7 +35,15 @@ describe("renderConversation", () => {
       { role: "user", parts: [{ type: "text", text: "thanks" }] },
     ]);
     expect(out).toBe(
-      "User: hi\n\nfio: [called list_issues] Looking.\n\nfio: None open.\n\nUser: thanks\n\nfio:",
+      [
+        "User: hi",
+        "fio: Looking.",
+        "fio called list_issues with {}",
+        "Result of list_issues:\n[]",
+        "fio: None open.",
+        "User: thanks",
+        "fio:",
+      ].join("\n\n"),
     );
   });
 });
@@ -131,5 +143,76 @@ describe("GitHubApi.dashboard", () => {
     });
     expect(repos[0]?.issues[0]).toMatchObject({ number: 3, author: "someone", linked_prs: [7] });
     expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer tok" });
+  });
+});
+
+describe("ClaudeCodeProvider with tools", () => {
+  const tools = [
+    {
+      name: "echo",
+      description: "Echoes",
+      input_schema: { type: "object", properties: { what: { type: "string" } } },
+    },
+  ];
+  const claudeJson = (structured: unknown) => ({
+    stdout: JSON.stringify({
+      is_error: false,
+      structured_output: structured,
+      usage: { input_tokens: 5, output_tokens: 2 },
+    }),
+    stderr: "",
+    code: 0,
+  });
+
+  it("asks for a structured turn and yields text, tool calls, and a tool_calls stop", async () => {
+    const calls: string[][] = [];
+    const p = new ClaudeCodeProvider({
+      exec: async (args) => {
+        calls.push(args);
+        return claudeJson({
+          text: "Looking.",
+          tool_calls: [{ name: "echo", input: { what: "hi" } }],
+        });
+      },
+    });
+    expect(p.capabilities.tools).toBe(true);
+    const events = [];
+    for await (const e of p.stream({
+      system: "sys",
+      messages: [{ role: "user", parts: [{ type: "text", text: "go" }] }],
+      tools,
+    }))
+      events.push(e);
+    expect(events.map((e) => e.type)).toEqual(["text", "tool_call", "done"]);
+    expect(events[1]).toMatchObject({ name: "echo", input: { what: "hi" } });
+    expect(events[2]).toMatchObject({
+      stop: "tool_calls",
+      usage: { input_tokens: 5, output_tokens: 2 },
+    });
+    const args = calls[0] ?? [];
+    expect(args[args.indexOf("--system-prompt") + 1]).toContain("- echo: Echoes");
+    expect(args[args.indexOf("--json-schema") + 1]).toContain("tool_calls");
+    expect(args[1]).toBe("User: go\n\nfio:");
+  });
+
+  it("ends the turn when no calls come back", async () => {
+    const p = new ClaudeCodeProvider({
+      exec: async () => claudeJson({ text: "Done.", tool_calls: [] }),
+    });
+    const events = [];
+    for await (const e of p.stream({
+      system: "",
+      messages: [{ role: "user", parts: [{ type: "text", text: "x" }] }],
+      tools,
+    }))
+      events.push(e);
+    expect(events).toMatchObject([
+      { type: "text", text: "Done." },
+      { type: "done", stop: "end" },
+    ]);
+  });
+
+  it("renders the tool catalog with schemas", () => {
+    expect(renderTools(tools)).toContain('input schema: {"type":"object"');
   });
 });

@@ -9,6 +9,8 @@ export interface GitHub {
   login(): Promise<string | null>;
   dashboard(repos: string[]): Promise<RepoStatus[]>;
   rest<T = unknown>(path: string, params?: Record<string, string | number>): Promise<T>;
+  /** A write: POST with a JSON body. Only called after a confirmed action. */
+  post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T>;
 }
 
 export class GitHubError extends Error {}
@@ -116,6 +118,19 @@ export class GitHubApi implements GitHub {
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
     const res = await fetch(url, { headers: this.headers() });
     if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}`);
+    return (await res.json()) as T;
+  }
+
+  async post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T> {
+    const res = await fetch(`https://api.github.com${path}`, {
+      method: "POST",
+      headers: { ...this.headers(), "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok)
+      throw new GitHubError(
+        `GitHub ${res.status} for POST ${path}: ${(await res.text()).slice(0, 300)}`,
+      );
     return (await res.json()) as T;
   }
 

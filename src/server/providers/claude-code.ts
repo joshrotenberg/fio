@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { messageText } from "../../shared/schema.ts";
@@ -8,25 +9,43 @@ import type {
   ProviderMessage,
   StreamEvent,
   StreamRequest,
+  ToolSpec,
   Usage,
 } from "./types.ts";
 import { ProviderError } from "./types.ts";
 
+export type Exec = (
+  args: string[],
+  cwd?: string,
+  signal?: AbortSignal,
+) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+/** What one turn with tools asks the model for: text for the person, and calls to make. */
+const Turn = z.object({
+  text: z.string().describe("What to say to the person now; empty when only calling tools."),
+  tool_calls: z
+    .array(z.object({ name: z.string(), input: z.record(z.string(), z.unknown()) }))
+    .describe("Tools to call before answering further; empty when the answer is complete."),
+});
+
 /**
  * `claude -p` as a transport, for a Claude subscription without an API key. It has no
- * message array, so the conversation is rendered into the prompt, and its own tools are
- * off, so tool calls are not supported: the capo gets repo context in the system prompt
- * instead.
+ * message array, so the conversation is rendered into the prompt. Its own tools are off;
+ * fio's tools work through a structured turn (text plus tool calls as JSON), with the calls
+ * run by the capo and their results rendered into the next prompt. Without tools, text
+ * streams as it is generated.
  */
 export class ClaudeCodeProvider implements Provider {
   readonly id = "claude-code";
   readonly model: string;
-  readonly capabilities = { tools: false, json: true };
+  readonly capabilities = { tools: true, json: true };
   private cwd?: string;
+  private exec: Exec;
 
-  constructor(o: { model?: string; cwd?: string } = {}) {
+  constructor(o: { model?: string; cwd?: string; exec?: Exec } = {}) {
     this.model = o.model ?? "sonnet";
     this.cwd = o.cwd;
+    this.exec = o.exec ?? run;
   }
 
   private baseArgs(prompt: string, system: string): string[] {
@@ -45,6 +64,10 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
+    if (req.tools?.length) {
+      yield* this.toolTurn(req, req.tools);
+      return;
+    }
     const prompt = renderConversation(req.messages);
     const args = [
       ...this.baseArgs(prompt, req.system),
@@ -98,6 +121,23 @@ export class ClaudeCodeProvider implements Provider {
     yield { type: "done", stop: "end", usage };
   }
 
+  /** One turn with tools: a structured answer, then the calls as events for the capo to run. */
+  private async *toolTurn(req: StreamRequest, tools: ToolSpec[]): AsyncIterable<StreamEvent> {
+    const system = `${req.system}\n\n${renderTools(tools)}`;
+    const prompt = renderConversation(req.messages);
+    const { data, usage } = await this.json({ system, prompt, signal: req.signal }, Turn);
+    if (data.text) yield { type: "text", text: data.text };
+    for (const call of data.tool_calls) {
+      yield {
+        type: "tool_call",
+        id: `cc-${randomUUID().slice(0, 8)}`,
+        name: call.name,
+        input: call.input,
+      };
+    }
+    yield { type: "done", stop: data.tool_calls.length ? "tool_calls" : "end", usage };
+  }
+
   async json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }> {
     const args = [
       ...this.baseArgs(req.prompt, req.system),
@@ -107,7 +147,7 @@ export class ClaudeCodeProvider implements Provider {
       // claude --json-schema validates against draft-07; zod defaults to 2020-12.
       JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" })),
     ];
-    const { stdout, stderr, code } = await run(args, this.cwd, req.signal);
+    const { stdout, stderr, code } = await this.exec(args, this.cwd, req.signal);
     let res: {
       is_error?: boolean;
       result?: string;
@@ -134,24 +174,55 @@ export class ClaudeCodeProvider implements Provider {
   }
 }
 
-/** The transcript as text, with tool activity summarized so it reads as one thread. */
+const RESULT_IN_PROMPT = 6000;
+
+/**
+ * The transcript as text, so one `claude -p` call sees the whole thread: what was said,
+ * which tools fio called with what input, and what came back.
+ */
 export function renderConversation(messages: ProviderMessage[]): string {
   const lines: string[] = [];
   for (const m of messages) {
     const text = messageText(m).trim();
-    const tools = m.parts.filter((p) => p.type === "tool_call").map((p) => p.name);
-    const results = m.parts.filter((p) => p.type === "tool_result");
-    if (m.role === "user" && results.length && !text) continue;
     const who = m.role === "user" ? "User" : "fio";
-    const extra = tools.length ? ` [called ${tools.join(", ")}]` : "";
-    if (text || extra) lines.push(`${who}:${extra} ${text}`.trimEnd());
+    if (text) lines.push(`${who}: ${text}`);
+    for (const p of m.parts) {
+      if (p.type === "tool_call") {
+        lines.push(`fio called ${p.name} with ${JSON.stringify(p.input)}`);
+      } else if (p.type === "tool_result") {
+        const body =
+          p.content.length > RESULT_IN_PROMPT
+            ? `${p.content.slice(0, RESULT_IN_PROMPT)}\n(truncated)`
+            : p.content;
+        lines.push(`${p.is_error ? "Error from" : "Result of"} ${p.name}:\n${body}`);
+      }
+    }
   }
   const last = messages.at(-1);
   if (last?.role !== "user") lines.push("User: (continue)");
   return `${lines.join("\n\n")}\n\nfio:`;
 }
 
-function run(args: string[], cwd: string | undefined, signal?: AbortSignal) {
+/** The tool catalog for the system prompt, with each input schema. */
+export function renderTools(tools: ToolSpec[]): string {
+  const list = tools
+    .map((t) => `- ${t.name}: ${t.description}\n  input schema: ${JSON.stringify(t.input_schema)}`)
+    .join("\n");
+  return [
+    "fio gives you the tools listed below; they are the only tools in this conversation, and the",
+    "harness's own tools are off, so ignore any notice that tools are unavailable. Call them by",
+    "name in tool_calls. Answer every turn as JSON with two fields: text (what to say now, or empty)",
+    "and tool_calls (a list of {name, input}; empty when the answer is complete). When you need",
+    "information or an action, put the calls in tool_calls and keep text short or empty; the results",
+    "come back in the next turn as 'Result of <name>'. Call several tools in one turn when they do",
+    "not depend on each other. Never invent a result.",
+    "",
+    "Tools:",
+    list,
+  ].join("\n");
+}
+
+const run: Exec = (args, cwd, signal) => {
   return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
     const child = spawn("claude", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     signal?.addEventListener("abort", () => child.kill());
@@ -173,4 +244,4 @@ function run(args: string[], cwd: string | undefined, signal?: AbortSignal) {
       resolve({ stdout, stderr, code: code ?? 1 });
     });
   });
-}
+};
