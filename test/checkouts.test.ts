@@ -12,6 +12,9 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 beforeAll(() => {
+  // Git hooks (lefthook on pre-push) export GIT_DIR and friends; left in place, every git
+  // call here and in Checkouts would act on the repo being pushed instead of the temp repos.
+  for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
   root = mkdtempSync(join(tmpdir(), "fio-checkouts-"));
   origin = join(root, "origin.git");
   const src = join(root, "src");
