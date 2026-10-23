@@ -1,0 +1,104 @@
+import { z } from "zod";
+
+/** One piece of a message. Text is what people read; the others record tool activity. */
+export const Part = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({
+    type: z.literal("tool_call"),
+    id: z.string(),
+    name: z.string(),
+    input: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
+    type: z.literal("tool_result"),
+    call_id: z.string(),
+    name: z.string(),
+    content: z.string(),
+    is_error: z.boolean().default(false),
+  }),
+]);
+export type Part = z.infer<typeof Part>;
+
+export const ROLES = ["user", "assistant"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const Message = z.object({
+  id: z.number().int(),
+  role: z.enum(ROLES),
+  parts: z.array(Part),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  input_tokens: z.number().int().nullable(),
+  output_tokens: z.number().int().nullable(),
+  created_at: z.number().int(),
+});
+export type Message = z.infer<typeof Message>;
+
+export const ChatRequest = z.object({ text: z.string().trim().min(1).max(20000) });
+export type ChatRequest = z.infer<typeof ChatRequest>;
+
+/** Events on the chat stream, in the order the client sees them. */
+export type ChatEvent =
+  | { type: "user"; message: Message }
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; call_id: string; name: string; is_error: boolean; summary: string }
+  | { type: "assistant"; message: Message }
+  | { type: "error"; error: string };
+
+export const CHECK_STATES = ["success", "failure", "pending", "none"] as const;
+export type CheckState = (typeof CHECK_STATES)[number];
+
+export const PullSummary = z.object({
+  number: z.number().int(),
+  title: z.string(),
+  url: z.string(),
+  draft: z.boolean(),
+  author: z.string(),
+  branch: z.string(),
+  checks: z.enum(CHECK_STATES),
+  updated_at: z.string(),
+});
+export type PullSummary = z.infer<typeof PullSummary>;
+
+export const RepoStatus = z.object({
+  owner: z.string(),
+  name: z.string(),
+  url: z.string(),
+  private: z.boolean(),
+  default_branch: z.string(),
+  pushed_at: z.string(),
+  open_issues: z.number().int(),
+  pulls: z.array(PullSummary),
+});
+export type RepoStatus = z.infer<typeof RepoStatus>;
+
+export const Dashboard = z.object({
+  repos: z.array(RepoStatus),
+  fetched_at: z.number().int(),
+  error: z.string().nullable(),
+});
+export type Dashboard = z.infer<typeof Dashboard>;
+
+/** What the environment panel and the header show. */
+export const Status = z.object({
+  capo: z.object({ provider: z.string(), model: z.string(), tools: z.boolean() }),
+  providers: z.array(z.object({ id: z.string(), model: z.string(), configured: z.boolean() })),
+  repos: z.array(z.string()),
+  messages: z.number().int(),
+  context_tokens: z.number().int(),
+  github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
+});
+export type Status = z.infer<typeof Status>;
+
+/** Rough token estimate for context display, without a tokenizer. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+export function messageText(m: Pick<Message, "parts">): string {
+  return m.parts
+    .filter((p): p is Extract<Part, { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join("");
+}

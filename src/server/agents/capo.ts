@@ -1,0 +1,107 @@
+import type { ChatEvent, Message, Part } from "../../shared/schema.ts";
+import type { Store } from "../db.ts";
+import type { Provider, ProviderMessage } from "../providers/types.ts";
+import type { Tool } from "../tools.ts";
+
+export type CapoDeps = {
+  provider: Provider;
+  tools: Tool[];
+  store: Store;
+  system: () => Promise<string>;
+  /** Estimated tokens of history to send. */
+  contextBudget?: number;
+  /** Tool rounds per user message before the capo is told to answer. */
+  maxRounds?: number;
+};
+
+const RESULT_LIMIT = 24_000;
+
+/**
+ * The main agent. One user message in; the reply streams out as events while the store
+ * records every message, including tool calls and their results, so the conversation is
+ * complete on any device.
+ */
+export async function runCapo(
+  deps: CapoDeps,
+  text: string,
+  emit: (e: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<Message> {
+  const { provider, store } = deps;
+  const tools = provider.capabilities.tools ? deps.tools : [];
+  const byName = new Map(tools.map((t) => [t.spec.name, t]));
+  const user = store.add("user", [{ type: "text", text }]);
+  emit({ type: "user", message: user });
+  const system = await deps.system();
+  const maxRounds = deps.maxRounds ?? 8;
+  let last: Message = user;
+
+  for (let round = 0; ; round++) {
+    const history: ProviderMessage[] = store
+      .context(deps.contextBudget ?? 60_000)
+      .map((m) => ({ role: m.role, parts: m.parts }));
+    const parts: Part[] = [];
+    let textBuf = "";
+    let stop: "end" | "tool_calls" | "max_tokens" | "refusal" = "end";
+    let usage = { input_tokens: 0, output_tokens: 0 };
+    for await (const ev of provider.stream({
+      system,
+      messages: history,
+      tools: round < maxRounds ? tools.map((t) => t.spec) : [],
+      signal,
+    })) {
+      if (ev.type === "text") {
+        textBuf += ev.text;
+        emit(ev);
+      } else if (ev.type === "tool_call") {
+        if (textBuf) parts.push({ type: "text", text: textBuf });
+        textBuf = "";
+        parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+        emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+      } else {
+        stop = ev.stop;
+        usage = ev.usage;
+      }
+    }
+    if (textBuf) parts.push({ type: "text", text: textBuf });
+    if (stop === "max_tokens")
+      parts.push({ type: "text", text: "\n\n(reply cut off at the length limit)" });
+    if (stop === "refusal") parts.push({ type: "text", text: "(the model declined to continue)" });
+    last = store.add("assistant", parts, {
+      provider: provider.id,
+      model: provider.model,
+      ...usage,
+    });
+    emit({ type: "assistant", message: last });
+
+    const calls = parts.filter(
+      (p): p is Extract<Part, { type: "tool_call" }> => p.type === "tool_call",
+    );
+    if (!calls.length || stop !== "tool_calls") return last;
+
+    const results: Part[] = [];
+    for (const call of calls) {
+      const t = byName.get(call.name);
+      let content: string;
+      let is_error = false;
+      try {
+        if (!t) throw new Error(`unknown tool ${call.name}`);
+        content = await t.run(call.input);
+        if (content.length > RESULT_LIMIT)
+          content = `${content.slice(0, RESULT_LIMIT)}\n(truncated)`;
+      } catch (e) {
+        content = e instanceof Error ? e.message : String(e);
+        is_error = true;
+      }
+      results.push({ type: "tool_result", call_id: call.id, name: call.name, content, is_error });
+      emit({
+        type: "tool_result",
+        call_id: call.id,
+        name: call.name,
+        is_error,
+        summary: is_error ? content : `${content.length} chars`,
+      });
+    }
+    last = store.add("user", results);
+  }
+}

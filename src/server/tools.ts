@@ -1,0 +1,153 @@
+import { z } from "zod";
+import type { DashboardCache, GitHub } from "./github.ts";
+import type { ToolSpec } from "./providers/types.ts";
+
+/** A tool the capo can call: a provider-neutral spec plus the function behind it. */
+export type Tool = {
+  spec: ToolSpec;
+  run: (input: unknown) => Promise<string>;
+};
+
+export function tool<I>(
+  name: string,
+  description: string,
+  schema: z.ZodType<I>,
+  run: (input: I) => Promise<unknown>,
+): Tool {
+  return {
+    spec: { name, description, input_schema: z.toJSONSchema(schema) },
+    run: async (raw) => {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new Error(`invalid input: ${parsed.error.message}`);
+      const out = await run(parsed.data);
+      return typeof out === "string" ? out : JSON.stringify(out, null, 1);
+    },
+  };
+}
+
+const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name");
+
+type IssueRow = {
+  number: number;
+  title: string;
+  state: string;
+  labels: { name: string }[];
+  user: { login: string } | null;
+  updated_at: string;
+  pull_request?: unknown;
+  body?: string | null;
+  comments?: number;
+  html_url: string;
+};
+
+/** Read-only GitHub tools. Writes come later, each behind a confirmation in the chat. */
+export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
+  return [
+    tool(
+      "repo_dashboard",
+      "Status of every repo fio manages: open pull requests with check state, open issue counts, last push.",
+      z.object({
+        refresh: z.boolean().optional().describe("Fetch fresh data instead of the cache."),
+      }),
+      ({ refresh }) => dashboard.get(refresh ?? false),
+    ),
+    tool(
+      "list_issues",
+      "Open issues in a repo (not pull requests), newest updated first.",
+      z.object({
+        repo: Repo,
+        labels: z.string().optional().describe("Comma-separated label names to filter by."),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      async ({ repo, labels, limit }) => {
+        const rows = await gh.rest<IssueRow[]>(`/repos/${repo}/issues`, {
+          state: "open",
+          per_page: limit,
+          sort: "updated",
+          ...(labels ? { labels } : {}),
+        });
+        return rows
+          .filter((r) => !r.pull_request)
+          .map((r) => ({
+            number: r.number,
+            title: r.title,
+            labels: r.labels.map((l) => l.name),
+            author: r.user?.login ?? "",
+            updated_at: r.updated_at,
+          }));
+      },
+    ),
+    tool(
+      "get_issue",
+      "One issue with its body and labels.",
+      z.object({ repo: Repo, number: z.number().int().positive() }),
+      async ({ repo, number }) => {
+        const r = await gh.rest<IssueRow>(`/repos/${repo}/issues/${number}`);
+        return {
+          number: r.number,
+          title: r.title,
+          state: r.state,
+          labels: r.labels.map((l) => l.name),
+          author: r.user?.login ?? "",
+          comments: r.comments ?? 0,
+          url: r.html_url,
+          body: r.body ?? "",
+        };
+      },
+    ),
+    tool(
+      "get_pull",
+      "One pull request: title, body, branches, draft state, review decision, change size.",
+      z.object({ repo: Repo, number: z.number().int().positive() }),
+      async ({ repo, number }) => {
+        const r = await gh.rest<{
+          number: number;
+          title: string;
+          body: string | null;
+          state: string;
+          draft: boolean;
+          merged: boolean;
+          mergeable_state: string;
+          head: { ref: string };
+          base: { ref: string };
+          user: { login: string } | null;
+          additions: number;
+          deletions: number;
+          changed_files: number;
+          html_url: string;
+        }>(`/repos/${repo}/pulls/${number}`);
+        return {
+          number: r.number,
+          title: r.title,
+          state: r.merged ? "merged" : r.state,
+          draft: r.draft,
+          author: r.user?.login ?? "",
+          head: r.head.ref,
+          base: r.base.ref,
+          mergeable_state: r.mergeable_state,
+          additions: r.additions,
+          deletions: r.deletions,
+          changed_files: r.changed_files,
+          url: r.html_url,
+          body: r.body ?? "",
+        };
+      },
+    ),
+    tool(
+      "list_pull_files",
+      "Files changed by a pull request with additions and deletions per file.",
+      z.object({ repo: Repo, number: z.number().int().positive() }),
+      async ({ repo, number }) => {
+        const rows = await gh.rest<
+          { filename: string; status: string; additions: number; deletions: number }[]
+        >(`/repos/${repo}/pulls/${number}/files`, { per_page: 100 });
+        return rows.map((f) => ({
+          file: f.filename,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+        }));
+      },
+    ),
+  ];
+}

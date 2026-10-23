@@ -1,0 +1,135 @@
+import { DatabaseSync } from "node:sqlite";
+import { estimateTokens, type Message, type Part, type Role } from "../shared/schema.ts";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  role TEXT NOT NULL,
+  parts TEXT NOT NULL,
+  provider TEXT,
+  model TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  created_at INTEGER NOT NULL
+);
+`;
+
+type Row = {
+  id: number;
+  role: string;
+  parts: string;
+  provider: string | null;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  created_at: number;
+};
+
+export type MessageMeta = {
+  provider?: string;
+  model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+};
+
+/** The one conversation. Messages are append-only. */
+export class Store {
+  private db: DatabaseSync;
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode=WAL");
+    this.db.exec(SCHEMA);
+  }
+
+  add(role: Role, parts: Part[], meta: MessageMeta = {}, now = Date.now()): Message {
+    const res = this.db
+      .prepare(
+        `INSERT INTO messages (role, parts, provider, model, input_tokens, output_tokens, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        role,
+        JSON.stringify(parts),
+        meta.provider ?? null,
+        meta.model ?? null,
+        meta.input_tokens ?? null,
+        meta.output_tokens ?? null,
+        now,
+      );
+    const m = this.get(Number(res.lastInsertRowid));
+    if (!m) throw new Error("insert failed");
+    return m;
+  }
+
+  get(id: number): Message | undefined {
+    const row = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Row | undefined;
+    return row ? fromRow(row) : undefined;
+  }
+
+  /** The newest messages, oldest first. `before` pages backwards. */
+  list(o: { limit?: number; before?: number } = {}): Message[] {
+    const limit = o.limit ?? 100;
+    const rows = (
+      o.before
+        ? this.db
+            .prepare("SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?")
+            .all(o.before, limit)
+        : this.db.prepare("SELECT * FROM messages ORDER BY id DESC LIMIT ?").all(limit)
+    ) as Row[];
+    return rows.reverse().map(fromRow);
+  }
+
+  /**
+   * The newest messages that fit a token budget, oldest first, starting on a user message
+   * with text so the model never sees a tool result without its call.
+   */
+  context(budget: number): Message[] {
+    const rows = this.db
+      .prepare("SELECT * FROM messages ORDER BY id DESC LIMIT 2000")
+      .all() as Row[];
+    const picked: Message[] = [];
+    let used = 0;
+    for (const row of rows) {
+      const m = fromRow(row);
+      used += estimateTokens(row.parts);
+      if (used > budget && picked.length) break;
+      picked.push(m);
+    }
+    picked.reverse();
+    const start = picked.findIndex(
+      (m) => m.role === "user" && m.parts.some((p) => p.type === "text"),
+    );
+    return start > 0 ? picked.slice(start) : picked;
+  }
+
+  count(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM messages").get() as { n: number };
+    return row.n;
+  }
+
+  /** Estimated tokens in the whole conversation, for the context panel. */
+  contextTokens(): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(SUM(LENGTH(parts)), 0) AS n FROM messages")
+      .get() as { n: number };
+    return estimateTokens(" ".repeat(row.n));
+  }
+
+  close() {
+    this.db.close();
+  }
+}
+
+function fromRow(r: Row): Message {
+  return {
+    id: r.id,
+    role: r.role as Role,
+    parts: JSON.parse(r.parts) as Part[],
+    provider: r.provider,
+    model: r.model,
+    input_tokens: r.input_tokens,
+    output_tokens: r.output_tokens,
+    created_at: r.created_at,
+  };
+}

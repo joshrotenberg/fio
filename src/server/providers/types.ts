@@ -1,0 +1,65 @@
+import type { z } from "zod";
+import type { Part, Role } from "../../shared/schema.ts";
+
+/**
+ * The transport boundary. Nothing provider-specific crosses it: the capo and subagents
+ * speak in these types, and each provider translates. Anthropic first; OpenAI-compatible
+ * endpoints (OpenAI itself, local models) next.
+ */
+
+export type ProviderMessage = { role: Role; parts: Part[] };
+
+export type ToolSpec = {
+  name: string;
+  description: string;
+  /** JSON Schema for the input, draft 2020-12 or draft 7; providers convert as needed. */
+  input_schema: Record<string, unknown>;
+};
+
+export type Usage = { input_tokens: number; output_tokens: number };
+
+export type StopReason = "end" | "tool_calls" | "max_tokens" | "refusal";
+
+export type StreamEvent =
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "done"; stop: StopReason; usage: Usage };
+
+export type StreamRequest = {
+  system: string;
+  messages: ProviderMessage[];
+  tools?: ToolSpec[];
+  max_tokens?: number;
+  signal?: AbortSignal;
+};
+
+export type JsonRequest = {
+  system: string;
+  prompt: string;
+  signal?: AbortSignal;
+};
+
+export type Capabilities = {
+  /** Tool calls come back as events and results go back as parts. */
+  tools: boolean;
+  /** `json` validates against a schema the provider enforces. */
+  json: boolean;
+};
+
+export interface Provider {
+  readonly id: string;
+  readonly model: string;
+  readonly capabilities: Capabilities;
+  /** Stream one assistant turn. Ends with exactly one `done` event. */
+  stream(req: StreamRequest): AsyncIterable<StreamEvent>;
+  /** One structured answer, validated against `schema`. */
+  json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }>;
+}
+
+export class ProviderError extends Error {
+  provider: string;
+  constructor(provider: string, message: string) {
+    super(message);
+    this.provider = provider;
+  }
+}
