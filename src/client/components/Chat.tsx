@@ -255,7 +255,7 @@ function ActivityLine({
     .join(" ");
   return (
     <div className={`flex items-center gap-2 px-1 text-xs ${error ? "text-bad" : "text-muted"}`}>
-      <Wrench size={12} className={done ? "" : "animate-pulse"} />
+      <Wrench size={12} className={done ? "" : "animate-pulse text-brand"} />
       <span className="font-mono">{name}</span>
       <span className="truncate">{args}</span>
     </div>

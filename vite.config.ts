@@ -9,17 +9,17 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["icon.svg"],
+      includeAssets: ["favicon.ico", "favicon.svg", "apple-touch-icon.png", "brand/*.svg"],
       manifest: {
         name: "fio",
         short_name: "fio",
         description: "A personal development agent",
         display: "standalone",
         start_url: "/",
-        background_color: "#111214",
-        theme_color: "#111214",
+        background_color: "#f7f7f5",
+        theme_color: "#083855",
         icons: [
-          { src: "icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+          { src: "favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
           { src: "icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icon-512.png", sizes: "512x512", type: "image/png" },
           {

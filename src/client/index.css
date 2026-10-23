@@ -7,7 +7,8 @@
   --color-ink: #1c1c1e;
   --color-muted: #75757a;
   --color-line: #e2e2df;
-  --color-accent: #2f6fe4;
+  --color-accent: #083855;
+  --color-brand: #d55725;
   --color-ok: #1e8449;
   --color-bad: #c0392b;
   --color-wait: #b9770e;
@@ -22,7 +23,8 @@
     --color-ink: #ececec;
     --color-muted: #8e8f95;
     --color-line: #2a2b30;
-    --color-accent: #5b8def;
+    --color-accent: #2d6a93;
+    --color-brand: #e8794c;
     --color-ok: #3fb16b;
     --color-bad: #e06c5c;
     --color-wait: #d6a040;
