@@ -12,6 +12,7 @@ export type ProviderInfo = { id: string; model: string; configured: boolean };
  */
 export class Providers {
   private all = new Map<string, Provider>();
+  private apiKey = "";
   readonly info: ProviderInfo[] = [];
 
   constructor(o: { dataDir: string; env?: NodeJS.ProcessEnv }) {
@@ -19,6 +20,7 @@ export class Providers {
     const keyFile = join(o.dataDir, "anthropic.key");
     const apiKey =
       env.ANTHROPIC_API_KEY ?? (existsSync(keyFile) ? readFileSync(keyFile, "utf8").trim() : "");
+    this.apiKey = apiKey;
     const anthropicModel = env.FIO_ANTHROPIC_MODEL ?? DEFAULT_ANTHROPIC_MODEL;
     if (apiKey) this.all.set("anthropic", new AnthropicProvider({ apiKey, model: anthropicModel }));
     this.info.push({ id: "anthropic", model: anthropicModel, configured: Boolean(apiKey) });
@@ -31,6 +33,16 @@ export class Providers {
 
   get(id: string): Provider | undefined {
     return this.all.get(id);
+  }
+
+  /** The same provider with another model, for a job whose profile names a tier. */
+  withModel(id: string, model: string): Provider {
+    const base = this.all.get(id);
+    if (!base) throw new Error(`provider ${id} is not configured`);
+    if (base.model === model) return base;
+    if (id === "anthropic") return new AnthropicProvider({ apiKey: this.apiKey, model });
+    if (id === "claude-code") return new ClaudeCodeProvider({ model });
+    return base;
   }
 
   /** The capo's provider: the configured one named in the environment, else the first. */

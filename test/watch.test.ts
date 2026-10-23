@@ -276,3 +276,33 @@ describe("Watch.tick", () => {
     expect(ready).toMatchObject({ action: "ready_pr", harness: "claude-code", status: "queued" });
   });
 });
+
+describe("profiles on watched work", () => {
+  it("records the action's profile on the job and escalates after a failure", () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const state = dash([repo("fio", { pulls: [pull(9, { checks: "failure" })] })]);
+    const [first] = w.tick(state, 1000);
+    expect(jobs.get(first?.job_id ?? "")?.input.profile).toEqual({ tier: "mid", effort: "medium" });
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["claude-code", "codex"],
+      credentials: ["gh", "claude", "codex"],
+      repos: ["josh/fio"],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(first?.job_id ?? "", { error: "no luck" });
+    const [again] = w.tick(state, 2000);
+    expect(again?.status).toBe("proposed");
+    const approved = w.approve(again?.id ?? "");
+    expect(jobs.get(approved?.job_id ?? "")?.input.profile).toEqual({
+      tier: "strong",
+      effort: "high",
+    });
+  });
+});

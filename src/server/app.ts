@@ -18,6 +18,7 @@ import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
@@ -249,7 +250,11 @@ export function createApp(store: Store, o: AppOptions) {
     const job = o.jobs.enqueue({
       project: fio ? `${fio.owner}/${fio.name}` : "fio",
       kind: "subagent",
-      input: { system: SELF_REVIEW_SYSTEM, prompt: selfReviewPrompt(self(), fio?.issues ?? []) },
+      input: {
+        system: SELF_REVIEW_SYSTEM,
+        prompt: selfReviewPrompt(self(), fio?.issues ?? []),
+        profile: profileFor("self_review"),
+      },
       needs: {},
     });
     return c.json(job, 201);

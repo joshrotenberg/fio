@@ -26,6 +26,20 @@ export const JobNeeds = z.object({
 });
 export type JobNeeds = z.infer<typeof JobNeeds>;
 
+export const TIERS = ["cheap", "mid", "strong"] as const;
+export type Tier = (typeof TIERS)[number];
+export const EFFORTS = ["low", "medium", "high"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/** How much model a job gets: a tier (mapped to a model per harness) and an effort. */
+export const Profile = z.object({
+  tier: z.enum(TIERS),
+  effort: z.enum(EFFORTS),
+  /** An explicit model name, overriding the tier's map for this job. */
+  model: z.string().optional(),
+});
+export type Profile = z.infer<typeof Profile>;
+
 export const ATTENTION_KINDS = ["question", "approval", "choice", "discuss"] as const;
 
 /** Something a job needs from the person: answered in the panel, or in the chat for "discuss". */

@@ -84,11 +84,15 @@ export function detectToolchains(repo: string): Toolchain[] {
   return [...found.values()];
 }
 
-/** Tools present on this machine: from mise when it is there, else by probing commands. */
+/**
+ * Tools present on this machine: from mise when it is there (and "mise" itself, which means
+ * the rest can be installed), else by probing commands.
+ */
 export async function installedToolchains(run = exec): Promise<string[]> {
   const out = new Set<string>();
   try {
     const { stdout } = await run("mise", ["ls", "--json", "--installed"]);
+    out.add("mise");
     const parsed = JSON.parse(stdout) as Record<string, unknown[]>;
     for (const [tool, versions] of Object.entries(parsed)) if (versions.length) out.add(tool);
   } catch {}

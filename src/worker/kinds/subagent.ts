@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelFor, profileOf } from "../../server/profiles.ts";
 import { Providers } from "../../server/providers/index.ts";
 import { JobReport } from "../../shared/jobs.ts";
 import type { JobKind } from "./types.ts";
@@ -19,8 +20,10 @@ export const subagent: JobKind = {
   async run(raw, ctx) {
     const input = Input.parse(raw);
     const providers = new Providers({ dataDir: ctx.dataDir });
-    const provider = input.provider ? providers.get(input.provider) : providers.capo();
-    if (!provider) throw new Error(`provider ${input.provider} is not configured here`);
+    const base = input.provider ? providers.get(input.provider) : providers.capo();
+    if (!base) throw new Error(`provider ${input.provider} is not configured here`);
+    const model = modelFor(base.id, profileOf(raw as Record<string, unknown>));
+    const provider = model ? providers.withModel(base.id, model) : base;
     ctx.emit({ type: "status", text: `${provider.id}/${provider.model}`, data: {} });
     const { data, usage } = await provider.json(
       { system: input.system ?? SYSTEM, prompt: input.prompt, signal: ctx.signal },

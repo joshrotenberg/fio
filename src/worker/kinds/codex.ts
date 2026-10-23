@@ -12,6 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
+import { modelFor, profileOf } from "../../server/profiles.ts";
 import { JobReport } from "../../shared/jobs.ts";
 import { hermeticEnv } from "./claude-code.ts";
 import type { JobKind, KindContext } from "./types.ts";
@@ -25,6 +26,16 @@ const Input = z.object({
 });
 
 const schema = z.toJSONSchema(JobReport, { target: "draft-7" });
+
+/** The model and reasoning-effort flags a job's profile means for codex. */
+export function profileArgs(input: { model?: string; profile?: unknown }): string[] {
+  const profile = profileOf(input as Record<string, unknown>);
+  const model = input.model ?? modelFor("codex", profile);
+  return [
+    ...(model ? ["-m", model] : []),
+    ...(profile?.effort ? ["-c", `model_reasoning_effort="${profile.effort}"`] : []),
+  ];
+}
 
 /** One JSONL event from `codex exec --json`, reduced to what the panel shows. */
 export function codexEvent(
@@ -112,11 +123,16 @@ export const codex: JobKind = {
       schemaFile,
       "-o",
       lastFile,
-      ...(input.model ? ["-m", input.model] : []),
+      ...profileArgs(raw as { model?: string; profile?: unknown }),
       ...(input.args ?? process.env.FIO_CODEX_ARGS?.split(" ").filter(Boolean) ?? ["--full-auto"]),
       `${ctx.rules}\n\nYou are a worker for fio, a development agent, running on the codex harness. Do the task in this repository and finish with the report in the required JSON shape.\n\n${input.prompt}`,
     ];
-    ctx.emit({ type: "status", text: `codex in ${cwd}`, data: {} });
+    const flags = profileArgs(raw as { model?: string; profile?: unknown });
+    ctx.emit({
+      type: "status",
+      text: `codex in ${cwd}${flags.length ? ` (${flags.join(" ")})` : ""}`,
+      data: {},
+    });
     const child = spawn("codex", args, {
       cwd,
       env: { ...hermeticEnv(), ...ctx.env, CODEX_HOME: hermeticCodexHome(ctx.dataDir) },

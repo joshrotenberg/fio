@@ -83,7 +83,7 @@ const cfg: WorkerConfig = {
   maxJobs: Number(process.env.FIO_WORKER_JOBS ?? 2),
   credentials,
   repos: await managedRepos(),
-  tools: [...(await installedToolchains()), ...(has("mise", ["--version"]) ? ["mise"] : [])],
+  tools: await installedToolchains(),
   autoProvision: process.env.FIO_AUTO_PROVISION !== "0",
   waitMs: 25_000,
   rules: loadRules(join(root, "skills")),
