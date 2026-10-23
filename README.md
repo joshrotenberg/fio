@@ -41,15 +41,29 @@ The rest is in the issues.
 | Providers | `@anthropic-ai/sdk`; `claude -p` subprocess; OpenAI-compatible endpoints next     |
 | Checks    | `tsc`, Biome, Vitest                                                              |
 
-## Develop
+## Run locally
+
+This is the first-class target: fio runs on the Mac as a normal process, where the repos,
+the `gh` login, the toolchains, and the Claude login already are.
 
 ```sh
 npm install
-npm run dev:server   # API on :8788 (API_PORT to change)
-npm run dev:client   # Vite on :5174, proxies /api to :8788
-npm run check        # tsc, biome, vitest
-npm run build        # client into dist/; `npm start` serves it with the API
+npm run build
+npm start            # API and app on :8080, data in ./data
 ```
+
+For development, two processes with hot reload:
+
+```sh
+npm run dev:server   # API on :8788 (API_PORT to change)
+npm run dev:client   # Vite on :5174, proxies /api to the API
+npm run check        # tsc, biome, vitest
+```
+
+To use it from the phone, keep it private: put the Mac on Tailscale and open the app at the
+Mac's tailnet name, or run `tailscale serve 8080` for HTTPS, which the PWA and its service
+worker want. No public URL and no app token are needed on the tailnet. The app is only up
+while the Mac is awake; a Mac mini or `caffeinate` fixes that.
 
 The server keeps its data in `data/` (or `FIO_DATA`):
 
@@ -59,6 +73,9 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
+
+Every external dependency comes from configuration with local defaults, read once at
+startup, so the same build runs locally and on a Sprite.
 
 | Variable              | Default                                       |                                      |
 | --------------------- | --------------------------------------------- | ------------------------------------ |
@@ -79,14 +96,15 @@ src/shared     zod schemas and types used by both sides
 src/server     Hono app, SQLite store, GitHub client, tools, prompts
   providers/   the transport interface (types.ts) and one file per provider
   agents/      the capo; subagents will live beside it as plain functions
+  runner/      the Runner interface, LocalRunner, and the Runners registry
 src/client     React PWA: App shell, Chat, Panels
 test           Vitest, with fakes for the provider and GitHub; no model calls
 scripts        deploy.sh and install.sh for a Fly Sprite
 ```
 
-## Deploy
+## Deploy to a Sprite
 
-The app runs on a [Sprite](https://docs.fly.io/sprites) as the `fio` service.
+The app can also run on a [Sprite](https://docs.fly.io/sprites) as the `fio` service.
 
 ```sh
 scripts/deploy.sh SPRITE_NAME

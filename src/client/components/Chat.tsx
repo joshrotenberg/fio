@@ -1,4 +1,4 @@
-import { ArrowUp, Square, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
 import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import type { ChatEvent, Message, Part } from "../../shared/schema.ts";
@@ -23,7 +23,9 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [error, setError] = useState("");
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
     api
@@ -34,10 +36,19 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
     return () => abort.current?.abort();
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on every change
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follow new content when at the bottom
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    if (atBottom) end.current?.scrollIntoView({ block: "end" });
   }, [messages, draft, activity, busy]);
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (el) setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+  };
+  const jumpToLatest = () => {
+    end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    setAtBottom(true);
+  };
 
   const onEvent = (e: ChatEvent) => {
     switch (e.type) {
@@ -92,16 +103,16 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const stop = () => abort.current?.abort();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         <div className="mx-auto flex max-w-2xl flex-col gap-2">
           {loaded && messages.length === 0 && (
             <p className="py-10 text-center text-sm text-muted">
               This is the whole conversation. Ask about your repos to start.
             </p>
           )}
-          {messages.map((m) => (
-            <MessageView key={m.id} message={m} />
+          {messages.map((m, i) => (
+            <MessageView key={m.id} message={m} previous={messages[i - 1]} />
           ))}
           {activity.map((a) => (
             <ActivityLine key={a.id} name={a.name} input={a.input} done={a.done} error={a.error} />
@@ -115,6 +126,16 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
           <div ref={end} />
         </div>
       </div>
+      {!atBottom && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          aria-label="Jump to latest"
+          className="absolute right-4 bottom-20 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card text-muted shadow-md"
+        >
+          <ArrowDown size={18} />
+        </button>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -167,8 +188,30 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   );
 }
 
-function MessageView({ message }: { message: Message }) {
+const GROUP_GAP = 10 * 60_000;
+
+/** "Oct 18 2:51 PM", with the year only when it is not this year. */
+export function formatStamp(t: number, now = Date.now()): string {
+  const d = new Date(t);
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function MessageView({ message, previous }: { message: Message; previous?: Message }) {
   const items: ReactElement[] = [];
+  if (!previous || message.created_at - previous.created_at > GROUP_GAP) {
+    items.push(
+      <div key={`${message.id}-stamp`} className="py-2 text-center text-xs text-muted">
+        {formatStamp(message.created_at)}
+      </div>,
+    );
+  }
   message.parts.forEach((p, i) => {
     const key = `${message.id}-${i}`;
     if (p.type === "text" && p.text.trim()) {
