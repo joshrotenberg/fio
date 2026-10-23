@@ -11,9 +11,10 @@ import {
   JobInput,
   WorkerClaim,
 } from "../shared/jobs.ts";
-import { type ChatEvent, ChatRequest, type Status } from "../shared/schema.ts";
+import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore, FileIssue } from "./actions.ts";
 import { runCapo } from "./agents/capo.ts";
+import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
@@ -22,9 +23,10 @@ import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
+import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
-import { githubTools, jobTools, watchTools, writeTools } from "./tools.ts";
+import { githubTools, jobTools, recordTools, watchTools, writeTools } from "./tools.ts";
 import type { Watch } from "./watch.ts";
 
 export type AppOptions = {
@@ -38,7 +40,12 @@ export type AppOptions = {
   jobs: JobStore;
   watch: Watch;
   actions: ActionStore;
+  records: RecordStore;
   sprites?: Sprites;
+  /** Estimated tokens of history sent to the capo; the summary covers what falls outside. */
+  contextBudget?: number;
+  /** Newly dropped messages it takes to summarize again. */
+  summarizeEvery?: number;
   /** docs/architecture.md; empty when not found. */
   architecture?: string;
   /** Job kinds workers can run, for the capo's self-knowledge. */
@@ -63,7 +70,72 @@ export function createApp(store: Store, o: AppOptions) {
     ...githubTools(o.github, o.dashboard),
     ...jobTools(o.jobs),
     ...watchTools(o.watch),
+    ...recordTools(o.records),
   ];
+  const contextBudget = o.contextBudget ?? 60_000;
+
+  // Everything the capo and the person say is searchable later, as are job reports.
+  const indexMessages = () => {
+    for (const m of store.list({ limit: 50 })) {
+      const text = messageText(m).trim();
+      if (!text || o.records.has(`message:${m.id}`)) continue;
+      o.records.add(
+        { kind: "message", title: `${m.role} message ${m.id}`, text, source: `message:${m.id}` },
+        m.created_at,
+      );
+    }
+  };
+  o.jobs.events.on(
+    "finished",
+    (job: {
+      id: string;
+      kind: string;
+      project: string;
+      status: string;
+      result: { done: string; decisions: string; next: string } | null;
+    }) => {
+      if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
+      const text = [
+        job.result.done,
+        job.result.decisions && `Decisions: ${job.result.decisions}`,
+        job.result.next && `Next: ${job.result.next}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      o.records.add({
+        kind: "job_report",
+        project: job.project,
+        title: `${job.kind} on ${job.project}`,
+        text,
+        source: `job:${job.id}`,
+      });
+    },
+  );
+  const memoryFor = (text: string) => ({
+    summary: store.beforeContext(contextBudget).length
+      ? (currentSummary(o.records)?.text ?? null)
+      : null,
+    related: o.records
+      .search(text, { limit: 5 })
+      .filter((h) => h.kind !== "message" || !text.includes(h.text))
+      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet })),
+  });
+  let summarizing = false;
+  const summarizeLater = () => {
+    if (summarizing) return;
+    summarizing = true;
+    maybeSummarize({
+      provider: o.capo,
+      records: o.records,
+      dropped: () => store.beforeContext(contextBudget),
+      range: (a, b) => store.range(a, b),
+      threshold: o.summarizeEvery,
+    })
+      .catch((e) => console.error("summarize failed:", e))
+      .finally(() => {
+        summarizing = false;
+      });
+  };
   const self = () =>
     gatherSelf({
       architecture: o.architecture ?? "",
@@ -110,6 +182,8 @@ export function createApp(store: Store, o: AppOptions) {
       repos: o.repos,
       messages: store.count(),
       context_tokens: store.contextTokens(),
+      summarized: currentSummary(o.records)?.upTo ?? 0,
+      records: o.records.count(),
       github: { configured: o.github.configured, login },
     };
     return c.json(status);
@@ -152,12 +226,14 @@ export function createApp(store: Store, o: AppOptions) {
             provider: o.capo,
             tools,
             store,
-            system: async () =>
+            contextBudget,
+            system: async (text) =>
               capoSystem({
                 repos: o.repos,
                 dashboard: await o.dashboard.get(),
                 tools: o.capo.capabilities.tools,
                 self: self(),
+                memory: memoryFor(text),
               }),
           },
           body.data.text,
@@ -170,6 +246,8 @@ export function createApp(store: Store, o: AppOptions) {
         }
       }
       await stream.writeSSE({ event: "done", data: "" });
+      indexMessages();
+      if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
     });
   });
 
@@ -254,6 +332,25 @@ export function createApp(store: Store, o: AppOptions) {
   // --- actions: writes the capo proposed, waiting for the person ---
 
   app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
+
+  // --- records: notes, research, summaries, reports, messages; one index ---
+
+  app.get("/api/records", (c) => {
+    const q = c.req.query("q") ?? "";
+    const kind = c.req.query("kind") as (typeof RECORD_KINDS)[number] | undefined;
+    const limit = Math.min(Number(c.req.query("limit") ?? 20), 100);
+    const hits = q
+      ? o.records.search(q, { kind, limit })
+      : o.records
+          .list({ kind, limit })
+          .map((r) => ({ ...r, snippet: r.text.slice(0, 160), rank: 0 }));
+    return c.json({ records: hits, total: o.records.count(), summary: currentSummary(o.records) });
+  });
+
+  app.get("/api/records/:id", (c) => {
+    const r = o.records.get(c.req.param("id"));
+    return r ? c.json(r) : c.json({ error: "not found" }, 404);
+  });
 
   // A self review: a subagent reads what fio is, what failed, and what is open, and suggests issues.
   app.post("/api/self-review", async (c) => {

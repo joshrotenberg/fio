@@ -7,7 +7,8 @@ export type CapoDeps = {
   provider: Provider;
   tools: Tool[];
   store: Store;
-  system: () => Promise<string>;
+  /** The system prompt for this turn, given the person's message so retrieval can use it. */
+  system: (text: string) => Promise<string>;
   /** Estimated tokens of history to send. */
   contextBudget?: number;
   /** Tool rounds per user message before the capo is told to answer. */
@@ -32,7 +33,7 @@ export async function runCapo(
   const byName = new Map(tools.map((t) => [t.spec.name, t]));
   const user = store.add("user", [{ type: "text", text }]);
   emit({ type: "user", message: user });
-  const system = await deps.system();
+  const system = await deps.system(text);
   const maxRounds = deps.maxRounds ?? 8;
   let last: Message = user;
 

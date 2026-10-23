@@ -109,6 +109,24 @@ export class Store {
     return row.n;
   }
 
+  /** Messages older than the context window: those a summary has to carry. */
+  beforeContext(budget: number): Message[] {
+    const first = this.context(budget)[0];
+    if (!first) return [];
+    return (
+      this.db.prepare("SELECT * FROM messages WHERE id < ? ORDER BY id").all(first.id) as Row[]
+    ).map(fromRow);
+  }
+
+  /** Messages in an id range, oldest first, for the summarizer. */
+  range(afterId: number, upToId: number): Message[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM messages WHERE id > ? AND id <= ? ORDER BY id")
+        .all(afterId, upToId) as Row[]
+    ).map(fromRow);
+  }
+
   /** Estimated tokens in the whole conversation, for the context panel. */
   contextTokens(): number {
     const row = this.db

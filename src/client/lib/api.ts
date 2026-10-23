@@ -56,6 +56,17 @@ export type JobsView = {
   harnesses: string[];
 };
 
+export type RecordHit = {
+  id: string;
+  kind: string;
+  project: string;
+  title: string;
+  text: string;
+  tags: string[];
+  updated_at: number;
+  snippet: string;
+};
+
 export const api = {
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: () => req<Status>("/api/status"),
@@ -75,6 +86,10 @@ export const api = {
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
   watch: () => req<WatchView>("/api/watch"),
+  records: (q = "", kind?: string) =>
+    req<{ records: RecordHit[]; total: number }>(
+      `/api/records?limit=20${q ? `&q=${encodeURIComponent(q)}` : ""}${kind ? `&kind=${kind}` : ""}`,
+    ),
   actions: () =>
     req<{
       actions: {

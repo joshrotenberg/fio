@@ -113,6 +113,9 @@ export const Status = z.object({
   repos: z.array(z.string()),
   messages: z.number().int(),
   context_tokens: z.number().int(),
+  /** Messages covered by the running summary (0 when none yet). */
+  summarized: z.number().int().default(0),
+  records: z.number().int().default(0),
   github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
 });
 export type Status = z.infer<typeof Status>;
