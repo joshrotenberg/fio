@@ -13,6 +13,9 @@ app=$home/app
 data=$home/data
 repos=${FIO_REPOS:-}
 capo=${FIO_CAPO_PROVIDER:-}
+watch=${FIO_WATCH_MINUTES:-}
+sprites=${FIO_SPRITE_WORKERS:-}
+summarize=${FIO_SUMMARIZE_EVERY:-}
 
 log() { echo "install: $*"; }
 
@@ -34,6 +37,12 @@ if [ -f "$data/fio.db" ]; then
   log "backed up database to backups/$stamp"
 fi
 
+if [ -f "$home/github.token.new" ]; then
+  mv "$home/github.token.new" "$data/github.token"
+  chmod 600 "$data/github.token"
+  log "placed github.token"
+fi
+
 if [ ! -f "$data/fio.token" ]; then
   openssl rand -hex 16 >"$data/fio.token"
   chmod 600 "$data/fio.token"
@@ -43,6 +52,9 @@ fi
 env_list="PATH=$home/.local/bin:/.sprite/bin:/usr/local/bin:/usr/bin:/bin,FIO_DATA=$data,NODE_NO_WARNINGS=1"
 [ -n "$repos" ] && env_list="$env_list,FIO_REPOS=$repos"
 [ -n "$capo" ] && env_list="$env_list,FIO_CAPO_PROVIDER=$capo"
+[ -n "$watch" ] && env_list="$env_list,FIO_WATCH_MINUTES=$watch"
+[ -n "$sprites" ] && env_list="$env_list,FIO_SPRITE_WORKERS=$sprites"
+[ -n "$summarize" ] && env_list="$env_list,FIO_SUMMARIZE_EVERY=$summarize"
 
 start_service() {
   sprite-env services delete fio >/dev/null 2>&1 || true

@@ -212,23 +212,27 @@ bb.edn         babashka tasks for develop, deploy, observe, data, and auth
 
 ## Deploy to a Sprite
 
-The app can also run on a [Sprite](https://docs.fly.io/sprites) as the `fio` service.
+The capo can also run on a [Sprite](https://docs.fly.io/sprites) as the `fio` service, from the
+same code; the Mac is then a worker that connects out to it.
 
 ```sh
-scripts/deploy.sh SPRITE_NAME
+sprite create fio --skip-console
+FIO_PUSH_GH_TOKEN=1 scripts/deploy.sh fio      # or: TARGET=sprite bb deploy
+sprite config update -s fio --url-auth public  # the app's own token protects the API
 ```
 
 `deploy.sh` builds, uploads, and runs `scripts/install.sh` on the Sprite, which installs
 production dependencies, stops the service, backs up `~/data/fio.db` (the ten newest backups
-are kept), swaps in the new version, restarts, and rolls back if `/api/status` does not
-answer within 30 seconds. Put `github.token` and, optionally, `anthropic.key` in `~/data` on
-the Sprite before the first deploy; `fio.token` is created there on first install. `claude` is
-preinstalled on Sprites; sign in once with `sprite console`. The deploy has not been run yet
-from this repo.
+are kept), places `github.token` when `FIO_PUSH_GH_TOKEN=1` passed this machine's `gh auth
+token`, creates `fio.token` on the first install, swaps in the new version, restarts, and rolls
+back if `/api/status` does not answer within 30 seconds. The app token is copied back to
+`./fio.token` for the bb tasks (`TARGET=sprite`) and for workers. `FIO_WATCH_MINUTES`,
+`FIO_SPRITE_WORKERS` and `FIO_SUMMARIZE_EVERY` pass through to the service.
 
-## Brand
-
-Logo assets are in `public/brand`; see its README for colors and usage.
+Open `https://<url>/?k=<token>` once on the phone to sign in, then add it to the home screen.
+For the capo's own model calls on the Sprite, sign `claude` in once: `sprite console -s fio`,
+then `claude` and `/login`; or put an Anthropic key in `~/data/anthropic.key`. A worker on the
+Mac points at it with `FIO_URL=https://<url> FIO_TOKEN=<token> npm run worker`.
 
 ## Checks
 
