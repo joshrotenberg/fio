@@ -2,21 +2,24 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
+import { JobStore } from "../src/server/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
 function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub } = {}) {
   const store = new Store(":memory:");
   const github = o.github ?? new FakeGitHub([repo("fio"), repo("parole")]);
   const capo = o.provider ?? new FakeProvider([[text("hello"), done()]]);
+  const jobs = new JobStore(store.db);
   const app = createApp(store, {
     token: o.token ?? "",
+    jobs,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,
     dashboard: new DashboardCache(github, ["josh/fio", "josh/parole"]),
     repos: ["josh/fio", "josh/parole"],
   });
-  return { app, store, github, capo };
+  return { app, store, github, capo, jobs };
 }
 
 async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
@@ -101,5 +104,104 @@ describe("app", () => {
       body: JSON.stringify({ text: "  " }),
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("jobs endpoints", () => {
+  const post = (_path: string, body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const claim = {
+    place: "local",
+    kinds: ["shell"],
+    credentials: ["gh"],
+    repos: ["josh/fio"],
+    max_jobs: 1,
+    running: 0,
+    wait_ms: 500,
+  };
+
+  it("enqueues, claims, streams events, and finishes a job", async () => {
+    const { app, jobs } = build();
+    const created = await app.request(
+      "/api/jobs",
+      post("/api/jobs", { project: "josh/fio", kind: "shell", input: { command: "ls" } }),
+    );
+    expect(created.status).toBe(201);
+    const job = await created.json();
+    const claimed = await (await app.request("/api/workers/mac/claim", post("", claim))).json();
+    expect(claimed.job.id).toBe(job.id);
+    expect((await app.request("/api/workers")).status).toBe(200);
+    expect(jobs.workers()[0]).toMatchObject({ id: "mac", kinds: ["shell"] });
+    const added = await (
+      await app.request(
+        `/api/jobs/${job.id}/events`,
+        post("", {
+          events: [
+            { type: "progress", text: "one" },
+            { type: "text", text: "two" },
+          ],
+        }),
+      )
+    ).json();
+    expect(added).toEqual({ added: 2 });
+    const finished = await (
+      await app.request(
+        `/api/jobs/${job.id}/finish`,
+        post("", { result: { done: "listed files" } }),
+      )
+    ).json();
+    expect(finished).toMatchObject({
+      status: "done",
+      result: { done: "listed files", attention: [] },
+    });
+    const detail = await (await app.request(`/api/jobs/${job.id}?after=1`)).json();
+    expect(detail.events.map((e: { text: string }) => e.text)).toEqual(["two"]);
+    const again = await app.request(`/api/jobs/${job.id}/finish`, post("", { error: "late" }));
+    expect(again.status).toBe(409);
+    const list = await (await app.request("/api/jobs?status=done")).json();
+    expect(list.jobs).toHaveLength(1);
+  });
+
+  it("holds a claim open until a matching job is enqueued", async () => {
+    const { app } = build();
+    const waiting = app.request("/api/workers/mac/claim", post("", { ...claim, wait_ms: 2000 }));
+    await new Promise((r) => setTimeout(r, 20));
+    await app.request("/api/jobs", post("", { project: "josh/fio", kind: "subagent", input: {} }));
+    await app.request("/api/jobs", post("", { project: "josh/fio", kind: "shell", input: {} }));
+    const res = await (await waiting).json();
+    expect(res.job).toMatchObject({ kind: "shell", status: "running", worker: "mac" });
+    const empty = await (
+      await app.request("/api/workers/mac/claim", post("", { ...claim, wait_ms: 10 }))
+    ).json();
+    expect(empty.job).toBeNull();
+  });
+
+  it("answers an attention item and cancels a job", async () => {
+    const { app, jobs } = build();
+    const j = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    const cancelled = await (
+      await app.request(`/api/jobs/${j.id}/cancel`, { method: "POST" })
+    ).json();
+    expect(cancelled.status).toBe("cancelled");
+    const k = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
+    jobs.finish(k.id, {
+      result: {
+        done: "",
+        next: "",
+        blockers: "",
+        decisions: "",
+        snippet: "",
+        attention: [{ id: "a1", kind: "approval", text: "merge?", options: [], answer: null }],
+        artifacts: { commits: [], prs: [], files: [] },
+      },
+    });
+    const answered = await (
+      await app.request(`/api/jobs/${k.id}/answer`, post("", { item: "a1", answer: "yes" }))
+    ).json();
+    expect(answered.result.attention[0].answer).toBe("yes");
   });
 });

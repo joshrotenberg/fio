@@ -3,14 +3,23 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import {
+  FinishInput,
+  JOB_STATUSES,
+  type Job,
+  JobEventInput,
+  JobInput,
+  WorkerClaim,
+} from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, type Status } from "../shared/schema.ts";
 import { runCapo } from "./agents/capo.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
+import type { JobStore } from "./jobs.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
-import { githubTools } from "./tools.ts";
+import { githubTools, jobTools } from "./tools.ts";
 
 export type AppOptions = {
   token: string;
@@ -20,6 +29,9 @@ export type AppOptions = {
   github: GitHub;
   dashboard: DashboardCache;
   repos: string[];
+  jobs: JobStore;
+  /** A running job whose worker is silent for this long goes back to the queue. */
+  staleMs?: number;
 };
 
 function setAuthCookie(c: Context, token: string) {
@@ -34,7 +46,8 @@ function setAuthCookie(c: Context, token: string) {
 
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
-  const tools = githubTools(o.github, o.dashboard);
+  const tools = [...githubTools(o.github, o.dashboard), ...jobTools(o.jobs)];
+  const staleMs = o.staleMs ?? 120_000;
   let login: string | null | undefined;
 
   // ?k=TOKEN on any URL sets the cookie, so one link signs a device in.
@@ -125,6 +138,96 @@ export function createApp(store: Store, o: AppOptions) {
       }
       await stream.writeSSE({ event: "done", data: "" });
     });
+  });
+
+  // --- jobs: the queue the capo brokers and workers drain ---
+
+  app.get("/api/jobs", (c) => {
+    const q = z
+      .object({
+        status: z.enum(JOB_STATUSES).optional(),
+        project: z.string().optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+      })
+      .safeParse(c.req.query());
+    if (!q.success) return c.json({ error: q.error.message }, 400);
+    return c.json({ jobs: o.jobs.list(q.data), workers: o.jobs.workers() });
+  });
+
+  app.post("/api/jobs", async (c) => {
+    const body = JobInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    return c.json(o.jobs.enqueue(body.data), 201);
+  });
+
+  app.get("/api/jobs/:id", (c) => {
+    const job = o.jobs.get(c.req.param("id"));
+    if (!job) return c.json({ error: "not found" }, 404);
+    const after = Number(c.req.query("after") ?? 0);
+    return c.json({ job, events: o.jobs.eventsOf(job.id, after) });
+  });
+
+  app.post("/api/jobs/:id/cancel", (c) => {
+    const job = o.jobs.cancel(c.req.param("id"));
+    return job ? c.json(job) : c.json({ error: "not found" }, 404);
+  });
+
+  app.post("/api/jobs/:id/answer", async (c) => {
+    const body = z
+      .object({ item: z.string(), answer: z.string() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const job = o.jobs.answer(c.req.param("id"), body.data.item, body.data.answer);
+    return job ? c.json(job) : c.json({ error: "not found" }, 404);
+  });
+
+  app.post("/api/jobs/:id/events", async (c) => {
+    const body = z
+      .object({ events: z.array(JobEventInput).max(500) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const id = c.req.param("id");
+    if (!o.jobs.get(id)) return c.json({ error: "not found" }, 404);
+    return c.json({ added: o.jobs.addEvents(id, body.data.events) });
+  });
+
+  app.post("/api/jobs/:id/finish", async (c) => {
+    const body = FinishInput.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    try {
+      return c.json(o.jobs.finish(c.req.param("id"), body.data));
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
+    }
+  });
+
+  app.get("/api/workers", (c) => c.json({ workers: o.jobs.workers() }));
+
+  // A worker asks for work and waits. The open request is also its heartbeat, and later
+  // what keeps a Sprite capo awake.
+  app.post("/api/workers/:id/claim", async (c) => {
+    const body = WorkerClaim.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const id = c.req.param("id");
+    o.jobs.requeueStale(staleMs);
+    const first = o.jobs.claim(id, body.data);
+    if (first) return c.json({ job: first });
+    const job = await new Promise<Job | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        o.jobs.events.off("job", retry);
+        resolve(undefined);
+      }, body.data.wait_ms);
+      const retry = () => {
+        const j = o.jobs.claim(id, body.data);
+        if (j) {
+          clearTimeout(timer);
+          o.jobs.events.off("job", retry);
+          resolve(j);
+        }
+      };
+      o.jobs.events.on("job", retry);
+    });
+    return c.json({ job: job ?? null });
   });
 
   if (o.distDir) {

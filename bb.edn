@@ -63,6 +63,28 @@
   start {:doc "Build and serve the app and API on :8080 (PORT to change), data in ./data"
          :task (do (shell "npm run build") (shell "npm start"))}
 
+  worker {:doc "Run a worker on this machine against the target: claims jobs, runs them, reports back"
+          :task (shell {:extra-env {"FIO_URL" url}} "npm run worker")}
+  jobs {:doc "The queue: running, queued, then finished jobs, and the workers"
+        :task (let [{:keys [jobs workers]} (api "/api/jobs?limit=30")]
+                (doseq [w workers]
+                  (println "worker" (:id w) (str "(" (:place w) ", " (:running w) "/" (:max_jobs w) " jobs)")))
+                (doseq [j jobs]
+                  (println (subs (:id j) 0 8) (:status j) (:kind j) (:project j)
+                           (or (some-> j :result :done (str/replace "\n" " ") (subs 0 (min 80 (count (-> j :result :done)))))
+                               (:error j) ""))))}
+  job {:doc "One job with its report and events: bb job <id-prefix>"
+       :task (let [prefix (first *command-line-args*)
+                   id (->> (:jobs (api "/api/jobs?limit=200")) (map :id)
+                           (filter (fn [i] (str/starts-with? i prefix))) first)
+                   {:keys [job events]} (api (str "/api/jobs/" id))]
+               (pp (dissoc job :input))
+               (doseq [e events] (println (:type e) (:text e))))}
+  enqueue {:doc "Put a job on the queue: bb enqueue shell joshrotenberg/fio '{\"command\":\"npm test\"}'"
+           :task (let [[kind project input] *command-line-args*]
+                   (pp (api :post "/api/jobs" {:kind kind :project project
+                                               :input (json/parse-string (or input "{}"))})))}
+
   ;; --- deploy ---
   deploy {:doc "Build, upload, install on the Sprite with backup and rollback"
           :task (shell "scripts/deploy.sh" sprite)}

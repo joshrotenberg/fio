@@ -1,3 +1,4 @@
+import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
 import type { ChatEvent, Dashboard, Message, Status } from "../../shared/schema.ts";
 
 export class AuthError extends Error {}
@@ -22,6 +23,10 @@ export const api = {
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
+  jobs: () => req<{ jobs: Job[]; workers: WorkerInfo[] }>("/api/jobs?limit=30"),
+  job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
+  answer: (id: string, item: string, answer: string) =>
+    req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
 };
 
 /** Send one message and receive the turn's events until the server says done. */
