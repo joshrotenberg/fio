@@ -128,7 +128,7 @@ Decided with the author on 2026-10-23; the rules are a starting point and will c
   the records; Sprites and the Mac are capacity.
 - **fio improves itself.** fio manages its own repo, so its backlog goes through the same
   loop as any other. The capo should understand the system it runs: know the architecture,
-  see its own failures, file issues on fio, and assign the work to workers. The aim is a tool
+  see its own failures, file issues on fio for fixes and for improvements alike, and assign the work to workers. The aim is a tool
   that becomes relatively self sufficient, with the person confirming direction rather than
   doing the work.
 
