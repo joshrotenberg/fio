@@ -152,6 +152,10 @@ describe("reference definitions", () => {
       "Filed [the issue][issue].\n\nExample:\n\n~~~text\nexample\n~~~\n[issue]: https://github.com/joshrotenberg/fio/issues/14",
     "in a nested container":
       "Filed [the issue][issue].\n\nLabeled it p2.\n\n- > [issue]: https://github.com/joshrotenberg/fio/issues/14",
+    "after a fence opened on a bullet line":
+      "Filed [the issue][issue].\n\nExample:\n\n- ```text\n  example\n  ```\n\n[issue]: https://github.com/joshrotenberg/fio/issues/14",
+    "after a fence opened on a numbered line":
+      "Filed [the issue][issue].\n\nExample:\n\n1. ~~~text\n   example\n   ~~~\n\n[issue]: https://github.com/joshrotenberg/fio/issues/14",
     "with a multiline label":
       "Filed [the issue][issue number].\n\nLabeled it p2.\n\n[issue\nnumber]: https://github.com/joshrotenberg/fio/issues/14",
   };
@@ -164,8 +168,8 @@ describe("reference definitions", () => {
     });
   }
 
-  it("ignores a ]: inside a fence", () => {
-    expect(splitBubbles("One.\n\n```\na]: b\n```\n\nTwo.")).toHaveLength(2);
+  it("keeps a message whole when a fence contains ]:", () => {
+    expect(splitBubbles("One.\n\n```\na]: b\n```\n\nTwo.")).toHaveLength(1);
   });
 });
 
