@@ -422,7 +422,10 @@ describe("checks and direct steps", () => {
     const [ready] = await w.tick(state, 3000);
     expect(ready).toMatchObject({ action: "ready_pr", status: "done" });
     expect(github.requests.map((r) => r.method)).toEqual(["GRAPHQL", "GRAPHQL"]);
-    expect(actions.list()[0]).toMatchObject({ kind: "ready_pr", status: "done" });
+    expect(actions.list().find((a) => a.kind === "ready_pr")).toMatchObject({
+      kind: "ready_pr",
+      status: "done",
+    });
 
     const [merge] = await w.tick(dash([repo("fio", { pulls: [{ ...pr, draft: false }] })]), 4000);
     expect(merge).toMatchObject({ action: "merge_pr", status: "done" });
@@ -434,7 +437,7 @@ describe("checks and direct steps", () => {
       },
       { method: "DELETE", path: "/repos/josh/fio/git/refs/heads/feat/thing-7", body: undefined },
     ]);
-    expect(actions.list()[0]).toMatchObject({
+    expect(actions.list().find((a) => a.kind === "merge_pr")).toMatchObject({
       kind: "merge_pr",
       status: "done",
       result: { merged: true, sha: "mergesha" },
