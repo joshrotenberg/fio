@@ -27,10 +27,21 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
   or a local model server (Ollama, LM Studio, vLLM), with the same tools.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
-  counts, last push) from the GitHub GraphQL API.
+  counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
+  the conversation or reported by workers, grouped by status with links and check results.
 - Layout: the chat fills a phone; at tablet width and up, panels sit in a column beside it.
 
 The rest is in the issues.
+
+Changes recognizes GitHub PR and commit URLs, `owner/name#123` PR references, and
+`owner/name@abcdef1` commit references. Number references that resolve to issues are excluded.
+It also captures PR-specific tool calls and worker reports, including PR and commit artifacts.
+References persist in SQLite, including after a PR is merged or closed; existing messages and
+reports are indexed on startup. The panel polls with the other panels, shares a one-minute
+GitHub cache, and has a refresh button. If GitHub is unavailable, it keeps the stored state and
+shows the refresh error. `GET /api/changes` returns `changes`, `fetched_at`, and `error`;
+`?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output and
+`human` for conversation references.
 
 ## Stack
 

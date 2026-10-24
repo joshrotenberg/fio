@@ -9,12 +9,14 @@ import {
   type Job,
   JobEventInput,
   JobInput,
+  JobResult,
   WorkerClaim,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore, FileIssue } from "./actions.ts";
 import { runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
+import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
@@ -66,6 +68,25 @@ function setAuthCookie(c: Context, token: string) {
 
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
+  const changes = new ChangeStore(store.db);
+  const changesCache = new ChangesCache(changes, o.github);
+  let lastChangeMessage = 0;
+  const captureMessages = () => {
+    for (const message of store.range(lastChangeMessage, Number.MAX_SAFE_INTEGER)) {
+      changes.message(message);
+      lastChangeMessage = message.id;
+    }
+  };
+  // Existing conversations and reports participate when the panel is first installed.
+  captureMessages();
+  for (const row of store.db
+    .prepare("SELECT project, result FROM jobs WHERE result IS NOT NULL")
+    .all() as {
+    project: string;
+    result: string;
+  }[]) {
+    changes.report(row.project, JobResult.parse(JSON.parse(row.result)));
+  }
   const readTools = [
     ...githubTools(o.github, o.dashboard),
     ...jobTools(o.jobs),
@@ -92,8 +113,9 @@ export function createApp(store: Store, o: AppOptions) {
       kind: string;
       project: string;
       status: string;
-      result: { done: string; decisions: string; next: string } | null;
+      result: JobResult | null;
     }) => {
+      if (job.result) changes.report(job.project, job.result);
       if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
       const text = [
         job.result.done,
@@ -202,6 +224,11 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/repos", async (c) => c.json(await o.dashboard.get(c.req.query("refresh") === "1")));
 
+  app.get("/api/changes", async (c) => {
+    captureMessages();
+    return c.json(await changesCache.get(c.req.query("refresh") === "1"));
+  });
+
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
   app.post("/api/chat", async (c) => {
     const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
@@ -246,6 +273,7 @@ export function createApp(store: Store, o: AppOptions) {
         }
       }
       await stream.writeSSE({ event: "done", data: "" });
+      captureMessages();
       indexMessages();
       if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
     });

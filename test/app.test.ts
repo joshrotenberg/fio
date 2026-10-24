@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
@@ -6,10 +6,13 @@ import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { Watch } from "../src/server/watch.ts";
+import { JobResult } from "../src/shared/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
-function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub } = {}) {
-  const store = new Store(":memory:");
+function build(
+  o: { token?: string; provider?: FakeProvider; github?: FakeGitHub; store?: Store } = {},
+) {
+  const store = o.store ?? new Store(":memory:");
   const github = o.github ?? new FakeGitHub([repo("fio"), repo("parole")]);
   const capo = o.provider ?? new FakeProvider([[text("hello"), done()]]);
   const jobs = new JobStore(store.db);
@@ -47,6 +50,7 @@ describe("app", () => {
   it("requires the token when one is set, by query, cookie, or bearer", async () => {
     const { app } = build({ token: "secret" });
     expect((await app.request("/api/status")).status).toBe(401);
+    expect((await app.request("/api/changes")).status).toBe(401);
     expect((await app.request("/api/status?k=secret")).status).toBe(200);
     expect(
       (await app.request("/api/status", { headers: { Authorization: "Bearer secret" } })).status,
@@ -401,5 +405,92 @@ describe("records in the turn", () => {
     expect(res.total).toBe(4);
     const status = await (await app.request("/api/status")).json();
     expect(status).toMatchObject({ records: 4, summarized: 0 });
+  });
+});
+
+describe("changes endpoints", () => {
+  const pr = (state = "OPEN", checks = "FAILURE") => ({
+    __typename: "PullRequest",
+    title: "feat: tracked change",
+    url: "https://github.com/josh/fio/pull/5",
+    state,
+    isDraft: false,
+    updatedAt: "2026-10-23T10:00:00Z",
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] },
+  });
+
+  it("tracks a PR mentioned in chat, serves cached state, and refreshes it after merging", async () => {
+    const { app, github } = build();
+    const graphql = vi.spyOn(github, "graphql").mockResolvedValue({ r0: { item: pr() } });
+    await sse(
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Check josh/fio#5" }),
+      }),
+    );
+    const view = await (await app.request("/api/changes")).json();
+    expect(view.changes).toMatchObject([
+      {
+        repo: "josh/fio",
+        number: 5,
+        title: "feat: tracked change",
+        state: "open",
+        checks: "failure",
+        url: "https://github.com/josh/fio/pull/5",
+        created_by: "human",
+      },
+    ]);
+    await app.request("/api/changes");
+    expect(graphql).toHaveBeenCalledTimes(1);
+    graphql.mockResolvedValue({ r0: { item: pr("MERGED", "SUCCESS") } });
+    const refreshed = await (await app.request("/api/changes?refresh=1")).json();
+    expect(refreshed.changes[0]).toMatchObject({ state: "merged", checks: "success" });
+    expect(graphql).toHaveBeenCalledTimes(2);
+  });
+
+  it("backfills old messages and captures assistant references without a successful turn", async () => {
+    const store = new Store(":memory:");
+    store.add("user", [{ type: "text", text: "Earlier: https://github.com/josh/fio/pull/5" }]);
+    const { app, github } = build({ store });
+    vi.spyOn(github, "graphql").mockResolvedValue({
+      r0: { item: pr() },
+      r1: { item: { ...pr(), url: "https://github.com/josh/fio/pull/6" } },
+    });
+    store.add("assistant", [{ type: "text", text: "Also josh/fio#6" }]);
+    const view = await (await app.request("/api/changes")).json();
+    expect(view.changes.map((c: { number: number }) => c.number)).toEqual([5, 6]);
+  });
+
+  it("tracks PRs and commits from a finished worker report and backfills reports on restart", async () => {
+    const { app, jobs, github, store } = build();
+    const job = jobs.enqueue({ kind: "shell", project: "josh/fio", input: {}, needs: {} });
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["shell"],
+      credentials: [],
+      repos: [],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(job.id, {
+      result: JobResult.parse({
+        done: "Opened https://github.com/josh/fio/pull/5",
+        artifacts: { commits: ["abcdef1234567890"], prs: ["5"] },
+      }),
+    });
+    vi.spyOn(github, "graphql").mockResolvedValue({});
+    const view = await (await app.request("/api/changes")).json();
+    expect(view.changes).toHaveLength(2);
+    expect(view.changes.every((c: { created_by: string }) => c.created_by === "fio")).toBe(true);
+    expect(view.changes.some((c: { kind: string }) => c.kind === "commit")).toBe(true);
+    // Rebuild the index from older reports, as on the first start after upgrading.
+    store.db.exec("DELETE FROM changes");
+    const restarted = build({ store });
+    vi.spyOn(restarted.github, "graphql").mockResolvedValue({});
+    expect((await (await restarted.app.request("/api/changes")).json()).changes).toHaveLength(2);
   });
 });

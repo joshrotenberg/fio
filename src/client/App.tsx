@@ -1,5 +1,6 @@
 import { PanelRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import type { Changes } from "../shared/changes.ts";
 import type { Dashboard, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Panels } from "./components/Panels.tsx";
@@ -26,6 +27,7 @@ export function App() {
   const [authFailed, setAuthFailed] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [changes, setChanges] = useState<Changes | null>(null);
   const [jobs, setJobs] = useState<JobsView | null>(null);
   const [watch, setWatch] = useState<WatchView | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -34,16 +36,18 @@ export function App() {
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true);
     try {
-      const [s, d, j, w] = await Promise.all([
+      const [s, d, j, w, c] = await Promise.all([
         api.status(),
         api.repos(refresh),
         api.jobs(),
         api.watch(),
+        api.changes(refresh),
       ]);
       setStatus(s);
       setDashboard(d);
       setJobs(j);
       setWatch(w);
+      setChanges(c);
     } catch (e) {
       if (e instanceof AuthError) setAuthFailed(true);
     } finally {
@@ -71,6 +75,7 @@ export function App() {
     <Panels
       status={status}
       dashboard={dashboard}
+      changes={changes}
       jobs={jobs}
       watch={watch}
       onRefresh={() => void load(true)}

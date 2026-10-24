@@ -242,7 +242,7 @@ function reviewOf(s: string | null): PullSummary["review"] {
   }
 }
 
-function checkState(s: string | undefined): CheckState {
+export function checkState(s: string | undefined): CheckState {
   switch (s) {
     case "SUCCESS":
       return "success";
