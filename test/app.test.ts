@@ -341,6 +341,11 @@ describe("GitHub writes behind confirmation", () => {
     expect(actions.list("proposed")).toHaveLength(6);
     expect(github.posts).toEqual([]);
     expect(github.requests).toEqual([]);
+    // The PR card carries the resolved base and the draft state.
+    expect(actions.list().find((a) => a.kind === "create_pull_request")).toMatchObject({
+      input: { base: "main", draft: true },
+      summary: "Open draft PR on josh/fio, feat/b into main: feat: b",
+    });
     // The merge pins the head it was proposed against.
     expect(actions.list().find((a) => a.kind === "merge_pull_request")?.input).toMatchObject({
       sha: "head7",

@@ -293,7 +293,7 @@ function ActivityLine({
 }
 
 /** A write the capo proposed. Nothing happens until confirm; the result lands in the conversation. */
-function ProposalCard({
+export function ProposalCard({
   proposal,
   onResolved,
 }: {

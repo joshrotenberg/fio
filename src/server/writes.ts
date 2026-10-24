@@ -76,7 +76,9 @@ export async function performWrite(gh: GitHub, a: Action): Promise<Record<string
         { merge_method: i.method, ...(i.sha ? { sha: i.sha } : {}) },
       );
       if (i.branch)
-        await gh.request("DELETE", `/repos/${i.repo}/git/refs/heads/${i.branch}`).catch(() => {});
+        await gh
+          .request("DELETE", `/repos/${i.repo}/git/refs/heads/${encodeRef(i.branch)}`)
+          .catch(() => {});
       return {
         url: `https://github.com/${i.repo}/pull/${i.number}`,
         merged: merged.merged,
@@ -108,6 +110,11 @@ export function writeNote(a: Action): string {
     default:
       return `${a.summary}: done`;
   }
+}
+
+/** A branch name as URL path segments: `#` and `%` are legal in refs and must not be read as URL syntax. */
+export function encodeRef(ref: string): string {
+  return ref.split("/").map(encodeURIComponent).join("/");
 }
 
 function issueUrl(repo: string, n: number): string {

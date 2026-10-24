@@ -1,0 +1,51 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProposalCard } from "../src/client/components/Chat.tsx";
+import type { Action } from "../src/server/actions.ts";
+import { GitHubApi } from "../src/server/github.ts";
+import { encodeRef, performWrite } from "../src/server/writes.ts";
+
+describe("merge branch deletion", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("encodes # and % in the branch before the request leaves", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 200 });
+    });
+    const gh = new GitHubApi("t");
+    const action = {
+      kind: "merge_pull_request",
+      input: { repo: "josh/fio", number: 7, method: "squash", sha: "h", branch: "feat/issue#4%2F" },
+    } as unknown as Action;
+    await performWrite(gh, action);
+    expect(urls.at(-1)).toBe(
+      "https://api.github.com/repos/josh/fio/git/refs/heads/feat/issue%234%252F",
+    );
+  });
+
+  it("keeps the slashes between path components", () => {
+    expect(encodeRef("a/b c/d")).toBe("a/b%20c/d");
+  });
+});
+
+describe("ProposalCard", () => {
+  const card = (summary: string) =>
+    renderToStaticMarkup(
+      createElement(ProposalCard, {
+        proposal: { id: "1", kind: "create_pull_request", summary, input: {}, status: "proposed" },
+        onResolved: () => {},
+      }),
+    );
+
+  it("shows the target branch and draft state from the summary", () => {
+    const a = card("Open draft PR on josh/fio, feat/b into main: feat: b");
+    const b = card("Open ready PR on josh/fio, feat/b into release: feat: b");
+    expect(a).toContain("feat/b into main");
+    expect(a).toContain("draft PR");
+    expect(b).toContain("feat/b into release");
+    expect(b).toContain("ready PR");
+  });
+});

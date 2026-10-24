@@ -282,12 +282,17 @@ export function writeTools(
       "create_pull_request",
       `Propose opening a pull request from an existing branch, a draft by default. ${AWAIT} Use a conventional-commit title and reference the issue in the body (Closes owner/name#N).`,
       OpenPull,
-      async (input) =>
-        propose(
+      async (input) => {
+        // Pin the target now so the card shows where confirming will land.
+        const base =
+          input.base ||
+          (await gh.rest<{ default_branch: string }>(`/repos/${input.repo}`)).default_branch;
+        return propose(
           "create_pull_request",
-          input,
-          `Open PR on ${input.repo} from ${input.head}: ${input.title}`,
-        ),
+          { ...input, base },
+          `Open ${input.draft ? "draft" : "ready"} PR on ${input.repo}, ${input.head} into ${base}: ${input.title}`,
+        );
+      },
     ),
     tool(
       "merge_pull_request",
