@@ -237,7 +237,7 @@ describe("jobs endpoints", () => {
 
   it("lists unanswered attention and proposed writes past the history limits", async () => {
     const { app, jobs, actions } = build();
-    const first = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    const first = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} }, 1000);
     jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
     jobs.finish(first.id, {
       result: {
