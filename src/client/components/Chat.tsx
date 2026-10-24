@@ -10,7 +10,7 @@ import {
 import Markdown from "react-markdown";
 import { splitBubbles } from "../../shared/bubbles.ts";
 import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
-import { api, streamChat } from "../lib/api.ts";
+import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 
 type Activity = {
   id: string;
@@ -52,7 +52,14 @@ export function Chat({
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [reconnecting, setReconnecting] = useState(false);
+  // The visibility handler outlives renders, so it reads busy through a ref.
+  const busyRef = useRef(false);
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
   const abort = useRef<AbortController | null>(null);
+  const stopped = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -106,7 +113,7 @@ export function Chat({
   const onEvent = (e: ChatEvent) => {
     switch (e.type) {
       case "user":
-        setMessages((m) => [...m, e.message]);
+        setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
         break;
       case "text":
         setDraft((d) => d + e.text);
@@ -126,18 +133,61 @@ export function Chat({
       case "assistant":
         setDraft("");
         setActivity([]);
-        setMessages((m) => [...m, e.message]);
+        setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
         break;
       case "proposal":
-        setProposals((p) => [
-          ...p,
-          { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
-        ]);
+        setProposals((p) =>
+          p.some((x) => x.id === e.id)
+            ? p
+            : [
+                ...p,
+                { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
+              ],
+        );
         break;
       case "error":
         setError(e.error);
         break;
     }
+  };
+
+  /** Reload what the server has: the conversation and open proposals. */
+  const refresh = async () => {
+    const [m, a] = await Promise.all([api.messages(), api.actions()]);
+    setMessages(m.messages);
+    setProposals(a.actions.filter((x) => x.status === "proposed"));
+  };
+
+  /**
+   * Follow the turn in progress until it is done, reattaching after a dropped connection. The
+   * server replays the turn from its first event, and the handlers ignore what is already here.
+   */
+  const follow = async () => {
+    for (let attempt = 0; attempt < 30 && !stopped.current; attempt++) {
+      abort.current = new AbortController();
+      try {
+        setDraft("");
+        setActivity([]);
+        const running = await attachChat(onEvent, abort.current.signal);
+        setReconnecting(false);
+        if (!running) break;
+        return;
+      } catch (e) {
+        if (stopped.current || !(e instanceof Dropped)) throw e;
+        setReconnecting(true);
+        await new Promise((r) => setTimeout(r, Math.min(10_000, 1000 * 2 ** attempt)));
+      }
+    }
+    setReconnecting(false);
+  };
+
+  const finish = async () => {
+    setBusy(false);
+    setDraft("");
+    setActivity([]);
+    setReconnecting(false);
+    await refresh().catch(() => {});
+    onTurnEnd?.();
   };
 
   const send = async () => {
@@ -148,20 +198,59 @@ export function Chat({
     setReplyTo(null);
     setError("");
     setBusy(true);
+    stopped.current = false;
     abort.current = new AbortController();
     try {
       await streamChat({ text, reply_to }, onEvent, abort.current.signal);
     } catch (e) {
-      if (!abort.current.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof Dropped || e instanceof TurnRunning) {
+        // The turn carries on without us; pick it up again.
+        if (e instanceof TurnRunning) setInput(text);
+        setReconnecting(e instanceof Dropped);
+        try {
+          await follow();
+        } catch (err) {
+          if (!stopped.current) setError(err instanceof Error ? err.message : String(err));
+        }
+      } else if (!stopped.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setBusy(false);
-      setDraft("");
-      setActivity([]);
-      onTurnEnd?.();
+      await finish();
     }
   };
 
-  const stop = () => abort.current?.abort();
+  const stop = () => {
+    stopped.current = true;
+    void stopChat().catch(() => {});
+    abort.current?.abort();
+  };
+
+  // On load, and whenever the page comes back to the foreground: attach to a turn that is
+  // still running, or just catch up on what happened meanwhile.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attach once per visibility change
+  useEffect(() => {
+    const catchUp = async () => {
+      if (busyRef.current) return;
+      const s = await api.status().catch(() => null);
+      if (s?.turn) {
+        setBusy(true);
+        stopped.current = false;
+        try {
+          await follow();
+        } catch {}
+        await finish();
+      } else {
+        await refresh().catch(() => {});
+      }
+    };
+    void catchUp();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void catchUp();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   const reply = (m: Message) => {
     setReplyTo(m);
@@ -212,6 +301,9 @@ export function Chat({
             <Bubble from="assistant">
               <span className="text-muted">…</span>
             </Bubble>
+          )}
+          {reconnecting && (
+            <p className="text-sm text-muted">Reconnecting; the reply keeps being written.</p>
           )}
           {error && <p className="text-sm text-bad">{error}</p>}
           <div ref={end} />
