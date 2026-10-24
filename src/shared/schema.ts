@@ -71,6 +71,8 @@ export const PullSummary = z.object({
   additions: z.number().int(),
   deletions: z.number().int(),
   labels: z.array(z.string()),
+  /** Paths the PR changes, the first hundred. */
+  files: z.array(z.string()).default([]),
   body: z.string(),
   /** Commits on the branch and the head commit, so a review can be tied to what it saw. */
   commits: z.number().int(),
