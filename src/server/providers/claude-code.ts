@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { messageText } from "../../shared/schema.ts";
@@ -14,11 +17,25 @@ import type {
 } from "./types.ts";
 import { ProviderError } from "./types.ts";
 
+/** Run `claude` with these arguments, writing `stdin` to it; resolves with its output. */
 export type Exec = (
   args: string[],
   cwd?: string,
   signal?: AbortSignal,
+  stdin?: string,
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+/**
+ * The system prompt in a file for `--system-prompt-file`, removed by `done`. The conversation
+ * goes to `claude -p` on stdin. Neither rides on the command line, where Linux caps a single
+ * argument at 128 KiB (spawn E2BIG) and a long conversation or a big dashboard crosses it.
+ */
+function systemFile(system: string): { path: string; done: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "fio-claude-"));
+  const path = join(dir, "system.md");
+  writeFileSync(path, system);
+  return { path, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
 
 /** What one turn with tools asks the model for: text for the person, and calls to make. */
 const Turn = z.object({
@@ -50,14 +67,14 @@ export class ClaudeCodeProvider implements Provider {
     this.command = o.command ?? "claude";
   }
 
-  private baseArgs(prompt: string, system: string): string[] {
+  /** The flags every call shares; the prompt comes on stdin and the system prompt from a file. */
+  private baseArgs(systemPath: string): string[] {
     return [
       "-p",
-      prompt,
       "--model",
       this.model,
-      "--system-prompt",
-      system,
+      "--system-prompt-file",
+      systemPath,
       "--tools",
       "",
       "--strict-mcp-config",
@@ -77,15 +94,21 @@ export class ClaudeCodeProvider implements Provider {
     }
     const prompt = renderConversation(req.messages);
     const native = Boolean(req.tools?.length && req.bridge);
+    const sys = systemFile(req.system);
     const args = [
-      ...this.baseArgs(prompt, req.system),
+      ...this.baseArgs(sys.path),
       "--output-format",
       "stream-json",
       "--verbose",
       "--include-partial-messages",
       ...(native ? nativeToolArgs(req.bridge as { url: string; token: string }) : []),
     ];
-    const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // A process that exits before reading its stdin must not take the server down with EPIPE.
+    child.stdin.on("error", () => {});
+    child.stdin.end(prompt);
+    child.on("close", sys.done);
+    child.on("error", sys.done);
     req.signal?.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {
@@ -159,15 +182,21 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }> {
+    const sys = systemFile(req.system);
     const args = [
-      ...this.baseArgs(req.prompt, req.system),
+      ...this.baseArgs(sys.path),
       "--output-format",
       "json",
       "--json-schema",
       // claude --json-schema validates against draft-07; zod defaults to 2020-12.
       JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" })),
     ];
-    const { stdout, stderr, code } = await this.exec(args, this.cwd, req.signal);
+    const { stdout, stderr, code } = await this.exec(
+      args,
+      this.cwd,
+      req.signal,
+      req.prompt,
+    ).finally(sys.done);
     let res: {
       is_error?: boolean;
       result?: string;
@@ -310,9 +339,11 @@ export function renderTools(tools: ToolSpec[]): string {
   ].join("\n");
 }
 
-const run: Exec = (args, cwd, signal) => {
+const run: Exec = (args, cwd, signal, stdin = "") => {
   return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
-    const child = spawn("claude", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {});
+    child.stdin.end(stdin);
     signal?.addEventListener("abort", () => child.kill());
     let stdout = "";
     let stderr = "";
