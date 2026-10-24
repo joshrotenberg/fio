@@ -122,6 +122,45 @@ export class JobStore {
     return job;
   }
 
+  /**
+   * Something that already happened on a worker, recorded as a finished job so the Jobs
+   * panel shows it beside the rest: a worker restart after a self-update.
+   */
+  record(
+    input: JobInput,
+    worker: { id: string; place: Job["place"] },
+    outcome: FinishInput,
+    now = Date.now(),
+  ): Job {
+    const id = randomUUID();
+    const ok = "result" in outcome;
+    this.db
+      .prepare(
+        `INSERT INTO jobs (id, project, kind, input, needs, harness, status, place, worker,
+           created_at, claimed_at, finished_at, result, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.project,
+        input.kind,
+        JSON.stringify(input.input),
+        JSON.stringify(input.needs),
+        input.harness ?? null,
+        ok ? "done" : "failed",
+        worker.place,
+        worker.id,
+        now,
+        now,
+        now,
+        ok ? JSON.stringify(JobResult.parse(outcome.result)) : null,
+        ok ? null : outcome.error,
+      );
+    const job = this.get(id) as Job;
+    this.events.emit("finished", job);
+    return job;
+  }
+
   get(id: string): Job | undefined {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
     return row ? fromRow(row) : undefined;
@@ -156,6 +195,16 @@ export class JobStore {
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, created_at DESC
       LIMIT ?`;
     return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
+  }
+
+  /** Every finished job with an attention item still waiting on an answer, however old. */
+  openAttention(): Job[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM jobs WHERE result LIKE '%"answer":null%' ORDER BY COALESCE(finished_at, created_at) DESC`,
+      )
+      .all() as JobRow[];
+    return rows.map(fromRow).filter((j) => j.result?.attention.some((a) => a.answer === null));
   }
 
   /**

@@ -139,6 +139,37 @@ describe("replies", () => {
     const bad = await app.request("/api/chat", post({ text: "about that", reply_to: 999 }));
     expect(bad.status).toBe(400);
   });
+
+  it("persists dashboard context, streams it, and gives it to the capo and records index", async () => {
+    const { app, capo, store, records } = build();
+    const context = {
+      title: "josh/fio#7: feat: thing",
+      text: "Repo: josh/fio\nKind: pull request\nChecks failed\n<https://github.com/josh/fio/pull/7>",
+    };
+    const events = await sse(
+      await app.request("/api/chat", post({ text: "What are our options?", context })),
+    );
+    expect(events[0]?.data).toMatchObject({ message: { context } });
+    const list = await (await app.request("/api/messages")).json();
+    expect(list.messages[0].context).toEqual(context);
+    const prompt = JSON.stringify(capo.requests[0]?.messages);
+    expect(prompt).toContain(context.title);
+    expect(prompt).toContain("Checks failed");
+    expect(prompt).toContain("https://github.com/josh/fio/pull/7");
+    expect(records.search("failed")[0]?.text).toContain(context.title);
+    expect(store.get(1)?.parts).toEqual([{ type: "text", text: "What are our options?" }]);
+  });
+
+  it("rejects malformed or oversized dashboard snapshots before starting a turn", async () => {
+    const { app, store } = build();
+    for (const context of [
+      { title: "", text: "item" },
+      { title: "item", text: "x".repeat(12001) },
+    ]) {
+      expect((await app.request("/api/chat", post({ text: "discuss", context }))).status).toBe(400);
+    }
+    expect(store.count()).toBe(0);
+  });
 });
 
 describe("jobs endpoints", () => {
@@ -237,6 +268,45 @@ describe("jobs endpoints", () => {
       await app.request(`/api/jobs/${k.id}/answer`, post("", { item: "a1", answer: "yes" }))
     ).json();
     expect(answered.result.attention[0].answer).toBe("yes");
+  });
+
+  it("lists unanswered attention and proposed writes past the history limits", async () => {
+    const { app, jobs, actions } = build();
+    const first = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} }, 1000);
+    jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
+    jobs.finish(first.id, {
+      result: {
+        done: "",
+        next: "",
+        blockers: "",
+        decisions: "",
+        snippet: "",
+        attention: [{ id: "q1", kind: "question", text: "Which?", options: [], answer: null }],
+        artifacts: { commits: [], prs: [], files: [] },
+      },
+    });
+    for (let i = 0; i < 35; i++) {
+      const j = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+      jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
+      jobs.finish(j.id, { error: "x" });
+    }
+    const view = await (await app.request("/api/jobs?limit=30")).json();
+    expect(view.jobs.some((j: { id: string }) => j.id === first.id)).toBe(false);
+    expect(view.open_attention.map((j: { id: string }) => j.id)).toEqual([first.id]);
+    const pending = actions.propose(
+      "comment_on_issue",
+      { repo: "p/p", number: 1, body: "b" },
+      "Comment",
+      1000,
+    );
+    for (let i = 0; i < 55; i++) {
+      actions.dismiss(
+        actions.propose("comment_on_issue", { repo: "p/p", number: 1, body: "b" }, "c").id,
+      );
+    }
+    const list = await (await app.request("/api/actions")).json();
+    expect(list.actions.some((a: { id: string }) => a.id === pending.id)).toBe(false);
+    expect(list.open.map((a: { id: string }) => a.id)).toEqual([pending.id]);
   });
 });
 

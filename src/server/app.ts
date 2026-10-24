@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -11,10 +12,11 @@ import {
   JobInput,
   JobResult,
   WorkerClaim,
+  WorkerRestart,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
-import { runCapo } from "./agents/capo.ts";
+import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
@@ -29,12 +31,22 @@ import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
-import { githubTools, jobTools, recordTools, watchTools, writeTools } from "./tools.ts";
+import {
+  githubTools,
+  jobTools,
+  limitResult,
+  recordTools,
+  type Tool,
+  watchTools,
+  writeTools,
+} from "./tools.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
 export type AppOptions = {
   token: string;
+  /** This capo's own base URL, for transports that call back to run a turn's tools. */
+  selfUrl?: string;
   distDir?: string;
   capo: Provider;
   providers: ProviderInfo[];
@@ -57,6 +69,8 @@ export type AppOptions = {
   kinds?: string[];
   /** A running job whose worker is silent for this long goes back to the queue. */
   staleMs?: number;
+  /** Called after a merge confirmed from the chat lands, so a merge to fio can queue a deploy. */
+  afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
 };
 
 function setAuthCookie(c: Context, token: string) {
@@ -97,6 +111,18 @@ export function createApp(store: Store, o: AppOptions) {
     const result = JobResult.safeParse(raw);
     if (result.success) changes.report(row.project, result.data);
   }
+  // Turns in progress, for a transport that runs this turn's tools natively through the bridge.
+  const turns = new Map<
+    string,
+    {
+      tools: Tool[];
+      emit: (e: ChatEvent) => void;
+      calls: number;
+      maxCalls: number;
+      executed: ExecutedCall[];
+    }
+  >();
+
   const readTools = [
     ...githubTools(o.github, o.dashboard),
     ...jobTools(o.jobs),
@@ -215,6 +241,7 @@ export function createApp(store: Store, o: AppOptions) {
       messages: store.count(),
       context_tokens: store.contextTokens(),
       summarized: currentSummary(o.records)?.upTo ?? 0,
+      turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
       records: o.records.count(),
       github: { configured: o.github.configured, login },
     };
@@ -240,30 +267,55 @@ export function createApp(store: Store, o: AppOptions) {
   });
 
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
-  app.post("/api/chat", async (c) => {
-    const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    if (body.data.reply_to && !store.get(body.data.reply_to))
-      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
-    const abort = new AbortController();
-    return streamSSE(c, async (stream) => {
-      stream.onAbort(() => abort.abort());
-      const emit = (e: ChatEvent) => {
-        void stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
-      };
-      const tools = [
-        ...readTools,
-        ...writeTools(o.actions, o.github, o.repos, (id) => {
-          const a = o.actions.get(id);
-          if (a)
-            emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
-        }),
-      ];
+  // The one turn in progress. It runs on its own: a client that disconnects (a phone that
+  // locks, a tab in the background) only stops listening, and any client can attach again and
+  // receive every event of the turn from the start. Only POST /api/chat/stop cancels it.
+  type Live = {
+    id: string;
+    started_at: number;
+    events: ChatEvent[];
+    listeners: Set<() => void>;
+    done: boolean;
+    abort: AbortController;
+  };
+  let live: Live | null = null;
+
+  const startTurn = (input: z.infer<typeof ChatRequest>): Live => {
+    const t: Live = {
+      id: randomUUID(),
+      started_at: Date.now(),
+      events: [],
+      listeners: new Set(),
+      done: false,
+      abort: new AbortController(),
+    };
+    live = t;
+    const emit = (e: ChatEvent) => {
+      t.events.push(e);
+      for (const wake of t.listeners) wake();
+    };
+    const tools = [
+      ...readTools,
+      ...writeTools(o.actions, o.github, o.repos, (id) => {
+        const a = o.actions.get(id);
+        if (a)
+          emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
+      }),
+    ];
+    const maxCalls = nativeCallBudget();
+    const executed: ExecutedCall[] = [];
+    turns.set(t.id, { tools, emit, calls: 0, maxCalls, executed });
+    void (async () => {
       try {
         await runCapo(
           {
             provider: o.capo,
             tools,
+            bridge: o.selfUrl
+              ? { url: `${o.selfUrl}/api/turns/${t.id}`, token: o.token }
+              : undefined,
+            maxNativeCalls: maxCalls,
+            executed,
             store,
             contextBudget,
             system: async (text) =>
@@ -275,20 +327,82 @@ export function createApp(store: Store, o: AppOptions) {
                 memory: memoryFor(text),
               }),
           },
-          body.data,
+          input,
           emit,
-          abort.signal,
+          t.abort.signal,
         );
       } catch (e) {
-        if (!abort.signal.aborted) {
+        if (!t.abort.signal.aborted)
           emit({ type: "error", error: e instanceof Error ? e.message : String(e) });
-        }
       }
-      await stream.writeSSE({ event: "done", data: "" });
+      turns.delete(t.id);
+      t.done = true;
+      for (const wake of t.listeners) wake();
+      if (live === t) live = null;
       captureMessages();
       indexMessages();
       if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
+    })();
+    return t;
+  };
+
+  /** Send a turn's events from the first one, then live ones, until it is done or the client goes. */
+  const follow = (c: Context, t: Live) =>
+    streamSSE(c, async (stream) => {
+      let closed = false;
+      let wake: (() => void) | null = null;
+      const poke = () => wake?.();
+      t.listeners.add(poke);
+      stream.onAbort(() => {
+        closed = true;
+        poke();
+      });
+      // A comment-free ping now and then keeps proxies and phones from calling the stream idle.
+      const ping = setInterval(
+        () => void stream.writeSSE({ event: "ping", data: "" }).catch(() => {}),
+        15_000,
+      );
+      let i = 0;
+      try {
+        while (!closed) {
+          while (i < t.events.length && !closed) {
+            const e = t.events[i++] as ChatEvent;
+            await stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
+          }
+          if (t.done || closed) break;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = null;
+        }
+        if (!closed) await stream.writeSSE({ event: "done", data: "" });
+      } catch {
+        // The client went away mid-write; the turn carries on without it.
+      } finally {
+        clearInterval(ping);
+        t.listeners.delete(poke);
+      }
     });
+
+  app.post("/api/chat", async (c) => {
+    const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    if (body.data.reply_to && !store.get(body.data.reply_to))
+      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
+    if (live && !live.done) {
+      return c.json({ error: "A reply is still being written.", turn_id: live.id }, 409);
+    }
+    return follow(c, startTurn(body.data));
+  });
+
+  // Attach to the turn in progress, from its first event; 204 when there is none.
+  app.get("/api/chat/stream", (c) => (live ? follow(c, live) : c.body(null, 204)));
+
+  app.post("/api/chat/stop", (c) => {
+    const t = live;
+    if (!t || t.done) return c.json({ stopped: false });
+    t.abort.abort();
+    return c.json({ stopped: true, turn_id: t.id });
   });
 
   // --- jobs: the queue the capo brokers and workers drain ---
@@ -304,6 +418,7 @@ export function createApp(store: Store, o: AppOptions) {
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({
       jobs: o.jobs.list(q.data),
+      open_attention: o.jobs.openAttention(),
       workers: o.jobs.workers(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
@@ -361,6 +476,34 @@ export function createApp(store: Store, o: AppOptions) {
     }
   });
 
+  // A worker that updated itself records the restart as a finished job, for the Jobs panel.
+  app.post("/api/workers/:id/restart", async (c) => {
+    const body = WorkerRestart.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const id = c.req.param("id");
+    const { project, from, to, error } = body.data;
+    const place = o.jobs.workers().find((w) => w.id === id)?.place ?? "local";
+    const short = (s: string) => s.slice(0, 7);
+    const job = o.jobs.record(
+      { project, kind: "restart", input: { from, to }, needs: {} },
+      { id, place },
+      error
+        ? { error: `update from ${short(from)} to ${short(to)} failed: ${error}` }
+        : {
+            result: {
+              done: `Worker ${id} updated from ${short(from)} to ${short(to)} and restarted.`,
+              next: "",
+              blockers: "",
+              decisions: "",
+              snippet: `${short(from)}..${short(to)}`,
+              attention: [],
+              artifacts: { commits: [to], prs: [], files: [] },
+            },
+          },
+    );
+    return c.json(job, 201);
+  });
+
   app.get("/api/workers", (c) =>
     c.json({
       workers: o.jobs.workers(),
@@ -369,9 +512,60 @@ export function createApp(store: Store, o: AppOptions) {
     }),
   );
 
+  // --- turn tools: what the MCP bridge calls on behalf of claude -p ---
+
+  app.get("/api/turns/:id/tools", (c) => {
+    const t = turns.get(c.req.param("id"));
+    if (!t) return c.json({ error: "no such turn" }, 404);
+    return c.json(t.tools.map((x) => x.spec));
+  });
+
+  app.post("/api/turns/:id/tools/:name", async (c) => {
+    const t = turns.get(c.req.param("id"));
+    if (!t) return c.json({ error: "no such turn" }, 404);
+    const tool = t.tools.find((x) => x.spec.name === c.req.param("name"));
+    if (!tool) return c.json({ error: `no tool ${c.req.param("name")}` }, 404);
+    const body = z
+      .object({ input: z.record(z.string(), z.unknown()).default({}) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    // Reserve the call before it runs, so a call past the budget has no side effects.
+    if (++t.calls > t.maxCalls)
+      return c.json({
+        content: "tool-call budget for this turn is used up; answer with what you have",
+        is_error: true,
+      });
+    // The ledger entry exists before the call runs, so the capo can wait for it and record it
+    // even if the stream has already ended.
+    const entry: ExecutedCall = {
+      name: tool.spec.name,
+      input: body.data.input,
+      content: "",
+      is_error: false,
+    };
+    t.executed.push(entry);
+    entry.pending = (async () => {
+      try {
+        entry.content = limitResult(await tool.run(body.data.input));
+      } catch (e) {
+        entry.content = e instanceof Error ? e.message : String(e);
+        entry.is_error = true;
+      }
+    })();
+    await entry.pending;
+    entry.pending = undefined;
+    const { content, is_error } = entry;
+    return c.json({ content, is_error });
+  });
+
   // --- actions: writes the capo proposed, waiting for the person ---
 
-  app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
+  app.get("/api/actions", (c) =>
+    c.json({
+      actions: o.actions.list(),
+      open: o.actions.open(Date.now() - 24 * 3600_000),
+    }),
+  );
 
   // --- records: notes, research, summaries, reports, messages; one index ---
 
@@ -426,6 +620,12 @@ export function createApp(store: Store, o: AppOptions) {
       // The dashboard shows the change on its next read.
       if (a.status === "done") void o.dashboard.get(true);
     }
+    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
+      o.afterMerge?.({
+        repo: String(a.input.repo),
+        number: Number(a.input.number),
+        sha: String(a.result.sha ?? ""),
+      });
     return c.json(a);
   });
 

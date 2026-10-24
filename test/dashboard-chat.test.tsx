@@ -1,0 +1,244 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/client/App.tsx";
+import { Chat } from "../src/client/components/Chat.tsx";
+import { DISCUSS_PROMPT } from "../src/client/lib/discussion.ts";
+import { type ChatRequest, ItemContext, Message } from "../src/shared/schema.ts";
+import { actions, dashboard, jobs, watch } from "./dashboard-fixtures.ts";
+
+let root: Root;
+let container: HTMLDivElement;
+let messages: Message[];
+let requests: ChatRequest[];
+let hold = false;
+let conflict = false;
+let reject = false;
+let pending: ReadableStreamDefaultController<Uint8Array> | undefined;
+const encoder = new TextEncoder();
+const event = (name: string, data: unknown) =>
+  encoder.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+const finish = () => {
+  pending?.enqueue(event("done", null));
+  pending?.close();
+  pending = undefined;
+};
+const flush = () =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+const click = async (el: Element | null | undefined) => {
+  if (!el) throw new Error("Missing click target");
+  await act(async () => {
+    (el as HTMLElement).click();
+  });
+};
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  localStorage.setItem("fio.chat", "closed");
+  messages = [];
+  requests = [];
+  hold = false;
+  conflict = false;
+  reject = false;
+  pending = undefined;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/api/chat" && init?.method === "POST") {
+        const request = JSON.parse(init.body as string) as ChatRequest;
+        requests.push(request);
+        if (reject) {
+          reject = false;
+          return Response.json({ error: "Chat unavailable" }, { status: 503 });
+        }
+        if (conflict) {
+          conflict = false;
+          return Response.json({}, { status: 409 });
+        }
+        const message = Message.parse({
+          id: messages.length + 1,
+          role: "user",
+          parts: [{ type: "text", text: request.text }],
+          context: request.context,
+          reply_to: request.reply_to,
+          provider: null,
+          model: null,
+          input_tokens: null,
+          output_tokens: null,
+          created_at: Date.now(),
+        });
+        messages.push(message);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(event("user", { type: "user", message }));
+              if (hold) pending = controller;
+              else {
+                controller.enqueue(event("done", null));
+                controller.close();
+              }
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      if (path === "/api/chat/stream")
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              pending = controller;
+            },
+          }),
+        );
+      if (path === "/api/status")
+        return Response.json({
+          turn: null,
+          capo: { provider: "fake", model: "fake-1", tools: true },
+        });
+      if (path === "/api/repos") return Response.json(dashboard);
+      if (path.startsWith("/api/jobs")) return Response.json(jobs);
+      if (path === "/api/watch") return Response.json(watch);
+      if (path.startsWith("/api/changes"))
+        return Response.json({ changes: [], fetched_at: Date.now() });
+      if (path === "/api/actions") return Response.json({ actions, open: [] });
+      if (path.startsWith("/api/messages")) return Response.json({ messages });
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+});
+afterEach(async () => {
+  finish();
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("dashboard discussions", () => {
+  it("keeps a failed request's context available for a retry", async () => {
+    reject = true;
+    await act(async () => root.render(<App />));
+    await flush();
+    await click(container.querySelector('main button[aria-label="Chat about this"]'));
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Chat unavailable");
+    expect(container.querySelector("details summary")?.textContent).toBe(
+      requests[0]?.context?.title,
+    );
+    await click(
+      Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent === "Retry discussion",
+      ),
+    );
+    await flush();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(messages).toHaveLength(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("starts a context turn from every item icon and opens the chat pane", async () => {
+    await act(async () => root.render(<App />));
+    await flush();
+    const icons = Array.from(
+      container.querySelectorAll('main button[aria-label="Chat about this"]'),
+    );
+    // Four attention items, two writes, a failed job, a proposal, a PR and running job,
+    // the repository and its PR, then a completed write and job.
+    expect(icons).toHaveLength(14);
+    for (const icon of icons) {
+      await click(icon);
+      await flush();
+      expect(container.querySelector('aside[aria-label="Chat"]')?.classList.contains("flex")).toBe(
+        true,
+      );
+    }
+    expect(requests).toHaveLength(14);
+    for (const request of requests) {
+      expect(request.text).toBe(DISCUSS_PROMPT);
+      expect(ItemContext.safeParse(request.context).success).toBe(true);
+      expect(request.context?.text).toContain("josh/fio");
+    }
+    const contexts = requests.map((r) => r.context?.text).join("\n");
+    for (const text of [
+      "full error details",
+      "Comment body",
+      "403 denied",
+      "needs a decision",
+      "PR description",
+      "Done: Work completed",
+      "Kept the API",
+      "Which approach?",
+    ])
+      expect(contexts).toContain(text);
+    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+    expect(
+      container.querySelector('details a[href="https://github.com/josh/fio/pull/7"]'),
+    ).not.toBeNull();
+    // The failed job has no separate Discuss button. Only the attention item retains one.
+    expect(
+      Array.from(container.querySelectorAll("main button")).filter(
+        (b) => b.textContent === "Discuss",
+      ),
+    ).toHaveLength(1);
+    expect(container.querySelector("main")?.classList.contains("hidden")).toBe(true);
+    expect(container.querySelector("main")?.classList.contains("md:flex")).toBe(true);
+    expect(container.querySelector('aside[aria-label="Chat"]')?.classList.contains("w-full")).toBe(
+      true,
+    );
+    // Stored snapshots are rendered again after remounting the chat.
+    await act(async () => root.render(<Chat />));
+    await flush();
+    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+  });
+
+  it("queues clicks during a running turn and preserves the composer's draft", async () => {
+    hold = true;
+    await act(async () => root.render(<App />));
+    await flush();
+    const textarea = container.querySelector("textarea");
+    if (!textarea) throw new Error("Missing composer");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        textarea,
+        "My unsent message",
+      );
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const icons = container.querySelectorAll('main button[aria-label="Chat about this"]');
+    await click(icons[0]);
+    await flush();
+    await click(icons[1]);
+    await flush();
+    expect(requests).toHaveLength(1);
+    expect(textarea.value).toBe("My unsent message");
+    hold = false;
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.context?.text).not.toBe(requests[0]?.context?.text);
+    expect(textarea.value).toBe("My unsent message");
+  });
+
+  it("retries the item after attaching to a turn started on another device", async () => {
+    conflict = true;
+    await act(async () => root.render(<App />));
+    await flush();
+    await click(container.querySelector('main button[aria-label="Chat about this"]'));
+    await flush();
+    expect(requests).toHaveLength(1);
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(messages).toHaveLength(1);
+  });
+});

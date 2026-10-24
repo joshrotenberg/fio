@@ -1,0 +1,852 @@
+import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import type { Changes } from "../../shared/changes.ts";
+import type { Job } from "../../shared/jobs.ts";
+import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
+import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
+import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
+import { proposalBody } from "./Chat.tsx";
+import { ChatAbout } from "./ChatAbout.tsx";
+import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+
+/**
+ * The home screen: what needs the person, what is moving, the repos, what changed lately,
+ * and the details underneath. fio does most of the work; this is where you watch it and
+ * step in. A filter bar narrows everything to one repo or one kind of item, and every row
+ * that mixes repos carries the repo's tag.
+ */
+export function Home({
+  status,
+  dashboard,
+  changes,
+  jobs,
+  watch,
+  actions,
+  lastVisit,
+  onChange,
+  onRefresh,
+  refreshing,
+  onDiscuss,
+}: {
+  status: Status | null;
+  dashboard: Dashboard | null;
+  changes: Changes | null;
+  jobs: JobsView | null;
+  watch: WatchView | null;
+  actions: ActionView[];
+  lastVisit: number;
+  onChange: () => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+  /** Open the chat and start a turn with this item snapshot. */
+  onDiscuss: (context: ItemContext) => void;
+}) {
+  const [filter, setFilter] = useStored<Filter>("fio.filter", {
+    repo: "all",
+    kind: "all",
+    sort: "newest",
+  });
+  const repos = (dashboard?.repos ?? []).map((r) => `${r.owner}/${r.name}`);
+  const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
+      <HealthLine status={status} jobs={jobs} watch={watch} />
+      <FilterBar repos={repos} filter={filter} onChange={setFilter} />
+      <NeedsYou
+        jobs={jobs}
+        watch={watch}
+        actions={actions}
+        filter={filter}
+        onChange={onChange}
+        onDiscuss={onDiscuss}
+      />
+      {(filter.kind === "all" || filter.kind === "flight") && (
+        <InFlight
+          dashboard={dashboard}
+          jobs={jobs}
+          watch={watch}
+          shown={shown}
+          onDiscuss={onDiscuss}
+        />
+      )}
+      {filter.kind === "all" && (
+        <Section title="Repos">
+          {dashboard ? (
+            <Repos
+              onDiscuss={onDiscuss}
+              dashboard={{
+                ...dashboard,
+                repos: dashboard.repos.filter((r) => shown(`${r.owner}/${r.name}`)),
+              }}
+            />
+          ) : (
+            <Muted>Loading</Muted>
+          )}
+        </Section>
+      )}
+      {(filter.kind === "all" || filter.kind === "lately") && (
+        <Lately
+          jobs={jobs}
+          actions={actions}
+          since={lastVisit}
+          shown={shown}
+          sort={filter.sort}
+          onDiscuss={onDiscuss}
+        />
+      )}
+      {filter.kind === "all" && (
+        <Details>
+          <EnvironmentPanels status={status} />
+          <ActivityPanels
+            status={status}
+            dashboard={dashboard}
+            changes={changes}
+            jobs={jobs}
+            watch={watch}
+            onRefresh={onRefresh}
+            refreshing={refreshing}
+          />
+        </Details>
+      )}
+    </div>
+  );
+}
+
+// --- filtering and sorting -------------------------------------------------------------
+
+const KINDS = [
+  ["all", "Everything"],
+  ["writes", "Writes"],
+  ["questions", "Questions"],
+  ["failures", "Failures"],
+  ["proposals", "Proposals"],
+  ["flight", "In flight"],
+  ["lately", "Lately"],
+] as const;
+type Kind = (typeof KINDS)[number][0];
+type Sort = "newest" | "oldest" | "repo";
+type Filter = { repo: string; kind: Kind; sort: Sort };
+
+function FilterBar({
+  repos,
+  filter,
+  onChange,
+}: {
+  repos: string[];
+  filter: Filter;
+  onChange: (f: Filter) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-1.5">
+        <Chip on={filter.repo === "all"} onClick={() => onChange({ ...filter, repo: "all" })}>
+          All repos
+        </Chip>
+        {repos.map((r) => (
+          <Chip key={r} on={filter.repo === r} onClick={() => onChange({ ...filter, repo: r })}>
+            <RepoTag repo={r} bare />
+          </Chip>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {KINDS.map(([k, label]) => (
+          <Chip key={k} on={filter.kind === k} onClick={() => onChange({ ...filter, kind: k })}>
+            {label}
+          </Chip>
+        ))}
+        <select
+          value={filter.sort}
+          onChange={(e) => onChange({ ...filter, sort: e.target.value as Sort })}
+          aria-label="Sort"
+          className="ml-auto rounded-full border border-line bg-paper px-2 py-1 text-xs"
+        >
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="repo">By repo</option>
+        </select>
+      </div>
+    </div>
+  );
+}
+
+function Chip({
+  on,
+  onClick,
+  children,
+}: {
+  on: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-full px-2.5 py-0.5 text-xs ${on ? "bg-accent text-white" : "border border-line bg-paper text-muted hover:text-ink"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A repo's short name in a color derived from its full name, so mixed lists group by eye. */
+export function RepoTag({ repo, bare }: { repo: string; bare?: boolean }) {
+  let h = 0;
+  for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const name = repo.split("/")[1] ?? repo;
+  if (bare) return <span style={{ color: `hsl(${h} 65% 55%)` }}>{name}</span>;
+  return (
+    <span
+      title={repo}
+      className="inline-block shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5"
+      style={{ color: `hsl(${h} 65% 55%)`, backgroundColor: `hsl(${h} 65% 55% / 0.14)` }}
+    >
+      {name}
+    </span>
+  );
+}
+
+function sortRows<T extends { repo: string; at: number }>(rows: T[], sort: Sort): T[] {
+  const out = [...rows];
+  if (sort === "oldest") out.sort((a, b) => a.at - b.at);
+  else if (sort === "repo") out.sort((a, b) => a.repo.localeCompare(b.repo) || b.at - a.at);
+  else out.sort((a, b) => b.at - a.at);
+  return out;
+}
+
+/** State kept per device, with a fallback when storage is not available. */
+function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  }, [key, value]);
+  return [value, setValue];
+}
+
+// --- sections ---------------------------------------------------------------------------
+
+const DAY = 24 * 3600_000;
+
+/** `bb health` in one line: model, last tick, workers, queue, failures today. */
+function HealthLine({
+  status,
+  jobs,
+  watch,
+}: {
+  status: Status | null;
+  jobs: JobsView | null;
+  watch: WatchView | null;
+}) {
+  if (!status || !jobs) return <p className="text-xs text-muted">Loading</p>;
+  const live = jobs.workers.filter((w) => jobs.live.includes(w.id));
+  const queued = jobs.jobs.filter((j) => j.status === "queued").length;
+  const running = jobs.jobs.filter((j) => j.status === "running").length;
+  const failed = jobs.jobs.filter(
+    (j) => j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY,
+  ).length;
+  const tick = watch?.last ? relativeTime(watch.last.at) : "no tick yet";
+  const parts: [string, boolean][] = [
+    [`${status.capo.model}`, true],
+    [`tick ${tick}`, Boolean(watch?.last) && Date.now() - (watch?.last?.at ?? 0) < 25 * 60_000],
+    [`${live.length} worker${live.length === 1 ? "" : "s"}`, live.length > 0 || queued === 0],
+    [`${running} running, ${queued} queued`, true],
+    [`${failed} failed today`, failed === 0],
+  ];
+  return (
+    <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+      {parts.map(([text, ok]) => (
+        <span key={text} className={ok ? "text-muted" : "text-wait"}>
+          {text}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+const ACTION_VERB: Record<string, string> = {
+  implement_issue: "Implement",
+  review_pr: "Review",
+  address_review: "Address the review on",
+  fix_checks: "Fix checks on",
+  resolve_conflicts: "Resolve conflicts on",
+  check_pr: "Check",
+  ready_pr: "Mark ready",
+  merge_pr: "Merge",
+};
+
+/** A write waiting for confirmation, or one that failed when it ran, with what it would say. */
+export function WriteCard({
+  action: a,
+  busy = false,
+  error,
+  run = async () => {},
+  onDiscuss,
+}: {
+  action: ActionView;
+  onDiscuss?: (context: ItemContext) => void;
+  busy?: boolean;
+  /** Why the last confirm or dismiss request did not go through; the buttons stay for a retry. */
+  error?: string;
+  run?: (key: string, f: () => Promise<unknown>) => Promise<void>;
+}) {
+  const repo = String(a.input.repo ?? "fio");
+  const failed = a.status === "failed";
+  const body = proposalBody(a.input);
+  return (
+    <Item
+      repo={repo}
+      onDiscuss={onDiscuss ? () => onDiscuss(actionContext(a)) : undefined}
+      icon={
+        failed ? (
+          <AlertTriangle size={14} className="text-bad" />
+        ) : (
+          <CircleDot size={14} className="text-brand" />
+        )
+      }
+      title={a.summary}
+      detail={
+        failed
+          ? `write failed, ${relativeTime(a.resolved_at ?? a.created_at)}: ${a.error ?? "unknown error"}`
+          : `write waiting for confirmation, ${relativeTime(a.created_at)}`
+      }
+    >
+      {body && <p className="basis-full whitespace-pre-wrap text-xs text-muted">{body}</p>}
+      {error && (
+        <p role="alert" className="basis-full text-xs text-bad">
+          Request failed: {error}
+        </p>
+      )}
+      {!failed && (
+        <>
+          <Button
+            primary
+            disabled={busy}
+            onClick={() => void run(a.id, () => api.action(a.id, "confirm"))}
+          >
+            Confirm
+          </Button>
+          <Button disabled={busy} onClick={() => void run(a.id, () => api.action(a.id, "dismiss"))}>
+            Dismiss
+          </Button>
+        </>
+      )}
+    </Item>
+  );
+}
+
+type Need = {
+  key: string;
+  repo: string;
+  at: number;
+  kind: Exclude<Kind, "all" | "flight" | "lately">;
+  node: ReactNode;
+};
+
+/** Everything waiting on the person, answerable in place, filtered and sorted. */
+function NeedsYou({
+  jobs,
+  watch,
+  actions,
+  filter,
+  onChange,
+  onDiscuss,
+}: {
+  jobs: JobsView | null;
+  watch: WatchView | null;
+  actions: ActionView[];
+  filter: Filter;
+  onChange: () => void;
+  onDiscuss: (context: ItemContext) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const run = async (key: string, f: () => Promise<unknown>) => {
+    setBusy(key);
+    setErrors(({ [key]: _, ...rest }) => rest);
+    try {
+      await f();
+      onChange();
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      setErrors((x) => ({ ...x, [key]: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const all: Need[] = [];
+  const recentFailed = (x: ActionView) =>
+    x.status === "failed" && (x.resolved_at ?? x.created_at) > Date.now() - DAY;
+  for (const a of actions.filter((x) => x.status === "proposed" || recentFailed(x))) {
+    const repo = String(a.input.repo ?? "fio");
+    all.push({
+      key: a.id,
+      repo,
+      at: a.resolved_at ?? a.created_at,
+      kind: "writes",
+      node: (
+        <WriteCard
+          action={a}
+          busy={busy === a.id}
+          error={errors[a.id]}
+          run={run}
+          onDiscuss={onDiscuss}
+        />
+      ),
+    });
+  }
+  // Unanswered questions are loaded apart from the bounded job history so none age out of view.
+  const seenJobs = new Set((jobs?.jobs ?? []).map((j) => j.id));
+  const withOpen = [
+    ...(jobs?.jobs ?? []),
+    ...(jobs?.open_attention ?? []).filter((j) => !seenJobs.has(j.id)),
+  ];
+  for (const j of withOpen) {
+    for (const item of (j.result?.attention ?? []).filter((x) => x.answer === null)) {
+      all.push({
+        key: `${j.id}-${item.id}`,
+        repo: j.project,
+        at: j.finished_at ?? j.created_at,
+        kind: "questions",
+        node: <AttentionRow job={j} item={item} onChange={onChange} onDiscuss={onDiscuss} />,
+      });
+    }
+    if (j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY) {
+      all.push({
+        key: j.id,
+        repo: j.project,
+        at: j.finished_at ?? j.created_at,
+        kind: "failures",
+        node: (
+          <Item
+            repo={j.project}
+            onDiscuss={() => onDiscuss(jobContext(j))}
+            icon={<AlertTriangle size={14} className="text-bad" />}
+            title={`${j.kind} failed`}
+            detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${relativeTime(j.finished_at ?? j.created_at)})`}
+          />
+        ),
+      });
+    }
+  }
+  for (const w of (watch?.work ?? []).filter((x) => x.status === "proposed")) {
+    all.push({
+      key: w.id,
+      repo: w.repo,
+      at: w.updated_at,
+      kind: "proposals",
+      node: (
+        <Item
+          repo={w.repo}
+          onDiscuss={() => onDiscuss(proposalContext(w))}
+          icon={<CircleDot size={14} className="text-accent" />}
+          title={
+            <>
+              {ACTION_VERB[w.action] ?? w.action}{" "}
+              <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+                #{w.number}
+              </a>{" "}
+              <span className="text-muted">{w.title}</span>
+            </>
+          }
+          detail={`asks because ${w.reason}`}
+        >
+          {errors[w.id] && (
+            <p role="alert" className="basis-full text-xs text-bad">
+              Request failed: {errors[w.id]}
+            </p>
+          )}
+          <Button
+            primary
+            disabled={busy === w.id}
+            onClick={() => void run(w.id, () => api.work(w.id, "approve"))}
+          >
+            Go
+          </Button>
+          <Button
+            disabled={busy === w.id}
+            onClick={() => void run(w.id, () => api.work(w.id, "dismiss"))}
+          >
+            Not now
+          </Button>
+        </Item>
+      ),
+    });
+  }
+  const visible = sortRows(
+    all.filter(
+      (n) =>
+        (filter.repo === "all" || n.repo === filter.repo) &&
+        (filter.kind === "all" || filter.kind === n.kind),
+    ),
+    filter.sort,
+  );
+  if (filter.kind === "flight" || filter.kind === "lately") return null;
+  return (
+    <Section title="Needs you" count={visible.length}>
+      {visible.length === 0 && (
+        <Muted>{all.length ? "Nothing matches the filter." : "Nothing. fio is handling it."}</Muted>
+      )}
+      {visible.map((n) => (
+        <div key={n.key}>{n.node}</div>
+      ))}
+    </Section>
+  );
+}
+
+function AttentionRow({
+  job,
+  item,
+  onChange,
+  onDiscuss,
+}: {
+  job: Job;
+  item: NonNullable<Job["result"]>["attention"][number];
+  onChange: () => void;
+  onDiscuss: (context: ItemContext) => void;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const answer = async (value: string) => {
+    setSending(true);
+    setError(null);
+    try {
+      await api.answer(job.id, item.id, value);
+      onChange();
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+  const options = item.options.length
+    ? item.options
+    : item.kind === "approval"
+      ? ["yes", "no"]
+      : [];
+  return (
+    <Item
+      repo={job.project}
+      onDiscuss={() => onDiscuss(jobContext(job, item))}
+      icon={<MessageCircle size={14} className="text-brand" />}
+      title={item.text}
+      detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
+    >
+      {options.map((o) => (
+        <Button key={o} disabled={sending} onClick={() => void answer(o)}>
+          {o}
+        </Button>
+      ))}
+      {item.kind === "question" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text.trim()) void answer(text.trim());
+          }}
+          className="flex min-w-0 flex-1 gap-1"
+        >
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Answer"
+            className="min-w-0 flex-1 rounded-lg border border-line bg-paper px-2 py-1 text-xs"
+          />
+        </form>
+      )}
+      {error && (
+        <p role="alert" className="basis-full text-xs text-bad">
+          Request failed: {error}
+        </p>
+      )}
+      {item.kind === "discuss" && (
+        <Button onClick={() => onDiscuss(jobContext(job, item))}>Discuss</Button>
+      )}
+    </Item>
+  );
+}
+
+const STEP_NOW: Record<string, string> = {
+  check_pr: "checking",
+  review_pr: "in review",
+  address_review: "addressing review",
+  fix_checks: "fixing checks",
+  resolve_conflicts: "resolving conflicts",
+  implement_issue: "building",
+};
+
+const STEP_NEXT: Record<string, string> = {
+  check_pr: "check next",
+  review_pr: "review next",
+  address_review: "changes requested",
+  fix_checks: "checks failing",
+  resolve_conflicts: "conflicts",
+  ready_pr: "ready to mark",
+  merge_pr: "ready to merge",
+};
+
+/** Open PRs with their step in the lifecycle, then jobs running and queued. */
+function InFlight({
+  dashboard,
+  jobs,
+  watch,
+  shown,
+  onDiscuss,
+}: {
+  dashboard: Dashboard | null;
+  jobs: JobsView | null;
+  watch: WatchView | null;
+  shown: (repo: string) => boolean;
+  onDiscuss: (context: ItemContext) => void;
+}) {
+  const active = (jobs?.jobs ?? []).filter((j) => j.status === "running" || j.status === "queued");
+  const pulls = (dashboard?.repos ?? [])
+    .flatMap((r) => r.pulls.map((p) => ({ repo: `${r.owner}/${r.name}`, pull: p })))
+    .filter((p) => shown(p.repo));
+  const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
+    const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
+    if (job) {
+      const verb = STEP_NOW[String(job.input.action)] ?? job.kind;
+      return job.status === "running" ? [verb, "now"] : [`queued: ${verb}`, "next"];
+    }
+    const c = watch?.last?.candidates.find(
+      (x) => x.repo === repo && x.number === number && x.action !== "implement_issue",
+    );
+    if (!c) return ["waiting", "idle"];
+    if (c.verdict === "ask") return [`${STEP_NEXT[c.action] ?? c.action}, waiting for you`, "you"];
+    if (c.verdict === "skip") return [`held: ${c.reason}`, "idle"];
+    return [STEP_NEXT[c.action] ?? c.action, "next"];
+  };
+  const pullJobs = new Set(pulls.map((p) => `${p.repo}#${p.pull.number}`));
+  const otherJobs = active.filter(
+    (j) => shown(j.project) && !pullJobs.has(`${j.project}#${Number(j.input.number)}`),
+  );
+  return (
+    <Section title="In flight" count={pulls.length + otherJobs.length}>
+      {pulls.length + otherJobs.length === 0 && <Muted>Nothing open.</Muted>}
+      {pulls.map(({ repo, pull }) => {
+        const [label, kind] = step(repo, pull.number);
+        return (
+          <div key={`${repo}#${pull.number}`} className="flex items-center gap-2 text-sm">
+            <ChatAbout onClick={() => onDiscuss(pullContext(repo, pull, label))}>
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${kind === "now" ? "animate-pulse bg-wait" : kind === "you" ? "bg-brand" : kind === "next" ? "bg-accent" : "bg-line"}`}
+              />
+            </ChatAbout>
+            <RepoTag repo={repo} />
+            <a
+              href={pull.url}
+              target="_blank"
+              rel="noreferrer"
+              className="min-w-0 truncate hover:underline"
+            >
+              <span className="text-muted">#{pull.number}</span> {pull.title}
+            </a>
+            <span
+              className={`ml-auto shrink-0 text-xs ${kind === "you" ? "text-brand" : "text-muted"}`}
+            >
+              {label}
+            </span>
+          </div>
+        );
+      })}
+      {otherJobs.map((j) => (
+        <div key={j.id} className="flex items-center gap-2 text-sm">
+          <ChatAbout onClick={() => onDiscuss(jobContext(j))}>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${j.status === "running" ? "animate-pulse bg-wait" : "bg-line"}`}
+            />
+          </ChatAbout>
+          <RepoTag repo={j.project} />
+          <span className="min-w-0 truncate">
+            <span className="font-mono text-xs">{j.harness ?? j.kind}</span> {jobLabel(j)}
+          </span>
+          <span className="ml-auto shrink-0 text-xs text-muted">
+            {j.status} {relativeTime(j.claimed_at ?? j.created_at)}
+          </span>
+        </div>
+      ))}
+    </Section>
+  );
+}
+
+/** What happened since the last visit: merges and other writes, and finished jobs. */
+function Lately({
+  jobs,
+  actions,
+  since: lastVisit,
+  shown,
+  onDiscuss,
+  sort,
+}: {
+  jobs: JobsView | null;
+  actions: ActionView[];
+  since: number;
+  shown: (repo: string) => boolean;
+  onDiscuss: (context: ItemContext) => void;
+  sort: Sort;
+}) {
+  // A visit under an hour ago (a reload) would show nothing; show the last day then.
+  const recent = Date.now() - lastVisit < 3600_000;
+  const since = recent ? Date.now() - DAY : lastVisit;
+  const rows = sortRows(
+    [
+      ...actions
+        .filter((a) => a.status === "done" && (a.resolved_at ?? 0) > since)
+        .map((a) => ({
+          key: a.id,
+          repo: String(a.input.repo ?? "fio"),
+          at: a.resolved_at ?? a.created_at,
+          icon:
+            a.kind === "merge_pr" ? (
+              <GitMerge size={14} className="shrink-0 text-ok" />
+            ) : (
+              <Check size={14} className="shrink-0 text-ok" />
+            ),
+          context: actionContext(a),
+          text: a.summary.replace(/ [\w.-]+\/[\w.-]+#/, " #"),
+        })),
+      ...(jobs?.jobs ?? [])
+        .filter((j) => j.status === "done" && (j.finished_at ?? 0) > since)
+        .map((j) => ({
+          key: j.id,
+          repo: j.project,
+          at: j.finished_at ?? j.created_at,
+          icon: <Check size={14} className="shrink-0 text-muted" />,
+          context: jobContext(j),
+          text: `${j.harness ?? j.kind}: ${firstLine(j.result?.done ?? "")}`,
+        })),
+    ].filter((r) => shown(r.repo)),
+    sort,
+  );
+  return (
+    <Section title={recent ? "Last day" : "Since you were here"} count={rows.length}>
+      {rows.length === 0 && <Muted>Nothing new.</Muted>}
+      {rows.map((r) => (
+        <div key={r.key} className="flex items-center gap-2 text-sm">
+          <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
+          <RepoTag repo={r.repo} />
+          <span className="min-w-0 truncate">{r.text}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
+        </div>
+      ))}
+    </Section>
+  );
+}
+
+function Details({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="text-xs text-muted hover:text-ink"
+      >
+        {open ? "Hide details" : "Details: environment, context, records, watch log, jobs"}
+      </button>
+      {open && <div className="mt-3 grid gap-3 md:grid-cols-2">{children}</div>}
+    </section>
+  );
+}
+
+function Section({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="flex items-baseline gap-2 text-sm font-semibold">
+        {title}
+        {count ? <span className="text-xs font-normal text-muted">{count}</span> : null}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function Item({
+  repo,
+  icon,
+  title,
+  detail,
+  children,
+  onDiscuss,
+}: {
+  repo: string;
+  icon: ReactNode;
+  title: ReactNode;
+  detail: string;
+  children?: ReactNode;
+  onDiscuss?: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-card px-3 py-2">
+      <div className="flex items-start gap-2 text-sm">
+        {onDiscuss ? (
+          <ChatAbout onClick={onDiscuss}>{icon}</ChatAbout>
+        ) : (
+          <span className="mt-0.5 shrink-0">{icon}</span>
+        )}
+        <RepoTag repo={repo} />
+        <span className="min-w-0">{title}</span>
+      </div>
+      <p className="pl-6 text-xs text-muted">{detail}</p>
+      {children && <div className="flex flex-wrap items-center gap-1.5 pl-6">{children}</div>}
+    </div>
+  );
+}
+
+function Button({
+  children,
+  onClick,
+  primary,
+  disabled,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+  primary?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`rounded-full px-3 py-1 text-xs disabled:opacity-50 ${primary ? "bg-accent text-white" : "border border-line bg-paper"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Muted({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-muted">{children}</p>;
+}
+
+function firstLine(s: string | null | undefined): string {
+  const line = (s ?? "").trim().split("\n")[0] ?? "";
+  return line.length > 140 ? `${line.slice(0, 140)}...` : line;
+}
+
+function jobLabel(j: Job): string {
+  const verb = STEP_NOW[String(j.input.action)];
+  const n = j.input.number;
+  if (verb && n) return `${verb} #${n}`;
+  const text = String(j.input.prompt ?? j.input.command ?? "");
+  return firstLine(text).slice(0, 60);
+}

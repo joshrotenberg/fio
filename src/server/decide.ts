@@ -32,17 +32,47 @@ export type DecideContext = {
   active_jobs: number;
   /** Earlier failed attempts at this same action on this number. */
   failed_attempts: number;
+  /** fio's own repo, owner/name. A merge there that changes how fio decides or deploys asks. */
+  self_repo?: string;
 };
 
 const RELEASE = /\b(release|publish|version bump|bump version|changelog)\b/i;
 const RELEASE_BRANCH = /^(release|publish)\//i;
-const BLOCKED_TEXT = /\b(blocked (by|on)|depends on|waiting (on|for)|after #\d+)\b/i;
+/**
+ * A dependency statement that points at something: the phrase followed by an issue or PR
+ * reference. Only the title and lines that start with the phrase count, so description that
+ * mentions "after #53" or "waiting for you" in passing does not block anything.
+ */
+const REF = String.raw`(#\d+|[\w.-]+\/[\w.-]+#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`;
+const DEPENDENCY =
+  String.raw`(?:blocked (?:by|on)|depends on|waiting (?:on|for)|after)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*` +
+  REF;
+const BLOCKED_TITLE = new RegExp(String.raw`\b` + DEPENDENCY, "i");
+const BLOCKED_LINE = new RegExp(String.raw`^\s*(?:[-*]\s*)?(?:\*\*)?` + DEPENDENCY, "im");
+
+/** Whether a title or body says this waits on another issue or PR. */
+export function blockedByText(title: string, body: string): boolean {
+  return BLOCKED_TITLE.test(title) || BLOCKED_LINE.test(body);
+}
 const BLOCKED_LABELS = ["status/blocked", "blocked", "wontfix", "status/needs-review"];
 const REACH_TEXT =
   /(\.github\/workflows|\bsecrets?\b|\bdeploy\.sh\b|\binstall\.sh\b|\bpermissions?\b)/i;
+/** Files that give a PR reach in any repo: CI, deploy, and install scripts. */
+const REACH_FILES = /^(\.github\/workflows\/|(.*\/)?(deploy|install|deploy-worker)\.sh$)/;
+/**
+ * In fio's own repo, the files that decide what fio does without asking, how it works, and how
+ * it ships itself. fio changing these merges only with the person's OK.
+ */
+const SELF_RULE_FILES =
+  /^(src\/server\/(decide|profiles|prompts|watch|deploy)\.ts|src\/worker\/(update|supervise)\.ts|skills\/|scripts\/|bb\.edn$|\.github\/)/;
 const LARGE_DIFF = 800;
 const NOT_IMPLEMENTABLE = /\(epic\)|^(research|idea|spike|question)\b|exploration/i;
 const SCOPED_SIZES = ["size/small", "size/medium"];
+
+function listFiles(files: string[]): string {
+  const shown = files.slice(0, 3).join(", ");
+  return files.length > 3 ? `${shown} and ${files.length - 3} more` : shown;
+}
 
 export function decide(action: Action, ctx: DecideContext): Decision {
   const { pull, issue } = ctx;
@@ -57,7 +87,7 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       reason: `labelled ${labels.find((l) => BLOCKED_LABELS.includes(l))}`,
     };
   }
-  if (BLOCKED_TEXT.test(text)) {
+  if (blockedByText(pull?.title ?? issue?.title ?? "", pull?.body ?? "")) {
     return {
       verdict: "skip",
       rule: "blocked-text",
@@ -96,6 +126,24 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   }
   if (REACH_TEXT.test(text) && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
     return { verdict: "ask", rule: "reach", reason: "touches CI, secrets, deploy, or permissions" };
+  }
+  if (pull && action === "merge_pr") {
+    const full = `${ctx.repo.owner}/${ctx.repo.name}`;
+    const selfRules =
+      ctx.self_repo && full === ctx.self_repo
+        ? pull.files.filter((f) => SELF_RULE_FILES.test(f))
+        : [];
+    if (selfRules.length) {
+      return {
+        verdict: "ask",
+        rule: "self-rules",
+        reason: `changes how fio decides or ships itself: ${listFiles(selfRules)}`,
+      };
+    }
+    const reach = pull.files.filter((f) => REACH_FILES.test(f));
+    if (reach.length) {
+      return { verdict: "ask", rule: "reach-files", reason: `changes ${listFiles(reach)}` };
+    }
   }
   if (pull && pull.additions + pull.deletions > LARGE_DIFF && action === "merge_pr") {
     return {

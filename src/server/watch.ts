@@ -156,6 +156,8 @@ export function plan(
     /** fio's own check of this head commit, when the repo has no CI. */
     checkOf: (repo: string, n: number, sha: string) => Check | undefined;
     harnesses: Harness[];
+    /** fio's own repo, owner/name; merges there that change its rules ask. */
+    selfRepo?: string;
   },
 ): Candidate[] {
   const out: Candidate[] = [];
@@ -170,6 +172,7 @@ export function plan(
       repo,
       active_jobs: o.activeJobs(full),
       failed_attempts: o.failedAttempts(full, action, n),
+      self_repo: o.selfRepo,
       ...extra,
     });
     for (const pull of repo.pulls) {
@@ -224,6 +227,8 @@ export type WatchDeps = {
   /** For the direct steps: marking ready and merging. Without it those steps are proposed only. */
   github?: GitHub;
   actions?: ActionStore;
+  /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
+  afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -273,6 +278,7 @@ export class Watch {
       reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
       checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
       harnesses: this.harnesses(),
+      selfRepo: process.env.FIO_SELF_REPO || "joshrotenberg/fio",
     });
     this.last = { at: now, candidates, error: d.error };
     for (const r of d.repos)
@@ -293,6 +299,27 @@ export class Watch {
   async tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
     const candidates = this.preview(d, now);
     const touched: Work[] = [];
+    // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
+    const live = new Set(
+      candidates.map((c) => `${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`),
+    );
+    // A failed snapshot has no candidates because it has no data, not because the work is over.
+    // The dashboard lists only the most recent open items, so an item missing from it may
+    // still be open; those are looked up before a proposal is retired.
+    const seen = new Set(
+      d.repos.flatMap((r) => [
+        ...r.issues.map((i) => `${r.owner}/${r.name}#${i.number}`),
+        ...r.pulls.map((p) => `${r.owner}/${r.name}#${p.number}`),
+      ]),
+    );
+    for (const w of d.error ? [] : this.proposals()) {
+      if (live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
+      if (!seen.has(`${w.repo}#${w.number}`) && (await this.stillOpen(w))) continue;
+      this.db
+        .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
+        .run(now, w.id);
+      touched.push(this.get(w.id) ?? w);
+    }
     const active = new Map<string, number>();
     const proposed = new Map<string, number>();
     for (const c of candidates) {
@@ -400,6 +427,12 @@ export class Watch {
       return { merged: merged.merged, sha: merged.sha };
     });
     finish(done?.status === "done" ? "done" : "failed");
+    if (w.action === "merge_pr" && done?.status === "done" && done.result?.merged)
+      this.deps.afterMerge?.({
+        repo: w.repo,
+        number: w.number,
+        sha: String(done.result.sha ?? ""),
+      });
   }
 
   checkOf(repo: string, n: number, sha: string): Check | undefined {
@@ -462,6 +495,35 @@ export class Watch {
 
   get(id: string): Work | undefined {
     return this.db.prepare("SELECT * FROM work WHERE id = ?").get(id) as Work | undefined;
+  }
+
+  /**
+   * Whether the issue or pull request behind a proposal is still open, by a direct lookup.
+   * Gone (404) or closed means no. Without a GitHub client the plan is the only evidence, so
+   * the answer is no; on any other failure the proposal is kept.
+   */
+  private async stillOpen(w: Work): Promise<boolean> {
+    const gh = this.deps.github;
+    if (!gh) return false;
+    try {
+      const item = await gh.rest<{ state?: string }>(`/repos/${w.repo}/issues/${w.number}`);
+      return item.state === "open";
+    } catch (e) {
+      return !(e instanceof Error && / 404 /.test(e.message));
+    }
+  }
+
+  /** Every open proposal, newest first, with no window. */
+  proposals(): Work[] {
+    return this.db
+      .prepare("SELECT * FROM work WHERE status = 'proposed' ORDER BY updated_at DESC")
+      .all() as Work[];
+  }
+
+  /** The open proposal whose id starts with the prefix, among all of them. */
+  findProposal(prefix: string): Work | undefined {
+    if (!prefix) return undefined;
+    return this.proposals().find((w) => w.id.startsWith(prefix));
   }
 
   list(limit = 50): Work[] {

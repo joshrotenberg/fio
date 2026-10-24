@@ -1,10 +1,10 @@
-import { PanelRight, X } from "lucide-react";
+import { ArrowLeft, MessageCircle, PanelRightClose } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Changes } from "../shared/changes.ts";
-import type { Dashboard, Status } from "../shared/schema.ts";
+import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
-import { ActivityPanels, EnvironmentPanels } from "./components/Panels.tsx";
-import type { JobsView, WatchView } from "./lib/api.ts";
+import { Home } from "./components/Home.tsx";
+import type { ActionView, JobsView, WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
 /** Track the visual viewport so the layout fits above the on-screen keyboard. */
@@ -30,17 +30,57 @@ export function App() {
   const [changes, setChanges] = useState<Changes | null>(null);
   const [jobs, setJobs] = useState<JobsView | null>(null);
   const [watch, setWatch] = useState<WatchView | null>(null);
+  const [actions, setActions] = useState<ActionView[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [sheet, setSheet] = useState(false);
+  // The chat pane: open by default on wide screens, remembered per device.
+  const [chatOpen, setChatOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem("fio.chat");
+      if (saved) return saved === "open";
+    } catch {}
+    return window.matchMedia("(min-width: 1280px)").matches;
+  });
+  // Bumped after a write is resolved from the dashboard, so the chat reloads its cards and messages.
+  const [chatSync, setChatSync] = useState(0);
+  const [discussions, setDiscussions] = useState<ItemContext[]>([]);
+  // "Since you were here": the previous visit, read once; this visit is saved on leaving.
+  const [lastVisit] = useState(() => {
+    try {
+      return Number(localStorage.getItem("fio.lastVisit")) || Date.now() - 24 * 3600_000;
+    } catch {
+      return Date.now() - 24 * 3600_000;
+    }
+  });
+  useEffect(() => {
+    const save = () => {
+      try {
+        if (document.visibilityState === "hidden")
+          localStorage.setItem("fio.lastVisit", String(Date.now()));
+      } catch {}
+    };
+    document.addEventListener("visibilitychange", save);
+    return () => document.removeEventListener("visibilitychange", save);
+  }, []);
+  const toggleChat = (open: boolean) => {
+    setChatOpen(open);
+    try {
+      localStorage.setItem("fio.chat", open ? "open" : "closed");
+    } catch {}
+  };
+  const discuss = (context: ItemContext) => {
+    setDiscussions((items) => [...items, context]);
+    toggleChat(true);
+  };
 
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true);
     try {
-      const [s, d, j, w, c] = await Promise.all([
+      const [s, d, j, w, a, c] = await Promise.all([
         api.status(),
         api.repos(refresh),
         api.jobs(),
         api.watch(),
+        api.actions(),
         api.changes(refresh),
       ]);
       setStatus(s);
@@ -48,6 +88,8 @@ export function App() {
       setJobs(j);
       setWatch(w);
       setChanges(c);
+      const seen = new Set(a.actions.map((x) => x.id));
+      setActions([...a.actions, ...a.open.filter((x) => !seen.has(x.id))]);
     } catch (e) {
       if (e instanceof AuthError) setAuthFailed(true);
     } finally {
@@ -71,24 +113,67 @@ export function App() {
 
   if (authFailed) return <SignIn />;
 
-  const environment = <EnvironmentPanels status={status} />;
-  const activity = (
-    <ActivityPanels
-      status={status}
-      dashboard={dashboard}
-      changes={changes}
-      jobs={jobs}
-      watch={watch}
-      onRefresh={() => void load(true)}
-      refreshing={refreshing}
-    />
-  );
+  // The chat button counts what waits in the chat itself: write cards to confirm.
+  const needs = actions.filter((a) => a.status === "proposed").length;
 
   return (
     <div className="flex h-full">
-      <main className="order-2 flex min-w-0 flex-1 flex-col">
+      {/* Home: the dashboard. Hidden on a phone while the chat pane is open. */}
+      <main className={`flex min-w-0 flex-1 flex-col ${chatOpen ? "hidden md:flex" : "flex"}`}>
         <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
           <Lockup className="h-7 w-auto" />
+          {!chatOpen && (
+            <button
+              type="button"
+              onClick={() => toggleChat(true)}
+              aria-label="Open the chat"
+              className="relative ml-auto flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm"
+            >
+              <MessageCircle size={16} />
+              Chat
+              {needs > 0 && (
+                <span className="rounded-full bg-brand px-1.5 text-[10px] leading-4 text-white">
+                  {needs}
+                </span>
+              )}
+            </button>
+          )}
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <Home
+            status={status}
+            dashboard={dashboard}
+            changes={changes}
+            jobs={jobs}
+            watch={watch}
+            actions={actions}
+            lastVisit={lastVisit}
+            onChange={() => {
+              void load();
+              setChatSync((k) => k + 1);
+            }}
+            onRefresh={() => void load(true)}
+            refreshing={refreshing}
+            onDiscuss={discuss}
+          />
+        </div>
+      </main>
+      {/* The chat: a side pane on wide screens, the whole screen on a phone. Always mounted, so
+          a running turn and the scroll position survive closing it. */}
+      <aside
+        aria-label="Chat"
+        className={`${chatOpen ? "flex" : "hidden"} w-full flex-col border-line bg-paper md:w-[26rem] md:shrink-0 md:border-l xl:w-[30rem]`}
+      >
+        <header className="flex items-center gap-2 border-b border-line px-3 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
+          <button
+            type="button"
+            onClick={() => toggleChat(false)}
+            aria-label="Back to the dashboard"
+            className="flex items-center gap-1 rounded-lg p-1 text-sm text-muted hover:text-ink md:hidden"
+          >
+            <ArrowLeft size={18} /> Dashboard
+          </button>
+          <span className="hidden text-sm font-semibold md:inline">Chat</span>
           {status && (
             <span className="truncate text-xs text-muted">
               {status.capo.provider} / {status.capo.model}
@@ -96,57 +181,21 @@ export function App() {
           )}
           <button
             type="button"
-            onClick={() => setSheet(true)}
-            aria-label="Open panels"
-            className="ml-auto rounded-lg p-1.5 text-muted hover:text-ink md:hidden"
+            onClick={() => toggleChat(false)}
+            aria-label="Close the chat"
+            className="ml-auto hidden rounded-lg p-1.5 text-muted hover:text-ink md:block"
           >
-            <PanelRight size={20} />
+            <PanelRightClose size={18} />
           </button>
         </header>
-        <Chat onTurnEnd={() => void load()} />
-      </main>
-      {/* Keep the same panels mounted as the tablet column becomes two desktop sidebars. */}
-      <div className="order-3 hidden w-80 shrink-0 overflow-y-auto border-l border-line bg-panel md:block lg:contents">
-        <aside
-          aria-label="Environment and context"
-          className="flex flex-col gap-3 p-3 lg:order-1 lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-line lg:bg-panel xl:w-72"
-        >
-          {environment}
-        </aside>
-        <aside
-          aria-label="Repositories and activity"
-          className="flex flex-col gap-3 px-3 pb-3 lg:order-3 lg:w-80 lg:shrink-0 lg:overflow-y-auto lg:border-l lg:border-line lg:bg-panel lg:pt-3 xl:w-96"
-        >
-          {activity}
-        </aside>
-      </div>
-      {sheet && (
-        <div className="fixed inset-0 z-10 flex md:hidden">
-          <button
-            type="button"
-            aria-label="Close panels"
-            onClick={() => setSheet(false)}
-            className="absolute inset-0 bg-black/40"
-          />
-          <div className="relative ml-auto flex h-full w-[88%] max-w-sm flex-col overflow-y-auto bg-panel pt-[env(safe-area-inset-top)] shadow-xl">
-            <div className="flex items-center justify-between px-3 pt-3">
-              <span className="text-sm font-semibold">Panels</span>
-              <button
-                type="button"
-                onClick={() => setSheet(false)}
-                aria-label="Close"
-                className="p-1 text-muted"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <div className="flex flex-col gap-3 p-3">
-              {environment}
-              {activity}
-            </div>
-          </div>
-        </div>
-      )}
+        <Chat
+          onTurnEnd={() => void load()}
+          discussion={discussions[0]}
+          onDiscussed={() => setDiscussions((items) => items.slice(1))}
+          visible={chatOpen}
+          syncKey={chatSync}
+        />
+      </aside>
     </div>
   );
 }

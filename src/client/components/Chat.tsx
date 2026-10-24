@@ -1,8 +1,24 @@
 import { ArrowDown, ArrowUp, Reply, Square, Wrench, X } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import Markdown from "react-markdown";
-import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
-import { api, streamChat } from "../lib/api.ts";
+import { splitBubbles } from "../../shared/bubbles.ts";
+import {
+  type ChatEvent,
+  type ChatRequest,
+  type ItemContext,
+  type Message,
+  messageText,
+  type Part,
+} from "../../shared/schema.ts";
+import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
+import { DISCUSS_PROMPT } from "../lib/discussion.ts";
 
 type Activity = {
   id: string;
@@ -21,7 +37,22 @@ type Proposal = {
 };
 
 /** The one conversation: stored messages, then the turn in flight. */
-export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
+export function Chat({
+  onTurnEnd,
+  discussion,
+  onDiscussed,
+  visible = true,
+  syncKey = 0,
+}: {
+  onTurnEnd?: () => void;
+  /** Whether the pane is shown. The first reveal scrolls to the latest message. */
+  visible?: boolean;
+  /** Bumped when something outside the chat resolved a write; reloads cards and messages. */
+  syncKey?: number;
+  /** The next dashboard discussion; automatically sent after any current turn finishes. */
+  discussion?: ItemContext;
+  onDiscussed?: () => void;
+}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -31,12 +62,21 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [failedDiscussion, setFailedDiscussion] = useState<ItemContext | undefined>(undefined);
+  const [reconnecting, setReconnecting] = useState(false);
+  // The visibility handler outlives renders, so it reads busy through a ref.
+  const busyRef = useRef(false);
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
   const abort = useRef<AbortController | null>(null);
+  const stopped = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [atBottom, setAtBottom] = useState(true);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: syncKey is a reload trigger
   useEffect(() => {
     api
       .actions()
@@ -47,8 +87,19 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
       .then((r) => setMessages(r.messages))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoaded(true));
-    return () => abort.current?.abort();
-  }, []);
+  }, [syncKey]);
+
+  useEffect(() => () => abort.current?.abort(), []);
+
+  // A pane that loaded while hidden has no layout, so position it on its first reveal only;
+  // later opens keep wherever the person left it.
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible || !loaded || positioned.current) return;
+    positioned.current = true;
+    end.current?.scrollIntoView({ block: "end" });
+    setAtBottom(true);
+  }, [visible, loaded]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: follow new content when at the bottom
   useEffect(() => {
@@ -67,7 +118,7 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const onEvent = (e: ChatEvent) => {
     switch (e.type) {
       case "user":
-        setMessages((m) => [...m, e.message]);
+        setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
         break;
       case "text":
         setDraft((d) => d + e.text);
@@ -87,13 +138,17 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
       case "assistant":
         setDraft("");
         setActivity([]);
-        setMessages((m) => [...m, e.message]);
+        setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
         break;
       case "proposal":
-        setProposals((p) => [
-          ...p,
-          { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
-        ]);
+        setProposals((p) =>
+          p.some((x) => x.id === e.id)
+            ? p
+            : [
+                ...p,
+                { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
+              ],
+        );
         break;
       case "error":
         setError(e.error);
@@ -101,28 +156,133 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
     }
   };
 
-  const send = async () => {
-    const text = input.trim();
-    if (!text || busy) return;
-    const reply_to = replyTo?.id;
-    setInput("");
-    setReplyTo(null);
-    setError("");
-    setBusy(true);
-    abort.current = new AbortController();
-    try {
-      await streamChat({ text, reply_to }, onEvent, abort.current.signal);
-    } catch (e) {
-      if (!abort.current.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      setDraft("");
-      setActivity([]);
-      onTurnEnd?.();
-    }
+  /** Reload what the server has: the conversation and open proposals. */
+  const refresh = async () => {
+    const [m, a] = await Promise.all([api.messages(), api.actions()]);
+    setMessages(m.messages);
+    setProposals(a.actions.filter((x) => x.status === "proposed"));
   };
 
-  const stop = () => abort.current?.abort();
+  /**
+   * Follow the turn in progress until it is done, reattaching after a dropped connection. The
+   * server replays the turn from its first event, and the handlers ignore what is already here.
+   */
+  const follow = async () => {
+    for (let attempt = 0; attempt < 30 && !stopped.current; attempt++) {
+      abort.current = new AbortController();
+      try {
+        setDraft("");
+        setActivity([]);
+        const running = await attachChat(onEvent, abort.current.signal);
+        setReconnecting(false);
+        if (!running) break;
+        return;
+      } catch (e) {
+        if (stopped.current || !(e instanceof Dropped)) throw e;
+        setReconnecting(true);
+        await new Promise((r) => setTimeout(r, Math.min(10_000, 1000 * 2 ** attempt)));
+      }
+    }
+    setReconnecting(false);
+  };
+
+  const finish = async () => {
+    setDraft("");
+    setActivity([]);
+    setReconnecting(false);
+    await refresh().catch(() => {});
+    busyRef.current = false;
+    setBusy(false);
+    onTurnEnd?.();
+  };
+
+  const send = async (request: ChatRequest = { text: input.trim(), reply_to: replyTo?.id }) => {
+    const { text } = request;
+    if (!text || busyRef.current) return false;
+    busyRef.current = true;
+    if (!request.context) {
+      setInput("");
+      setReplyTo(null);
+    }
+    setError("");
+    setFailedDiscussion(undefined);
+    setBusy(true);
+    setAtBottom(true);
+    stopped.current = false;
+    abort.current = new AbortController();
+    let retry = false;
+    try {
+      await streamChat(request, onEvent, abort.current.signal);
+    } catch (e) {
+      if (e instanceof Dropped || e instanceof TurnRunning) {
+        // The turn carries on without us; pick it up again.
+        if (e instanceof TurnRunning) {
+          if (request.context) retry = true;
+          else {
+            setInput(text);
+            setReplyTo(replyTo);
+          }
+        }
+        setReconnecting(e instanceof Dropped);
+        try {
+          await follow();
+        } catch (err) {
+          if (!stopped.current) setError(err instanceof Error ? err.message : String(err));
+        }
+      } else if (!stopped.current) {
+        setError(e instanceof Error ? e.message : String(e));
+        setFailedDiscussion(request.context);
+      }
+    } finally {
+      await finish();
+    }
+    return !retry;
+  };
+
+  const sendingDiscussion = useRef<ItemContext | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: send uses the current render; only a new item or an idle chat triggers it
+  useEffect(() => {
+    if (!discussion || !loaded || busy || busyRef.current || sendingDiscussion.current) return;
+    sendingDiscussion.current = discussion;
+    void send({ text: DISCUSS_PROMPT, context: discussion }).then((consumed) => {
+      sendingDiscussion.current = undefined;
+      if (consumed) onDiscussed?.();
+    });
+  }, [discussion, loaded, busy]);
+
+  const stop = () => {
+    stopped.current = true;
+    void stopChat().catch(() => {});
+    abort.current?.abort();
+  };
+
+  // On load, and whenever the page comes back to the foreground: attach to a turn that is
+  // still running, or just catch up on what happened meanwhile.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attach once per visibility change
+  useEffect(() => {
+    const catchUp = async () => {
+      if (busyRef.current) return;
+      const s = await api.status().catch(() => null);
+      if (s?.turn) {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        setBusy(true);
+        stopped.current = false;
+        try {
+          await follow();
+        } catch {}
+        await finish();
+      } else if (!busyRef.current) {
+        await refresh().catch(() => {});
+      }
+    };
+    void catchUp();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void catchUp();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   const reply = (m: Message) => {
     setReplyTo(m);
@@ -161,12 +321,40 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
               }}
             />
           ))}
-          {busy && (draft || activity.length === 0) && (
+          {busy &&
+            draft &&
+            splitBubbles(draft).map((b, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one draft, in order
+              <Bubble key={i} from="assistant">
+                <Markdown>{b}</Markdown>
+              </Bubble>
+            ))}
+          {busy && !draft && activity.length === 0 && (
             <Bubble from="assistant">
-              {draft ? <Markdown>{draft}</Markdown> : <span className="text-muted">…</span>}
+              <span className="text-muted">…</span>
             </Bubble>
           )}
-          {error && <p className="text-sm text-bad">{error}</p>}
+          {reconnecting && (
+            <p className="text-sm text-muted">Reconnecting; the reply keeps being written.</p>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-bad">
+              {error}
+            </p>
+          )}
+          {failedDiscussion && (
+            <div className="flex flex-col items-start gap-2">
+              <ContextCard context={failedDiscussion} />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void send({ text: DISCUSS_PROMPT, context: failedDiscussion })}
+                className="rounded-full border border-line px-3 py-1 text-xs disabled:opacity-50"
+              >
+                Retry discussion
+              </button>
+            </div>
+          )}
           <div ref={end} />
         </div>
       </div>
@@ -295,18 +483,25 @@ function MessageView({
   message.parts.forEach((p, i) => {
     const key = `${message.id}-${i}`;
     if (p.type === "text" && p.text.trim()) {
-      items.push(
-        <Bubble
-          key={key}
-          from={message.role}
-          id={first ? `message-${message.id}` : undefined}
-          quote={first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined}
-          onReply={() => onReply(message)}
-        >
-          {message.role === "assistant" ? <Markdown>{p.text}</Markdown> : p.text}
-        </Bubble>,
-      );
-      first = false;
+      const bubbles = message.role === "assistant" ? splitBubbles(p.text) : [p.text];
+      bubbles.forEach((b, j) => {
+        items.push(
+          <Bubble
+            // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one stored part, in order
+            key={`${key}-${j}`}
+            from={message.role}
+            id={first ? `message-${message.id}` : undefined}
+            quote={
+              first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined
+            }
+            context={first ? message.context : undefined}
+            onReply={() => onReply(message)}
+          >
+            {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
+          </Bubble>,
+        );
+        first = false;
+      });
     } else if (p.type === "tool_call") {
       items.push(<ActivityLine key={key} name={p.name} input={p.input} done error={false} />);
     }
@@ -323,12 +518,14 @@ function Bubble({
   children,
   id,
   quote,
+  context,
   onReply,
 }: {
   from: Message["role"];
   children: ReactNode;
   id?: string;
   quote?: { id: number; message?: Message };
+  context?: ItemContext;
   onReply?: () => void;
 }) {
   const user = from === "user";
@@ -346,6 +543,7 @@ function Bubble({
       id={id}
       className={`group flex flex-col gap-0.5 ${user ? "max-w-[85%] items-end self-end" : "max-w-[92%] items-start self-start"}`}
     >
+      {context && <ContextCard context={context} />}
       {quote && (
         <button
           type="button"
@@ -374,6 +572,18 @@ function Bubble({
   );
 }
 
+/** The clicked item's snapshot stays readable after the dashboard changes. */
+export function ContextCard({ context }: { context: ItemContext }) {
+  return (
+    <details className="max-w-full rounded-lg border-l-2 border-line bg-card px-3 py-2 text-xs text-muted">
+      <summary className="cursor-pointer break-words">{context.title}</summary>
+      <div className="prose-chat mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
+        <Markdown>{context.text}</Markdown>
+      </div>
+    </details>
+  );
+}
+
 function ActivityLine({
   name,
   input,
@@ -395,6 +605,12 @@ function ActivityLine({
       <span className="truncate">{args}</span>
     </div>
   );
+}
+
+/** The text a proposal would publish (issue, PR, or comment body), clipped for a card. */
+export function proposalBody(input: Record<string, unknown>): string {
+  const text = input.body ?? input.comment;
+  return typeof text === "string" ? text.slice(0, 600) : "";
 }
 
 /** A write the capo proposed. Nothing happens until confirm; the result lands in the conversation. */
@@ -419,15 +635,14 @@ export function ProposalCard({
       setBusy(false);
     }
   };
-  const text = proposal.input.body ?? proposal.input.comment;
-  const body = typeof text === "string" ? text : "";
+  const body = proposalBody(proposal.input);
   return (
     <div className="mr-8 max-w-[92%] self-start rounded-2xl rounded-bl-md border border-brand/50 bg-card px-4 py-3 text-sm">
       <p className="text-xs uppercase tracking-wide text-brand">
         {proposal.kind.replaceAll("_", " ")}
       </p>
       <p className="font-medium">{proposal.summary}</p>
-      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body.slice(0, 600)}</p>}
+      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body}</p>}
       {proposal.status === "proposed" ? (
         <div className="mt-2 flex gap-2">
           <button

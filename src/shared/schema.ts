@@ -22,6 +22,13 @@ export type Part = z.infer<typeof Part>;
 export const ROLES = ["user", "assistant"] as const;
 export type Role = (typeof ROLES)[number];
 
+/** A dashboard snapshot quoted above the message that starts a discussion. */
+export const ItemContext = z.object({
+  title: z.string().trim().min(1).max(300),
+  text: z.string().trim().min(1).max(12000),
+});
+export type ItemContext = z.infer<typeof ItemContext>;
+
 export const Message = z.object({
   id: z.number().int(),
   role: z.enum(ROLES),
@@ -32,6 +39,7 @@ export const Message = z.object({
   output_tokens: z.number().int().nullable(),
   /** The earlier message this one replies to, shown quoted above it. */
   reply_to: z.number().int().nullable().default(null),
+  context: ItemContext.optional(),
   created_at: z.number().int(),
 });
 export type Message = z.infer<typeof Message>;
@@ -39,6 +47,7 @@ export type Message = z.infer<typeof Message>;
 export const ChatRequest = z.object({
   text: z.string().trim().min(1).max(20000),
   reply_to: z.number().int().positive().optional(),
+  context: ItemContext.optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequest>;
 
@@ -71,6 +80,8 @@ export const PullSummary = z.object({
   additions: z.number().int(),
   deletions: z.number().int(),
   labels: z.array(z.string()),
+  /** Paths the PR changes, the first hundred. */
+  files: z.array(z.string()).default([]),
   body: z.string(),
   /** Commits on the branch and the head commit, so a review can be tied to what it saw. */
   commits: z.number().int(),
@@ -120,6 +131,8 @@ export const Status = z.object({
   context_tokens: z.number().int(),
   /** Messages covered by the running summary (0 when none yet). */
   summarized: z.number().int().default(0),
+  /** The chat turn in progress, if any; a client can attach to it with GET /api/chat/stream. */
+  turn: z.object({ id: z.string(), started_at: z.number().int() }).nullable().default(null),
   records: z.number().int().default(0),
   github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
 });
@@ -130,9 +143,11 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-export function messageText(m: Pick<Message, "parts">): string {
-  return m.parts
+/** Readable content, including the item snapshot for search, summaries, and reply quotes. */
+export function messageText(m: Pick<Message, "parts" | "context">): string {
+  const text = m.parts
     .filter((p): p is Extract<Part, { type: "text" }> => p.type === "text")
     .map((p) => p.text)
     .join("");
+  return m.context ? `${m.context.title}\n${m.context.text}\n\n${text}` : text;
 }

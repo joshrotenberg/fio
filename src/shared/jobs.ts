@@ -169,3 +169,12 @@ export function canRun(
   if (needs.tools?.some((t) => !tools.includes(t)) && !tools.includes("mise")) return false;
   return true;
 }
+
+/** A worker that updated itself: the commits it moved between, or why the update failed. */
+export const WorkerRestart = z.object({
+  project: z.string().min(1),
+  from: z.string().min(1),
+  to: z.string().min(1),
+  error: z.string().optional(),
+});
+export type WorkerRestart = z.infer<typeof WorkerRestart>;

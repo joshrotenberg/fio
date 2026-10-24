@@ -47,6 +47,7 @@ fragment RepoFields on Repository {
       number title url isDraft updatedAt headRefName headRefOid mergeable reviewDecision additions deletions body
       author { login }
       labels(first: 10) { nodes { name } }
+      files(first: 100) { nodes { path } }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
     }
   }
@@ -83,6 +84,7 @@ type RepoNode = {
       body: string | null;
       author: { login: string } | null;
       labels: { nodes: { name: string }[] };
+      files: { nodes: { path: string }[] } | null;
       commits: {
         totalCount: number;
         nodes: { commit: { statusCheckRollup: { state: string } | null } }[];
@@ -224,6 +226,7 @@ function toStatus(n: RepoNode): RepoStatus {
       additions: p.additions,
       deletions: p.deletions,
       labels: p.labels.nodes.map((l) => l.name),
+      files: (p.files?.nodes ?? []).map((f) => f.path),
       body: (p.body ?? "").slice(0, 4000),
       commits: p.commits.totalCount,
       head_sha: p.headRefOid,

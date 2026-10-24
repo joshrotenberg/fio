@@ -75,6 +75,7 @@ export const pull = (number: number, extra: Partial<PullSummary> = {}): PullSumm
   additions: 10,
   deletions: 2,
   labels: [],
+  files: [],
   body: "",
   commits: 3,
   head_sha: `sha${number}`,

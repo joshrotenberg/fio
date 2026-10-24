@@ -1,5 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
-import { estimateTokens, type Message, type Part, type Role } from "../shared/schema.ts";
+import {
+  estimateTokens,
+  type ItemContext,
+  type Message,
+  type Part,
+  type Role,
+} from "../shared/schema.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -11,6 +17,7 @@ CREATE TABLE IF NOT EXISTS messages (
   input_tokens INTEGER,
   output_tokens INTEGER,
   reply_to INTEGER,
+  context TEXT,
   created_at INTEGER NOT NULL
 );
 `;
@@ -24,6 +31,7 @@ type Row = {
   input_tokens: number | null;
   output_tokens: number | null;
   reply_to: number | null;
+  context: string | null;
   created_at: number;
 };
 
@@ -33,6 +41,7 @@ export type MessageMeta = {
   input_tokens?: number;
   output_tokens?: number;
   reply_to?: number;
+  context?: ItemContext;
 };
 
 /** The one conversation. Messages are append-only. */
@@ -47,14 +56,16 @@ export class Store {
     const cols = this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "reply_to"))
       this.db.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
+    if (!cols.some((c) => c.name === "context"))
+      this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT");
   }
 
   add(role: Role, parts: Part[], meta: MessageMeta = {}, now = Date.now()): Message {
     const res = this.db
       .prepare(
         `INSERT INTO messages
-           (role, parts, provider, model, input_tokens, output_tokens, reply_to, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (role, parts, provider, model, input_tokens, output_tokens, reply_to, context, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         role,
@@ -64,6 +75,7 @@ export class Store {
         meta.input_tokens ?? null,
         meta.output_tokens ?? null,
         meta.reply_to ?? null,
+        meta.context ? JSON.stringify(meta.context) : null,
         now,
       );
     const m = this.get(Number(res.lastInsertRowid));
@@ -101,7 +113,7 @@ export class Store {
     let used = 0;
     for (const row of rows) {
       const m = fromRow(row);
-      used += estimateTokens(row.parts);
+      used += estimateTokens(row.parts + (row.context ?? ""));
       if (used > budget && picked.length) break;
       picked.push(m);
     }
@@ -138,7 +150,9 @@ export class Store {
   /** Estimated tokens in the whole conversation, for the context panel. */
   contextTokens(): number {
     const row = this.db
-      .prepare("SELECT COALESCE(SUM(LENGTH(parts)), 0) AS n FROM messages")
+      .prepare(
+        "SELECT COALESCE(SUM(LENGTH(parts) + COALESCE(LENGTH(context), 0)), 0) AS n FROM messages",
+      )
       .get() as { n: number };
     return estimateTokens(" ".repeat(row.n));
   }
@@ -158,6 +172,7 @@ function fromRow(r: Row): Message {
     input_tokens: r.input_tokens,
     output_tokens: r.output_tokens,
     reply_to: r.reply_to,
+    ...(r.context ? { context: JSON.parse(r.context) as ItemContext } : {}),
     created_at: r.created_at,
   };
 }

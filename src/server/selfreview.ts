@@ -73,15 +73,12 @@ export function gatherSelf(o: {
       error: firstLine(j.error ?? ""),
       when: new Date(j.finished_at ?? j.created_at).toISOString().slice(0, 16),
     })),
-    proposals: o.watch
-      .list(50)
-      .filter((w) => w.status === "proposed")
-      .map((w) => ({
-        id: w.id,
-        action: w.action,
-        repo: w.repo,
-        number: w.number,
-        reason: w.reason,
-      })),
+    proposals: o.watch.proposals().map((w) => ({
+      id: w.id,
+      action: w.action,
+      repo: w.repo,
+      number: w.number,
+      reason: w.reason,
+    })),
   };
 }
