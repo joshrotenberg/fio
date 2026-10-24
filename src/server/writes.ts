@@ -9,7 +9,7 @@ import type {
   RepoRef,
   SetLabels,
 } from "./actions.ts";
-import type { GitHub } from "./github.ts";
+import { type GitHub, mergePull } from "./github.ts";
 import type { RepoList } from "./repos.ts";
 
 /**
@@ -77,11 +77,12 @@ export async function performWrite(
     }
     case "merge_pull_request": {
       const i = a.input as z.infer<typeof MergePull>;
-      const merged = await gh.request<{ merged: boolean; sha: string }>(
-        "PUT",
-        `/repos/${i.repo}/pulls/${i.number}/merge`,
-        { merge_method: i.method, ...(i.sha ? { sha: i.sha } : {}) },
-      );
+      const merged = await mergePull(gh, {
+        repo: i.repo,
+        number: i.number,
+        sha: i.sha || undefined,
+        prefer: i.method,
+      });
       if (i.branch)
         await gh
           .request("DELETE", `/repos/${i.repo}/git/refs/heads/${encodeRef(i.branch)}`)
@@ -90,6 +91,7 @@ export async function performWrite(
         url: `https://github.com/${i.repo}/pull/${i.number}`,
         merged: merged.merged,
         sha: merged.sha,
+        method: merged.method,
       };
     }
     case "add_repo":

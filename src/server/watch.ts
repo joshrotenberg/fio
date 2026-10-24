@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Dashboard, RepoStatus } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
-import type { GitHub } from "./github.ts";
+import { type GitHub, mergePull } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { profileFor } from "./profiles.ts";
@@ -382,7 +382,7 @@ export class Watch {
   }
 
   /**
-   * The direct steps, no agent: mark ready or squash-merge through the GitHub API, recorded
+   * The direct steps, no agent: mark ready or merge through the GitHub API (squash when the repo allows it), recorded
    * as an action with its result. Preconditions are re-checked against the last look.
    */
   private async perform(w: Work): Promise<void> {
@@ -418,13 +418,9 @@ export class Watch {
       }
       const review = this.reviewOf(w.repo, w.number, w.sha);
       if (review?.verdict !== "approve") throw new Error("no approving review of this head");
-      const merged = await gh.request<{ merged: boolean; sha: string }>(
-        "PUT",
-        `/repos/${w.repo}/pulls/${w.number}/merge`,
-        { merge_method: "squash", sha: w.sha },
-      );
+      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
       await gh.request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.branch}`).catch(() => {});
-      return { merged: merged.merged, sha: merged.sha };
+      return { merged: merged.merged, sha: merged.sha, method: merged.method };
     });
     finish(done?.status === "done" ? "done" : "failed");
     if (w.action === "merge_pr" && done?.status === "done" && done.result?.merged)
