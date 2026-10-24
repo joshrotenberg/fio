@@ -117,6 +117,24 @@ describe("app", () => {
   });
 });
 
+describe("replies", () => {
+  const post = (body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  it("stores reply_to and rejects a reply to a message that does not exist", async () => {
+    const { app, store } = build();
+    const first = store.add("assistant", [{ type: "text", text: "earlier" }]);
+    const ok = await app.request("/api/chat", post({ text: "about that", reply_to: first.id }));
+    await sse(ok);
+    expect(store.list().find((m) => m.role === "user")?.reply_to).toBe(first.id);
+    const bad = await app.request("/api/chat", post({ text: "about that", reply_to: 999 }));
+    expect(bad.status).toBe(400);
+  });
+});
+
 describe("jobs endpoints", () => {
   const post = (_path: string, body: unknown) => ({
     method: "POST",

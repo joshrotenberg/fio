@@ -22,6 +22,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 ## What works now
 
 - The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
+- Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
+  as a small line above the new one, and the capo sees the quoted text with the reply.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,

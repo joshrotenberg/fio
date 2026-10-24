@@ -1,4 +1,10 @@
-import type { ChatEvent, Message, Part } from "../../shared/schema.ts";
+import {
+  type ChatEvent,
+  type ChatRequest,
+  type Message,
+  messageText,
+  type Part,
+} from "../../shared/schema.ts";
 import type { Store } from "../db.ts";
 import type { Provider, ProviderMessage } from "../providers/types.ts";
 import type { Tool } from "../tools.ts";
@@ -16,21 +22,24 @@ export type CapoDeps = {
 };
 
 const RESULT_LIMIT = 24_000;
+const QUOTE_LIMIT = 300;
 
 /**
  * The main agent. One user message in; the reply streams out as events while the store
  * records every message, including tool calls and their results, so the conversation is
  * complete on any device. A turn that fails or is stopped still ends in an assistant
- * message saying so, keeping whatever text streamed before it.
+ * message saying so, keeping whatever text streamed before it. A message that replies to
+ * an earlier one records its id, and the model sees the quoted text ahead of it.
  */
 export async function runCapo(
   deps: CapoDeps,
-  text: string,
+  input: string | ChatRequest,
   emit: (e: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<Message> {
   const { provider, store } = deps;
-  const user = store.add("user", [{ type: "text", text }]);
+  const { text, reply_to } = typeof input === "string" ? { text: input } : input;
+  const user = store.add("user", [{ type: "text", text }], { reply_to });
   emit({ type: "user", message: user });
   // The text streamed so far in the current round, kept for the failure message.
   let partial = "";
@@ -71,7 +80,7 @@ async function turn(
   for (let round = 0; ; round++) {
     const history: ProviderMessage[] = store
       .context(deps.contextBudget ?? 60_000)
-      .map((m) => ({ role: m.role, parts: m.parts }));
+      .map((m) => ({ role: m.role, parts: withQuote(store, m) }));
     const parts: Part[] = [];
     let textBuf = "";
     // All text of this round, across tool calls, for the failure message.
@@ -143,4 +152,21 @@ async function turn(
     }
     store.add("user", results);
   }
+}
+
+/**
+ * A reply's parts with the quoted message ahead of its text, so the model knows what
+ * "this" refers to even when the quoted message has left the context window.
+ */
+export function withQuote(store: Store, m: Message): Part[] {
+  const quoted = m.reply_to ? store.get(m.reply_to) : undefined;
+  const at = m.parts.findIndex((p) => p.type === "text");
+  if (!quoted || at < 0) return m.parts;
+  let snippet = messageText(quoted).replace(/\s+/g, " ").trim();
+  if (snippet.length > QUOTE_LIMIT) snippet = `${snippet.slice(0, QUOTE_LIMIT)}...`;
+  const whose = quoted.role === "assistant" ? "your" : "my";
+  const prefix = `[Replying to ${whose} earlier message: "${snippet}"]\n\n`;
+  return m.parts.map((p, i) =>
+    i === at && p.type === "text" ? { type: "text", text: prefix + p.text } : p,
+  );
 }

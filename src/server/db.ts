@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS messages (
   model TEXT,
   input_tokens INTEGER,
   output_tokens INTEGER,
+  reply_to INTEGER,
   created_at INTEGER NOT NULL
 );
 `;
@@ -22,6 +23,7 @@ type Row = {
   model: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
+  reply_to: number | null;
   created_at: number;
 };
 
@@ -30,6 +32,7 @@ export type MessageMeta = {
   model?: string;
   input_tokens?: number;
   output_tokens?: number;
+  reply_to?: number;
 };
 
 /** The one conversation. Messages are append-only. */
@@ -41,13 +44,17 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode=WAL");
     this.db.exec(SCHEMA);
+    const cols = this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "reply_to"))
+      this.db.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
   }
 
   add(role: Role, parts: Part[], meta: MessageMeta = {}, now = Date.now()): Message {
     const res = this.db
       .prepare(
-        `INSERT INTO messages (role, parts, provider, model, input_tokens, output_tokens, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages
+           (role, parts, provider, model, input_tokens, output_tokens, reply_to, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         role,
@@ -56,6 +63,7 @@ export class Store {
         meta.model ?? null,
         meta.input_tokens ?? null,
         meta.output_tokens ?? null,
+        meta.reply_to ?? null,
         now,
       );
     const m = this.get(Number(res.lastInsertRowid));
@@ -149,6 +157,7 @@ function fromRow(r: Row): Message {
     model: r.model,
     input_tokens: r.input_tokens,
     output_tokens: r.output_tokens,
+    reply_to: r.reply_to,
     created_at: r.created_at,
   };
 }

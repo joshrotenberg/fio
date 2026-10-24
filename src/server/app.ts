@@ -207,6 +207,8 @@ export function createApp(store: Store, o: AppOptions) {
   app.post("/api/chat", async (c) => {
     const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
+    if (body.data.reply_to && !store.get(body.data.reply_to))
+      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
     const abort = new AbortController();
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => abort.abort());
@@ -237,7 +239,7 @@ export function createApp(store: Store, o: AppOptions) {
                 memory: memoryFor(text),
               }),
           },
-          body.data.text,
+          body.data,
           emit,
           abort.signal,
         );

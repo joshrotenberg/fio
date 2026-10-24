@@ -1,3 +1,7 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Store } from "../src/server/db.ts";
 
@@ -36,5 +40,27 @@ describe("Store", () => {
     expect(tail[0]?.parts[0]).toMatchObject({ type: "text", text: "new question" });
     // A large budget keeps everything.
     expect(s.context(100_000)).toHaveLength(5);
+  });
+
+  it("keeps reply_to on a reply", () => {
+    const s = new Store(":memory:");
+    const first = s.add("assistant", [{ type: "text", text: "a" }]);
+    const reply = s.add("user", [{ type: "text", text: "b" }], { reply_to: first.id });
+    expect(s.get(reply.id)?.reply_to).toBe(first.id);
+    expect(first.reply_to).toBeNull();
+  });
+
+  it("adds the reply_to column to a database made before it existed", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "fio-store-")), "fio.db");
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE messages (
+      id INTEGER PRIMARY KEY, role TEXT NOT NULL, parts TEXT NOT NULL, provider TEXT,
+      model TEXT, input_tokens INTEGER, output_tokens INTEGER, created_at INTEGER NOT NULL)`);
+    old.exec(`INSERT INTO messages (role, parts, created_at) VALUES ('user', '[]', 1)`);
+    old.close();
+    const s = new Store(path);
+    expect(s.get(1)?.reply_to).toBeNull();
+    expect(s.add("user", [], { reply_to: 1 }).reply_to).toBe(1);
+    s.close();
   });
 });
