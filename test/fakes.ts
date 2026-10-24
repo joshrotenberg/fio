@@ -104,6 +104,18 @@ export class FakeGitHub implements GitHub {
     return this.restData[path] as T;
   }
   posts: { path: string; body: Record<string, unknown> }[] = [];
+  requests: { method: string; path: string; body?: Record<string, unknown> }[] = [];
+  async request<T>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
+    this.requests.push({ method, path, body });
+    if (method === "PUT" && path.endsWith("/merge")) return { merged: true, sha: "mergesha" } as T;
+    return {} as T;
+  }
+  async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+    this.requests.push({ method: "GRAPHQL", path: query.slice(0, 40), body: variables });
+    if (query.includes("pullRequest(number"))
+      return { repository: { pullRequest: { id: "PR_node" } } } as T;
+    return {} as T;
+  }
   async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
     this.posts.push({ path, body });
     if (path.endsWith("/issues"))

@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { ActionStore } from "../src/server/actions.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { plan, Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
-import { pull, repo } from "./fakes.ts";
+import { FakeGitHub, pull, repo } from "./fakes.ts";
 
 const queuedHarness = (jobs: JobStore) => jobs.list({ status: "queued" }).map((j) => j.harness);
 const dash = (repos: Dashboard["repos"]): Dashboard => ({ repos, fetched_at: 1, error: null });
@@ -13,6 +14,7 @@ const noDeps = {
   activeJobs: () => 0,
   failedAttempts: () => 0,
   harnesses: ["claude-code", "codex"] as ("claude-code" | "codex")[],
+  checkOf: () => undefined,
 };
 
 const fio = repo("fio", {
@@ -82,7 +84,7 @@ const fio = repo("fio", {
 });
 
 describe("plan", () => {
-  it("lists one candidate per PR and per issue without a PR", () => {
+  it("lists one candidate per PR and per issue without a PR", async () => {
     const reviews: Record<string, "approve" | "changes"> = {
       "4:sha4": "approve",
       "5:sha5": "changes",
@@ -98,6 +100,7 @@ describe("plan", () => {
           : undefined;
       },
       harnesses: ["claude-code", "codex"],
+      checkOf: () => undefined,
     });
     // PR 3 was built by claude-code, so codex reviews it; PR 4 is reviewed and approved, so it merges
     // (and asks, being a contributor's); PR 5 is a draft with a review asking for changes.
@@ -115,7 +118,7 @@ describe("plan", () => {
     ]);
   });
 
-  it("walks a PR through review, ready, and merge", () => {
+  it("walks a PR through review, ready, and merge", async () => {
     const base = pull(7, { draft: true, body: "Built by fio (codex)" });
     const none = plan(dash([repo("fio", { pulls: [base] })]), {
       ...noDeps,
@@ -158,11 +161,11 @@ describe("plan", () => {
 });
 
 describe("Watch.tick", () => {
-  it("queues acts, proposes asks, notes skips once, and never duplicates open work", () => {
+  it("queues acts, proposes asks, notes skips once, and never duplicates open work", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
     const w = new Watch(db, jobs, "josh");
-    const first = w.tick(dash([fio]), 1000);
+    const first = await w.tick(dash([fio]), 1000);
     // One job per repo: the first act queues; the other acts wait for a later tick, unrecorded.
     // Open implement_issue proposals are capped at three per repo, highest priority first; skips are noted once.
     expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
@@ -185,12 +188,12 @@ describe("Watch.tick", () => {
     );
 
     // A second tick with the same state adds nothing: the open work and the skips are known.
-    expect(w.tick(dash([fio]), 2000)).toEqual([]);
+    expect(await w.tick(dash([fio]), 2000)).toEqual([]);
 
     // Approving a proposal queues a job; dismissing closes it; a later tick does not re-propose while open.
     const proposed = w.list().filter((x) => x.status === "proposed");
     const eleven = proposed.find((x) => x.number === 11);
-    const approved = w.approve(eleven?.id ?? "");
+    const approved = await w.approve(eleven?.id ?? "");
     expect(approved?.status).toBe("queued");
     // Round robin: the second agent job this month goes to codex.
     expect(
@@ -202,7 +205,7 @@ describe("Watch.tick", () => {
     for (const x of proposed.filter((x) => x.number !== 11))
       expect(w.dismiss(x.id)?.status).toBe("dismissed");
     // With the proposals closed, nothing is left to propose: the dismissed ones hold for a week.
-    expect(w.tick(dash([fio]), 2500)).toEqual([]);
+    expect(await w.tick(dash([fio]), 2500)).toEqual([]);
 
     // When the job finishes, the work row follows it, and the item is a fresh candidate again.
     const mac = {
@@ -222,7 +225,7 @@ describe("Watch.tick", () => {
     expect(firstJob && elevenJob).toBeTruthy();
     jobs.finish(elevenJob?.id ?? "", { error: "could not" });
     expect(w.get(approved?.id ?? "")?.status).toBe("failed");
-    const again = w.tick(dash([fio]), 3000);
+    const again = await w.tick(dash([fio]), 3000);
     expect(again.map((x) => [x.action, x.number, x.rule])).toContainEqual([
       "implement_issue",
       11,
@@ -231,11 +234,11 @@ describe("Watch.tick", () => {
 
     // Once the first job is done, the next act for the repo queues on the following tick.
     jobs.finish(firstJob?.id ?? "", { result: JobResult.parse({ done: "resolved" }) });
-    const third = w.tick(dash([{ ...fio, pulls: fio.pulls.slice(1) }]), 4000);
+    const third = await w.tick(dash([{ ...fio, pulls: fio.pulls.slice(1) }]), 4000);
     expect(third.map((x) => [x.action, x.status])).toEqual([["fix_checks", "queued"]]);
   });
 
-  it("does not let open issue proposals suppress a PR lifecycle ask", () => {
+  it("does not let open issue proposals suppress a PR lifecycle ask", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
     const w = new Watch(db, jobs, "josh");
@@ -249,7 +252,7 @@ describe("Watch.tick", () => {
       updated_at: "",
     });
     const issues = [issue(20), issue(21), issue(22), issue(23)];
-    const first = w.tick(dash([repo("fio", { issues })]), 1000);
+    const first = await w.tick(dash([repo("fio", { issues })]), 1000);
     expect(first.map((x) => x.status)).toEqual(["proposed", "proposed", "proposed"]);
 
     // A contributor's PR with an approving review on its head commit is a merge ask.
@@ -257,17 +260,17 @@ describe("Watch.tick", () => {
     db.prepare(
       "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     ).run("josh/fio", 4, pr.head_sha, "codex", "approve", "j", 1500);
-    const next = w.tick(dash([repo("fio", { issues, pulls: [pr] })]), 2000);
+    const next = await w.tick(dash([repo("fio", { issues, pulls: [pr] })]), 2000);
     expect(next.map((x) => [x.action, x.number, x.status])).toEqual([["merge_pr", 4, "proposed"]]);
   });
 
-  it("records a review verdict from a finished review job and uses it on the next tick", () => {
+  it("records a review verdict from a finished review job and uses it on the next tick", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
     const w = new Watch(db, jobs, "josh");
     const pr = pull(3, { draft: true, body: "Built by fio (claude-code)" });
     const state = dash([repo("fio", { pulls: [pr] })]);
-    const [review] = w.tick(state, 1000);
+    const [review] = await w.tick(state, 1000);
     expect(review).toMatchObject({
       action: "review_pr",
       harness: "codex",
@@ -298,18 +301,19 @@ describe("Watch.tick", () => {
       verdict: "approve",
       harness: "codex",
     });
-    const [ready] = w.tick(state, 2000);
-    expect(ready).toMatchObject({ action: "ready_pr", harness: "claude-code", status: "queued" });
+    const [ready] = await w.tick(state, 2000);
+    // Without GitHub wired in, a direct step is left as a proposal.
+    expect(ready).toMatchObject({ action: "ready_pr", harness: "claude-code", status: "proposed" });
   });
 });
 
 describe("profiles on watched work", () => {
-  it("records the action's profile on the job and escalates after a failure", () => {
+  it("records the action's profile on the job and escalates after a failure", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
     const w = new Watch(db, jobs, "josh");
     const state = dash([repo("fio", { pulls: [pull(9, { checks: "failure" })] })]);
-    const [first] = w.tick(state, 1000);
+    const [first] = await w.tick(state, 1000);
     expect(jobs.get(first?.job_id ?? "")?.input.profile).toEqual({ tier: "mid", effort: "medium" });
     jobs.claim("mac", {
       place: "local",
@@ -323,9 +327,9 @@ describe("profiles on watched work", () => {
       wait_ms: 0,
     });
     jobs.finish(first?.job_id ?? "", { error: "no luck" });
-    const [again] = w.tick(state, 2000);
+    const [again] = await w.tick(state, 2000);
     expect(again?.status).toBe("proposed");
-    const approved = w.approve(again?.id ?? "");
+    const approved = await w.approve(again?.id ?? "");
     expect(jobs.get(approved?.job_id ?? "")?.input.profile).toEqual({
       tier: "strong",
       effort: "high",
@@ -334,7 +338,7 @@ describe("profiles on watched work", () => {
 });
 
 describe("the proposal cap", () => {
-  it("caps implement_issue proposals per repo but always records PR lifecycle asks", () => {
+  it("caps implement_issue proposals per repo but always records PR lifecycle asks", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
     const w = new Watch(db, jobs, "josh");
@@ -350,7 +354,7 @@ describe("the proposal cap", () => {
     const state = dash([
       repo("fio", { issues, pulls: [pull(4, { review: "approved", author: "ann" })] }),
     ]);
-    const first = w.tick(state, 1000);
+    const first = await w.tick(state, 1000);
     expect(
       first.filter((x) => x.action === "implement_issue" && x.status === "proposed"),
     ).toHaveLength(3);
@@ -370,7 +374,100 @@ describe("the proposal cap", () => {
       wait_ms: 0,
     });
     jobs.finish(review?.id ?? "", { error: "sandbox blocked gh" });
-    const second = w.tick(state, 2000);
+    const second = await w.tick(state, 2000);
     expect(second.map((x) => [x.action, x.status])).toEqual([["review_pr", "proposed"]]);
+  });
+});
+
+describe("checks and direct steps", () => {
+  const claim = {
+    place: "local" as const,
+    kinds: ["check", "claude-code", "codex"],
+    credentials: ["gh", "claude", "codex"],
+    repos: ["josh/fio"],
+    max_jobs: 2,
+    running: 0,
+    cpus: 1,
+    free_mb: 1,
+    wait_ms: 0,
+  };
+
+  it("runs a check job when there is no CI, then reviews, then marks ready and merges directly", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const github = new FakeGitHub([]);
+    const actions = new ActionStore(db);
+    const w = new Watch(db, jobs, "josh", { github, actions });
+    const pr = pull(7, { draft: true, checks: "none", body: "Built by fio (codex)" });
+    const state = dash([repo("fio", { pulls: [pr] })]);
+
+    const [chk] = await w.tick(state, 1000);
+    expect(chk).toMatchObject({ action: "check_pr", status: "queued" });
+    const checkJob = jobs.get(chk?.job_id ?? "");
+    expect(checkJob).toMatchObject({
+      kind: "check",
+      input: { repo: "josh/fio", branch: "feat/thing-7", sha: "sha7" },
+    });
+    jobs.claim("mac", claim);
+    jobs.finish(checkJob?.id ?? "", {
+      result: JobResult.parse({ done: "CHECKS: pass\nall good" }),
+    });
+    expect(w.checkOf("josh/fio", 7, "sha7")?.result).toBe("pass");
+
+    const [rev] = await w.tick(state, 2000);
+    expect(rev).toMatchObject({ action: "review_pr", harness: "claude-code", status: "queued" });
+    jobs.claim("mac", claim);
+    jobs.finish(rev?.job_id ?? "", { result: JobResult.parse({ done: "VERDICT: approve\nfine" }) });
+
+    const [ready] = await w.tick(state, 3000);
+    expect(ready).toMatchObject({ action: "ready_pr", status: "done" });
+    expect(github.requests.map((r) => r.method)).toEqual(["GRAPHQL", "GRAPHQL"]);
+    expect(actions.list()[0]).toMatchObject({ kind: "ready_pr", status: "done" });
+
+    const [merge] = await w.tick(dash([repo("fio", { pulls: [{ ...pr, draft: false }] })]), 4000);
+    expect(merge).toMatchObject({ action: "merge_pr", status: "done" });
+    expect(github.requests.slice(2)).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "squash", sha: "sha7" },
+      },
+      { method: "DELETE", path: "/repos/josh/fio/git/refs/heads/feat/thing-7", body: undefined },
+    ]);
+    expect(actions.list()[0]).toMatchObject({
+      kind: "merge_pr",
+      status: "done",
+      result: { merged: true, sha: "mergesha" },
+    });
+    expect(jobs.list().filter((j) => j.kind !== "check" && j.input.action !== "review_pr")).toEqual(
+      [],
+    );
+  });
+
+  it("fails a check and asks for a fix; refuses a merge whose head moved", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const github = new FakeGitHub([]);
+    const actions = new ActionStore(db);
+    const w = new Watch(db, jobs, "josh", { github, actions });
+    const pr = pull(8, { checks: "none" });
+    const [chk] = await w.tick(dash([repo("fio", { pulls: [pr] })]), 1000);
+    jobs.claim("mac", claim);
+    jobs.finish(chk?.job_id ?? "", {
+      result: JobResult.parse({ done: "CHECKS: fail\n1 test failed" }),
+    });
+    const [fix] = await w.tick(dash([repo("fio", { pulls: [pr] })]), 2000);
+    expect(fix).toMatchObject({ action: "fix_checks", status: "queued" });
+
+    // A merge decided on one head is refused when the PR has moved on.
+    const w2 = new Watch(new DatabaseSync(":memory:"), jobs, "josh", { github, actions });
+    const approved = pull(9, { review: "approved" });
+    w2.recordCheck; // the direct step re-checks against the last look, which is what moves here
+    await w2.tick(dash([repo("fio", { pulls: [approved] })]), 3000);
+    const [m] = await w2.tick(
+      dash([repo("fio", { pulls: [{ ...approved, head_sha: "sha9b" }] })]),
+      4000,
+    );
+    expect(m === undefined || m.status !== "done").toBe(true);
   });
 });

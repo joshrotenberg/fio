@@ -424,13 +424,13 @@ export function createApp(store: Store, o: AppOptions) {
   // ?dry=1 looks without queuing or proposing anything.
   app.post("/api/watch", async (c) => {
     const d = await o.dashboard.get(c.req.query("refresh") === "1");
-    const touched = c.req.query("dry") === "1" ? [] : o.watch.tick(d);
+    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d);
     if (c.req.query("dry") === "1") o.watch.preview(d);
     return c.json({ touched, ...watchView() });
   });
 
-  app.post("/api/work/:id/approve", (c) => {
-    const w = o.watch.approve(c.req.param("id"));
+  app.post("/api/work/:id/approve", async (c) => {
+    const w = await o.watch.approve(c.req.param("id"));
     return w ? c.json(w) : c.json({ error: "not found" }, 404);
   });
 

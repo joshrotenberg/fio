@@ -14,7 +14,8 @@ and repo state into jobs for workers.
   the rules in `skills/` prepended, and end in the same report: done, next, blockers,
   decisions, snippet, attention.
 - **Watch loop**: every few minutes repo state becomes candidates (conflicts, failing checks,
-  reviews by the other harness, address review, ready, merge, implement issue). `decide` says
+  checks by a job when there is no CI, reviews by the other harness, address review, ready and
+  merge as direct GitHub calls, implement issue). `decide` says
   act, ask, or skip with a reason; acts queue one job per repo, asks become proposals in the
   Watch panel, skips are noted. Harness choice is round robin by jobs this month.
 - **Client** (`src/client`): a React PWA. The chat is iMessage-style with streaming; panels

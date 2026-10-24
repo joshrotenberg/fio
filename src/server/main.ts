@@ -33,8 +33,8 @@ const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, repos);
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
-const watch = new Watch(store.db, jobs, me);
 const actions = new ActionStore(store.db);
+const watch = new Watch(store.db, jobs, me, { github, actions });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
@@ -71,7 +71,7 @@ const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
 if (watchMinutes > 0) {
   const tick = async () => {
     try {
-      const touched = watch.tick(await dashboard.get(true));
+      const touched = await watch.tick(await dashboard.get(true));
       if (touched.length) {
         console.error(
           `watch: ${touched.map((w) => `${w.action} ${w.repo}#${w.number} ${w.status}`).join("; ")}`,

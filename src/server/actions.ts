@@ -17,7 +17,17 @@ export const FileIssue = z.object({
   labels: z.array(z.string()).default([]),
 });
 
-export const ACTION_KINDS = { file_issue: FileIssue } as const;
+export const PullRef = z.object({
+  repo: z.string(),
+  number: z.number().int().positive(),
+  sha: z.string().default(""),
+});
+
+export const ACTION_KINDS = {
+  file_issue: FileIssue,
+  ready_pr: PullRef,
+  merge_pr: PullRef,
+} as const;
 export type ActionKind = keyof typeof ACTION_KINDS;
 
 export type Action = {
