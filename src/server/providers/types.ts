@@ -3,8 +3,8 @@ import type { Part, Role } from "../../shared/schema.ts";
 
 /**
  * The transport boundary. Nothing provider-specific crosses it: the capo and subagents
- * speak in these types, and each provider translates. Anthropic first; OpenAI-compatible
- * endpoints (OpenAI itself, local models) next.
+ * speak in these types, and each provider translates: Anthropic, `claude -p`, and
+ * OpenAI-compatible endpoints (OpenAI itself, local models).
  */
 
 export type ProviderMessage = { role: Role; parts: Part[] };

@@ -2,6 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from "./anthropic.ts";
 import { ClaudeCodeProvider } from "./claude-code.ts";
+import {
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_OPENAI_URL,
+  type OpenAICompatibleOptions,
+  OpenAICompatibleProvider,
+} from "./openai.ts";
 import type { Provider } from "./types.ts";
 
 export type ProviderInfo = { id: string; model: string; configured: boolean };
@@ -13,6 +19,8 @@ export type ProviderInfo = { id: string; model: string; configured: boolean };
 export class Providers {
   private all = new Map<string, Provider>();
   private apiKey = "";
+  /** How each OpenAI-compatible entry was built, so `withModel` can build it again. */
+  private compatible = new Map<string, OpenAICompatibleOptions>();
   readonly info: ProviderInfo[] = [];
 
   constructor(o: { dataDir: string; env?: NodeJS.ProcessEnv }) {
@@ -29,6 +37,35 @@ export class Providers {
     const claude = new ClaudeCodeProvider({ model: claudeModel });
     this.all.set(claude.id, claude);
     this.info.push({ id: claude.id, model: claudeModel, configured: true });
+
+    const openaiFile = join(o.dataDir, "openai.key");
+    const openaiKey =
+      env.OPENAI_API_KEY ?? (existsSync(openaiFile) ? readFileSync(openaiFile, "utf8").trim() : "");
+    const openai: OpenAICompatibleOptions = {
+      id: "openai",
+      baseUrl: env.FIO_OPENAI_URL ?? DEFAULT_OPENAI_URL,
+      apiKey: openaiKey,
+      model: env.FIO_OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
+      maxTokensParam: "max_completion_tokens",
+    };
+    if (openaiKey) this.addCompatible(openai);
+    this.info.push({ id: "openai", model: openai.model, configured: Boolean(openaiKey) });
+
+    // A model server on this machine or the network (Ollama, LM Studio, vLLM). No key.
+    const local: OpenAICompatibleOptions = {
+      id: "local",
+      baseUrl: env.FIO_LOCAL_URL ?? "",
+      model: env.FIO_LOCAL_MODEL ?? "",
+    };
+    const localReady = Boolean(local.baseUrl && local.model);
+    if (localReady) this.addCompatible(local);
+    this.info.push({ id: "local", model: local.model, configured: localReady });
+  }
+
+  private addCompatible(o: OpenAICompatibleOptions) {
+    const id = o.id ?? "openai";
+    this.compatible.set(id, o);
+    this.all.set(id, new OpenAICompatibleProvider(o));
   }
 
   get(id: string): Provider | undefined {
@@ -42,6 +79,8 @@ export class Providers {
     if (base.model === model) return base;
     if (id === "anthropic") return new AnthropicProvider({ apiKey: this.apiKey, model });
     if (id === "claude-code") return new ClaudeCodeProvider({ model });
+    const compatible = this.compatible.get(id);
+    if (compatible) return new OpenAICompatibleProvider({ ...compatible, model });
     return base;
   }
 
