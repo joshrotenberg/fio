@@ -282,10 +282,10 @@ describe("native call budget at the endpoint", () => {
   });
 });
 
-const mkApp = (capo: Provider) => {
+const mkApp = (capo: Provider, gh?: FakeGitHub) => {
   const store = new Store(":memory:");
   const jobs = new JobStore(store.db);
-  const github = new FakeGitHub([repo("fio")]);
+  const github = gh ?? new FakeGitHub([repo("fio")]);
   const app = createApp(store, {
     token: "t",
     selfUrl: "http://capo",
@@ -360,5 +360,69 @@ describe("cancellation before the process starts", () => {
     }))
       events.push(ev.type);
     expect(events).toEqual(["done"]);
+  });
+});
+
+describe("a call still running when the stream ends", () => {
+  it("is recorded once it finishes", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let started: () => void = () => {};
+    const running = new Promise<void>((r) => {
+      started = r;
+    });
+    class Gated extends FakeGitHub {
+      override async rest<T>(_path: string): Promise<T> {
+        started();
+        await gate;
+        return {
+          title: "t",
+          state: "open",
+          merged: false,
+          head: { sha: "abc", ref: "b", repo: { full_name: "josh/fio" } },
+        } as T;
+      }
+    }
+    const ref: { app?: ReturnType<typeof createApp>; call?: Promise<Response> | Response } = {};
+    const capo: Provider = {
+      id: "native",
+      model: "m",
+      capabilities: { tools: true, json: false },
+      async *stream(req) {
+        const base = req.bridge?.url.replace("http://capo", "");
+        ref.call = ref.app?.request(`${base}/tools/merge_pull_request`, {
+          method: "POST",
+          headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+          body: JSON.stringify({ input: { repo: "josh/fio", number: 1 } }),
+        });
+        await running;
+        yield { type: "text", text: "working" };
+        throw new ProviderError("native", "claude exited");
+      },
+      async json() {
+        throw new Error("no");
+      },
+    };
+    const { app, store } = mkApp(capo, new Gated([repo("fio")]));
+    ref.app = app;
+    // The stream fails while the tool is open; the tool completes shortly after.
+    setTimeout(release, 30);
+    await (
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "merge it" }),
+      })
+    ).text();
+    // The turn waited for the tool, so the record is there when the chat ends.
+    const parts = store.list().flatMap((m) => m.parts);
+    expect(
+      parts.filter((p) => p.type === "tool_call" && p.name === "merge_pull_request").length,
+    ).toBe(1);
+    expect(
+      parts.filter((p) => p.type === "tool_result" && p.name === "merge_pull_request").length,
+    ).toBe(1);
   });
 });

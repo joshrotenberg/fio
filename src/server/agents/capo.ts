@@ -28,7 +28,7 @@ export type CapoDeps = {
   /** Milliseconds one model call may run before it is stopped. Default ten minutes. */
   streamTimeoutMs?: number;
   /**
-   * Calls the bridge endpoint has run for this turn, appended as they finish. The capo records
+   * Calls the bridge endpoint has run for this turn, appended as they start. The capo records
    * each one, matching the transport's own report of it, so an executed call is never lost
    * when the stream fails or is stopped before the report arrives.
    */
@@ -41,6 +41,8 @@ export type ExecutedCall = {
   content: string;
   is_error: boolean;
   recorded?: boolean;
+  /** Set while the call is still running; the capo waits for it before the final record. */
+  pending?: Promise<void>;
 };
 
 const QUOTE_LIMIT = 300;
@@ -175,7 +177,8 @@ async function turn(
           // The transport ran it already: record call and result, unless the ledger did.
           const key = JSON.stringify(ev.input);
           const seen = deps.executed?.find(
-            (x) => !x.recorded && x.name === ev.name && JSON.stringify(x.input) === key,
+            (x) =>
+              !x.recorded && !x.pending && x.name === ev.name && JSON.stringify(x.input) === key,
           );
           if (seen) seen.recorded = true;
           recordNative(ev.id, ev.name, ev.input, ev.content, ev.is_error);
@@ -196,6 +199,8 @@ async function turn(
       }
     } finally {
       // Calls that ran but were never reported by the stream (it failed, or was stopped).
+      // One still running finishes first, so its side effect has a record.
+      await Promise.all((deps.executed ?? []).map((x) => x.pending));
       for (const x of deps.executed ?? []) {
         if (x.recorded) continue;
         x.recorded = true;

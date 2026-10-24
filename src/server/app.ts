@@ -392,16 +392,26 @@ export function createApp(store: Store, o: AppOptions) {
         content: "tool-call budget for this turn is used up; answer with what you have",
         is_error: true,
       });
-    // The ledger keeps what ran, so the capo records it even if the stream never reports it.
-    let content: string;
-    let is_error = false;
-    try {
-      content = limitResult(await tool.run(body.data.input));
-    } catch (e) {
-      content = e instanceof Error ? e.message : String(e);
-      is_error = true;
-    }
-    t.executed.push({ name: tool.spec.name, input: body.data.input, content, is_error });
+    // The ledger entry exists before the call runs, so the capo can wait for it and record it
+    // even if the stream has already ended.
+    const entry: ExecutedCall = {
+      name: tool.spec.name,
+      input: body.data.input,
+      content: "",
+      is_error: false,
+    };
+    t.executed.push(entry);
+    entry.pending = (async () => {
+      try {
+        entry.content = limitResult(await tool.run(body.data.input));
+      } catch (e) {
+        entry.content = e instanceof Error ? e.message : String(e);
+        entry.is_error = true;
+      }
+    })();
+    await entry.pending;
+    entry.pending = undefined;
+    const { content, is_error } = entry;
     return c.json({ content, is_error });
   });
 
