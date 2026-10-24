@@ -19,6 +19,8 @@ export type CapoDeps = {
   contextBudget?: number;
   /** Tool rounds per user message before the capo is told to answer. */
   maxRounds?: number;
+  /** For transports with native tool use: where they call back to run this turn's tools. */
+  bridge?: { url: string; token: string };
 };
 
 const RESULT_LIMIT = 24_000;
@@ -93,12 +95,41 @@ async function turn(
       messages: history,
       tools: round < maxRounds ? tools.map((t) => t.spec) : [],
       signal,
+      bridge: deps.bridge,
     })) {
       if (ev.type === "text") {
         textBuf += ev.text;
         roundText += ev.text;
         progress(roundText);
         emit(ev);
+      } else if (ev.type === "tool_done") {
+        // The transport ran it already: close the assistant message so far, record call and
+        // result as the conversation would have them, and carry on in a fresh message.
+        if (textBuf) parts.push({ type: "text", text: textBuf });
+        textBuf = "";
+        parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+        emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+        const partial = store.add("assistant", parts.splice(0), {
+          provider: provider.id,
+          model: provider.model,
+        });
+        emit({ type: "assistant", message: partial });
+        store.add("user", [
+          {
+            type: "tool_result",
+            call_id: ev.id,
+            name: ev.name,
+            content: ev.content,
+            is_error: ev.is_error,
+          },
+        ]);
+        emit({
+          type: "tool_result",
+          call_id: ev.id,
+          name: ev.name,
+          is_error: ev.is_error,
+          summary: ev.is_error ? ev.content : `${ev.content.length} chars`,
+        });
       } else if (ev.type === "tool_call") {
         if (textBuf) parts.push({ type: "text", text: textBuf });
         textBuf = "";

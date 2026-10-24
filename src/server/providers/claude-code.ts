@@ -64,17 +64,19 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
-    if (req.tools?.length) {
+    if (req.tools?.length && !req.bridge) {
       yield* this.toolTurn(req, req.tools);
       return;
     }
     const prompt = renderConversation(req.messages);
+    const native = Boolean(req.tools?.length && req.bridge);
     const args = [
       ...this.baseArgs(prompt, req.system),
       "--output-format",
       "stream-json",
       "--verbose",
       "--include-partial-messages",
+      ...(native ? nativeToolArgs(req.bridge as { url: string; token: string }) : []),
     ];
     const child = spawn("claude", args, { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
     req.signal?.addEventListener("abort", () => child.kill());
@@ -88,6 +90,7 @@ export class ClaudeCodeProvider implements Provider {
     const closed = new Promise<number>((resolve) =>
       child.on("close", (code) => resolve(code ?? 1)),
     );
+    const pending = new Map<string, { name: string; input: Record<string, unknown> }>();
     for await (const line of lines) {
       let e: {
         type?: string;
@@ -95,6 +98,7 @@ export class ClaudeCodeProvider implements Provider {
         result?: string;
         usage?: { input_tokens?: number; output_tokens?: number };
         event?: { type?: string; delta?: { type?: string; text?: string } };
+        message?: { content?: unknown };
       };
       try {
         e = JSON.parse(line);
@@ -105,6 +109,8 @@ export class ClaudeCodeProvider implements Provider {
         if (e.event.delta?.type === "text_delta" && e.event.delta.text) {
           yield { type: "text", text: e.event.delta.text };
         }
+      } else if (native && (e.type === "assistant" || e.type === "user")) {
+        for (const ev of nativeToolEvents(e.type, e.message?.content, pending)) yield ev;
       } else if (e.type === "result") {
         if (e.is_error) error = e.result ?? "claude failed";
         usage = {
@@ -180,6 +186,74 @@ const RESULT_IN_PROMPT = 6000;
  * The transcript as text, so one `claude -p` call sees the whole thread: what was said,
  * which tools fio called with what input, and what came back.
  */
+const MCP_PREFIX = "mcp__fio__";
+
+/** The flags that give `claude -p` this turn's tools through the bridge, and nothing else. */
+export function nativeToolArgs(bridge: { url: string; token: string }): string[] {
+  const config = {
+    mcpServers: {
+      fio: {
+        command: process.execPath,
+        args: [new URL("./mcp-bridge.ts", import.meta.url).pathname],
+        env: { FIO_TURN_URL: bridge.url, FIO_TOKEN: bridge.token },
+      },
+    },
+  };
+  return ["--mcp-config", JSON.stringify(config), "--allowedTools", `${MCP_PREFIX}*`];
+}
+
+/**
+ * Native tool use shows up in stream-json as tool_use blocks on assistant messages and
+ * tool_result blocks on user messages. Pair them into tool_done events for the capo.
+ */
+export function nativeToolEvents(
+  role: string,
+  content: unknown,
+  pending: Map<string, { name: string; input: Record<string, unknown> }>,
+): StreamEvent[] {
+  const out: StreamEvent[] = [];
+  if (!Array.isArray(content)) return out;
+  for (const block of content as Record<string, unknown>[]) {
+    if (
+      role === "assistant" &&
+      block.type === "tool_use" &&
+      typeof block.name === "string" &&
+      block.name.startsWith(MCP_PREFIX)
+    ) {
+      pending.set(String(block.id), {
+        name: block.name.slice(MCP_PREFIX.length),
+        input: (block.input as Record<string, unknown>) ?? {},
+      });
+    } else if (role === "user" && block.type === "tool_result") {
+      const call = pending.get(String(block.tool_use_id));
+      if (!call) continue;
+      pending.delete(String(block.tool_use_id));
+      const c = block.content;
+      const text =
+        typeof c === "string"
+          ? c
+          : Array.isArray(c)
+            ? c
+                .map((x) =>
+                  x && typeof x === "object" && "text" in x
+                    ? String((x as { text: unknown }).text)
+                    : "",
+                )
+                .join("")
+            : "";
+      out.push({
+        type: "tool_done",
+        id: String(block.tool_use_id),
+        name: call.name,
+        input: call.input,
+        content: text,
+        is_error: Boolean(block.is_error),
+      });
+    }
+  }
+  return out;
+}
+
 export function renderConversation(messages: ProviderMessage[]): string {
   const lines: string[] = [];
   for (const m of messages) {

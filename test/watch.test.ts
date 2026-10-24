@@ -483,3 +483,25 @@ describe("checks and direct steps", () => {
     expect(m === undefined || m.status !== "done").toBe(true);
   });
 });
+
+describe("stale proposals", () => {
+  it("retires a proposal whose candidate left the plan", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = {
+      number: 21,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    };
+    const [p] = await w.tick(dash([repo("fio", { issues: [issue] })]), 1000);
+    expect(p?.status).toBe("proposed");
+    const [gone] = await w.tick(dash([repo("fio", { issues: [] })]), 2000);
+    expect(gone).toMatchObject({ id: p?.id, status: "stale" });
+    expect(w.list().filter((x) => x.status === "proposed")).toEqual([]);
+  });
+});

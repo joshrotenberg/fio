@@ -353,10 +353,13 @@ export function watchTools(watch: Watch): Tool[] {
   return [
     tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
-        watch.list(limit).map((w) => ({
+        [
+          ...watch.list(200).filter((w) => w.status === "proposed"),
+          ...watch.list(limit).filter((w) => w.status !== "proposed"),
+        ].map((w) => ({
           id: w.id,
           status: w.status,
           action: w.action,
@@ -376,7 +379,15 @@ export function watchTools(watch: Watch): Tool[] {
         const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
         if (!full) throw new Error(`no open proposal matching ${id}`);
         const w = await watch.approve(full.id);
-        return { id: w?.id, status: w?.status, job_id: w?.job_id };
+        return {
+          id: w?.id,
+          status: w?.status,
+          job_id: w?.job_id,
+          action: full.action,
+          repo: full.repo,
+          number: full.number,
+          title: full.title,
+        };
       },
     ),
     tool(
@@ -386,7 +397,14 @@ export function watchTools(watch: Watch): Tool[] {
       async ({ id }) => {
         const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
         if (!full) throw new Error(`no open proposal matching ${id}`);
-        return { id: full.id, status: watch.dismiss(full.id)?.status };
+        return {
+          id: full.id,
+          status: watch.dismiss(full.id)?.status,
+          action: full.action,
+          repo: full.repo,
+          number: full.number,
+          title: full.title,
+        };
       },
     ),
   ];

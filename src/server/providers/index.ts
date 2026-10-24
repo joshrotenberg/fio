@@ -33,7 +33,8 @@ export class Providers {
     if (apiKey) this.all.set("anthropic", new AnthropicProvider({ apiKey, model: anthropicModel }));
     this.info.push({ id: "anthropic", model: anthropicModel, configured: Boolean(apiKey) });
 
-    const claudeModel = env.FIO_CLAUDE_MODEL ?? "sonnet";
+    // The capo is a handful of turns a day where judgment matters; subagents get their models by profile.
+    const claudeModel = env.FIO_CLAUDE_MODEL ?? "opus";
     const claude = new ClaudeCodeProvider({ model: claudeModel });
     this.all.set(claude.id, claude);
     this.info.push({ id: claude.id, model: claudeModel, configured: true });

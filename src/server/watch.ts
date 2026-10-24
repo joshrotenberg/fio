@@ -293,6 +293,17 @@ export class Watch {
   async tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
     const candidates = this.preview(d, now);
     const touched: Work[] = [];
+    // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
+    const live = new Set(
+      candidates.map((c) => `${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`),
+    );
+    for (const w of this.list(200)) {
+      if (w.status !== "proposed" || live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
+      this.db
+        .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
+        .run(now, w.id);
+      touched.push(this.get(w.id) ?? w);
+    }
     const active = new Map<string, number>();
     const proposed = new Map<string, number>();
     for (const c of candidates) {

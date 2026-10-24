@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import { ActionStore } from "../src/server/actions.ts";
+import { createApp } from "../src/server/app.ts";
+import { Store } from "../src/server/db.ts";
+import { DashboardCache } from "../src/server/github.ts";
+import { JobStore } from "../src/server/jobs.ts";
+import { nativeToolArgs, nativeToolEvents } from "../src/server/providers/claude-code.ts";
+import { type Backend, handle } from "../src/server/providers/mcp-bridge.ts";
+import type { Provider, StreamEvent } from "../src/server/providers/types.ts";
+import { RecordStore } from "../src/server/records.ts";
+import { RepoList } from "../src/server/repos.ts";
+import { Watch } from "../src/server/watch.ts";
+import { done, FakeGitHub, repo, text } from "./fakes.ts";
+
+describe("mcp bridge", () => {
+  const backend: Backend = {
+    list: async () => [{ name: "echo", description: "Echoes", input_schema: { type: "object" } }],
+    call: async (name, args) =>
+      name === "echo"
+        ? { content: `echo:${args.what}`, is_error: false }
+        : { content: "no", is_error: true },
+  };
+  it("speaks initialize, tools/list and tools/call", async () => {
+    const init = await handle(
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+      backend,
+    );
+    expect(init?.result).toMatchObject({
+      protocolVersion: "2025-03-26",
+      capabilities: { tools: {} },
+    });
+    expect(
+      await handle({ jsonrpc: "2.0", method: "notifications/initialized" }, backend),
+    ).toBeNull();
+    const list = await handle({ jsonrpc: "2.0", id: 2, method: "tools/list" }, backend);
+    expect(list?.result).toEqual({
+      tools: [{ name: "echo", description: "Echoes", inputSchema: { type: "object" } }],
+    });
+    const call = await handle(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "echo", arguments: { what: "hi" } },
+      },
+      backend,
+    );
+    expect(call?.result).toEqual({ content: [{ type: "text", text: "echo:hi" }], isError: false });
+    const bad = await handle({ jsonrpc: "2.0", id: 4, method: "nope" }, backend);
+    expect(bad?.error).toMatchObject({ code: -32601 });
+  });
+});
+
+describe("native tool events", () => {
+  it("pairs tool_use with tool_result and ignores other servers' tools", () => {
+    const pending = new Map();
+    expect(
+      nativeToolEvents(
+        "assistant",
+        [
+          { type: "tool_use", id: "t1", name: "mcp__fio__get_job", input: { id: "x" } },
+          { type: "tool_use", id: "t2", name: "Read", input: {} },
+        ],
+        pending,
+      ),
+    ).toEqual([]);
+    const events = nativeToolEvents(
+      "user",
+      [
+        { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "the job" }] },
+        { type: "tool_result", tool_use_id: "t2", content: "x" },
+      ],
+      pending,
+    );
+    expect(events).toEqual([
+      {
+        type: "tool_done",
+        id: "t1",
+        name: "get_job",
+        input: { id: "x" },
+        content: "the job",
+        is_error: false,
+      },
+    ]);
+    expect(pending.size).toBe(0);
+    const args = nativeToolArgs({ url: "http://capo/api/turns/1", token: "t" });
+    expect(args[0]).toBe("--mcp-config");
+    expect(JSON.parse(args[1] ?? "{}").mcpServers.fio.env).toEqual({
+      FIO_TURN_URL: "http://capo/api/turns/1",
+      FIO_TOKEN: "t",
+    });
+    expect(args.slice(2)).toEqual(["--allowedTools", "mcp__fio__*"]);
+  });
+});
+
+describe("turn tool endpoints", () => {
+  it("expose a turn's tools while the turn runs, and the capo records tool_done events", async () => {
+    const store = new Store(":memory:");
+    const jobs = new JobStore(store.db);
+    const github = new FakeGitHub([repo("fio")]);
+    let seenBridge: { url: string; token: string } | undefined;
+    const seenEvents: StreamEvent["type"][] = [];
+    // A provider that runs a tool through the bridge itself, the way claude -p does through MCP.
+    const capo: Provider = {
+      id: "native",
+      model: "m",
+      capabilities: { tools: true, json: false },
+      async *stream(req) {
+        seenBridge = req.bridge;
+        const list = await (
+          await app.request(`${req.bridge?.url.replace("http://capo", "")}/tools`, {
+            headers: { Authorization: "Bearer t" },
+          })
+        ).json();
+        expect(list.map((t: { name: string }) => t.name)).toContain("repo_dashboard");
+        const res = await (
+          await app.request(`${req.bridge?.url.replace("http://capo", "")}/tools/list_jobs`, {
+            method: "POST",
+            headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+            body: JSON.stringify({ input: { limit: 5 } }),
+          })
+        ).json();
+        yield {
+          type: "tool_done",
+          id: "t1",
+          name: "list_jobs",
+          input: { limit: 5 },
+          content: res.content,
+          is_error: res.is_error,
+        };
+        yield* [text("none running"), done()];
+      },
+      async json() {
+        throw new Error("no");
+      },
+    };
+    const app = createApp(store, {
+      token: "t",
+      selfUrl: "http://capo",
+      capo,
+      providers: [],
+      github,
+      dashboard: new DashboardCache(github, () => ["josh/fio"]),
+      repos: new RepoList(store.db, ["josh/fio"]),
+      jobs,
+      watch: new Watch(store.db, jobs, "josh"),
+      actions: new ActionStore(store.db),
+      records: new RecordStore(store.db),
+      summarizeEvery: 0,
+    });
+    const res = await app.request("/api/chat", {
+      method: "POST",
+      headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "anything running?" }),
+    });
+    const body = await res.text();
+    expect(seenBridge?.url).toMatch(/^http:\/\/capo\/api\/turns\/[0-9a-f-]{36}$/);
+    const kinds = [...body.matchAll(/^event: (\w+)/gm)].map((m) => m[1]);
+    expect(kinds).toEqual([
+      "user",
+      "tool_call",
+      "assistant",
+      "tool_result",
+      "text",
+      "assistant",
+      "done",
+    ]);
+    const msgs = store.list();
+    expect(msgs.map((m) => m.parts.map((p) => p.type).join(","))).toEqual([
+      "text",
+      "tool_call",
+      "tool_result",
+      "text",
+    ]);
+    // The turn is gone afterwards.
+    const after = await app.request(`${seenBridge?.url.replace("http://capo", "")}/tools`, {
+      headers: { Authorization: "Bearer t" },
+    });
+    expect(after.status).toBe(404);
+    void seenEvents;
+  });
+});

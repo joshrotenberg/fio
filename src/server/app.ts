@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -27,12 +28,14 @@ import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
-import { githubTools, jobTools, recordTools, watchTools, writeTools } from "./tools.ts";
+import { githubTools, jobTools, recordTools, type Tool, watchTools, writeTools } from "./tools.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
 export type AppOptions = {
   token: string;
+  /** This capo's own base URL, for transports that call back to run a turn's tools. */
+  selfUrl?: string;
   distDir?: string;
   capo: Provider;
   providers: ProviderInfo[];
@@ -69,6 +72,9 @@ function setAuthCookie(c: Context, token: string) {
 
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
+  // Turns in progress, for a transport that runs this turn's tools natively through the bridge.
+  const turns = new Map<string, { tools: Tool[]; emit: (e: ChatEvent) => void }>();
+
   const readTools = [
     ...githubTools(o.github, o.dashboard),
     ...jobTools(o.jobs),
@@ -225,11 +231,16 @@ export function createApp(store: Store, o: AppOptions) {
             emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
         }),
       ];
+      const turnId = randomUUID();
+      turns.set(turnId, { tools, emit });
       try {
         await runCapo(
           {
             provider: o.capo,
             tools,
+            bridge: o.selfUrl
+              ? { url: `${o.selfUrl}/api/turns/${turnId}`, token: o.token }
+              : undefined,
             store,
             contextBudget,
             system: async (text) =>
@@ -250,6 +261,7 @@ export function createApp(store: Store, o: AppOptions) {
           emit({ type: "error", error: e instanceof Error ? e.message : String(e) });
         }
       }
+      turns.delete(turnId);
       await stream.writeSSE({ event: "done", data: "" });
       indexMessages();
       if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
@@ -335,6 +347,30 @@ export function createApp(store: Store, o: AppOptions) {
   );
 
   // --- actions: writes the capo proposed, waiting for the person ---
+
+  // --- turn tools: what the MCP bridge calls on behalf of claude -p ---
+
+  app.get("/api/turns/:id/tools", (c) => {
+    const t = turns.get(c.req.param("id"));
+    if (!t) return c.json({ error: "no such turn" }, 404);
+    return c.json(t.tools.map((x) => x.spec));
+  });
+
+  app.post("/api/turns/:id/tools/:name", async (c) => {
+    const t = turns.get(c.req.param("id"));
+    if (!t) return c.json({ error: "no such turn" }, 404);
+    const tool = t.tools.find((x) => x.spec.name === c.req.param("name"));
+    if (!tool) return c.json({ error: `no tool ${c.req.param("name")}` }, 404);
+    const body = z
+      .object({ input: z.record(z.string(), z.unknown()).default({}) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    try {
+      return c.json({ content: await tool.run(body.data.input), is_error: false });
+    } catch (e) {
+      return c.json({ content: e instanceof Error ? e.message : String(e), is_error: true });
+    }
+  });
 
   app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
 
