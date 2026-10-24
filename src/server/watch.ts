@@ -78,7 +78,7 @@ export function reviewVerdict(done: string): Review["verdict"] | undefined {
   return m ? (m[1]?.toLowerCase() as Review["verdict"]) : undefined;
 }
 
-/** New proposals per repo per tick, so a backlog does not flood the panel. */
+/** Open implement_issue proposals per repo, so a backlog does not flood the panel. */
 const MAX_PROPOSALS_PER_REPO = 3;
 /** "Not now" holds this long; a skip with the same reason is noted once a day. */
 const DISMISS_HOLD_MS = 7 * 24 * 3600_000;
@@ -253,9 +253,13 @@ export class Watch {
       }
       if (c.decision.verdict === "ask") {
         if (this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0) continue;
-        const n = proposed.get(repo) ?? this.count(repo, undefined, undefined, "proposed");
-        if (n >= MAX_PROPOSALS_PER_REPO) continue;
-        proposed.set(repo, n + 1);
+        // The cap is for the backlog; PR lifecycle asks are bounded by open PRs and always recorded.
+        if (c.action === "implement_issue") {
+          const n =
+            proposed.get(repo) ?? this.count(repo, "implement_issue", undefined, "proposed");
+          if (n >= MAX_PROPOSALS_PER_REPO) continue;
+          proposed.set(repo, n + 1);
+        }
       }
       const w: Work = {
         id: randomUUID(),

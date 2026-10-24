@@ -21,7 +21,7 @@ const Input = z.object({
   repo: z.string().describe("owner/name of the checkout to work in"),
   prompt: z.string().min(1),
   model: z.string().optional(),
-  /** Extra flags for codex; the default lets it edit and run commands in the workspace. */
+  /** Extra flags for codex exec. The default drops codex's own sandbox: the job's worktree is the isolation, and gh, git push and the worktree's shared git metadata all need to work. */
   args: z.array(z.string()).optional(),
 });
 
@@ -124,7 +124,10 @@ export const codex: JobKind = {
       "-o",
       lastFile,
       ...profileArgs(raw as { model?: string; profile?: unknown }),
-      ...(input.args ?? process.env.FIO_CODEX_ARGS?.split(" ").filter(Boolean) ?? ["--full-auto"]),
+      ...(input.args ??
+        process.env.FIO_CODEX_ARGS?.split(" ").filter(Boolean) ?? [
+          "--dangerously-bypass-approvals-and-sandbox",
+        ]),
       `${ctx.rules}\n\nYou are a worker for fio, a development agent, running on the codex harness. Do the task in this repository and finish with the report in the required JSON shape.\n\n${input.prompt}`,
     ];
     const flags = profileArgs(raw as { model?: string; profile?: unknown });

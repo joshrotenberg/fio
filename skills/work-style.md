@@ -22,8 +22,8 @@ These rules apply to every job fio hands to a worker agent, on every harness.
 
 ## Before every push
 
-- Run the repository's formatter, linter, and tests, as its README or CLAUDE.md describe. Push
-  only when they pass. Do not disable or weaken a check to get it green.
+- Run the repository's formatter, linter, and tests, as its README describes (and CLAUDE.md or
+  AGENTS.md when present). Push only when they pass. Do not disable or weaken a check to get it green.
 - Never force-push a branch you did not create in this job, never push to the default branch,
   never delete branches other than your own.
 

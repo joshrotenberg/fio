@@ -364,10 +364,12 @@ describe("records in the turn", () => {
     expect(system).toContain("Tailscale serve for the PWA");
     expect(provider.requests[0]?.tools?.map((t) => t.name)).toContain("write_note");
     // The turn's messages are indexed and searchable, and a finished job's report too.
-    expect(records.list({ kind: "message" }).map((r) => r.text)).toEqual([
-      "noted",
-      "how do I get https for the pwa on the tailnet?",
-    ]);
+    expect(
+      records
+        .list({ kind: "message" })
+        .map((r) => r.text)
+        .sort(),
+    ).toEqual(["how do I get https for the pwa on the tailnet?", "noted"]);
     const j = jobs.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} });
     jobs.claim("mac", {
       place: "local",

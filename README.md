@@ -119,8 +119,8 @@ the repo needs provisions it with `mise use -g` (`FIO_AUTO_PROVISION=0` turns th
 or installs on demand. A fresh Linux host becomes a worker with `scripts/provision-worker.sh`
 (mise, node, gh); on a Sprite, provision once, checkpoint, and clone workers from it. Kinds: `shell` (a command
 in a repo checkout), `claude-code` (`claude -p` in a repo checkout, unattended by default;
-`FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout, `--full-auto`
-by default; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
+`FIO_CLAUDE_ARGS` changes its flags), `codex` (`codex exec` in a repo checkout,
+`--dangerously-bypass-approvals-and-sandbox` by default, like the claude-code kind; `FIO_CODEX_ARGS` changes its flags), and `subagent` (fio's own provider interface
 for LLM-only work). Agent jobs alternate between the harnesses live workers can run, by jobs
 this month, so both subscriptions stay in use; `kind: agent` on `enqueue_job` asks for that.
 Every agent job gets the rules in `skills/` prepended to its instructions. Each job carries a
@@ -164,7 +164,8 @@ Every `FIO_WATCH_MINUTES` (default 10; 0 turns it off) the capo looks at the man
 turns their state into work: failing checks, conflicts, PRs to review or merge, issues with no
 PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
 become agent jobs, asks become proposals in the Watch panel with go and not-now
-buttons, skips are noted. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
+buttons (issue proposals are capped at three open per repo; PR lifecycle asks are always
+recorded), skips are noted for a day and dismissals held for a week. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
 current head by the other harness (the one that did not build it, from the "Built by fio"
 line in the body), then changes the review asked for, then marking it ready, then merging.
 fio records review verdicts itself, since one account cannot approve its own PR. `bb watch

@@ -164,7 +164,7 @@ describe("Watch.tick", () => {
     const w = new Watch(db, jobs, "josh");
     const first = w.tick(dash([fio]), 1000);
     // One job per repo: the first act queues; the other acts wait for a later tick, unrecorded.
-    // Asks are capped at three per repo per tick, highest priority first; skips are noted once.
+    // Open implement_issue proposals are capped at three per repo, highest priority first; skips are noted once.
     expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
       ["resolve_conflicts", 1, "queued"],
       ["implement_issue", 10, "skipped"],
@@ -233,6 +233,32 @@ describe("Watch.tick", () => {
     jobs.finish(firstJob?.id ?? "", { result: JobResult.parse({ done: "resolved" }) });
     const third = w.tick(dash([{ ...fio, pulls: fio.pulls.slice(1) }]), 4000);
     expect(third.map((x) => [x.action, x.status])).toEqual([["fix_checks", "queued"]]);
+  });
+
+  it("does not let open issue proposals suppress a PR lifecycle ask", () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = (n: number) => ({
+      number: n,
+      title: `feat: ${n}`,
+      url: `u${n}`,
+      author: "ann",
+      labels: [],
+      linked_prs: [],
+      updated_at: "",
+    });
+    const issues = [issue(20), issue(21), issue(22), issue(23)];
+    const first = w.tick(dash([repo("fio", { issues })]), 1000);
+    expect(first.map((x) => x.status)).toEqual(["proposed", "proposed", "proposed"]);
+
+    // A contributor's PR with an approving review on its head commit is a merge ask.
+    const pr = pull(4, { draft: false, review: "approved", author: "ann" });
+    db.prepare(
+      "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run("josh/fio", 4, pr.head_sha, "codex", "approve", "j", 1500);
+    const next = w.tick(dash([repo("fio", { issues, pulls: [pr] })]), 2000);
+    expect(next.map((x) => [x.action, x.number, x.status])).toEqual([["merge_pr", 4, "proposed"]]);
   });
 
   it("records a review verdict from a finished review job and uses it on the next tick", () => {
@@ -304,5 +330,47 @@ describe("profiles on watched work", () => {
       tier: "strong",
       effort: "high",
     });
+  });
+});
+
+describe("the proposal cap", () => {
+  it("caps implement_issue proposals per repo but always records PR lifecycle asks", () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issues = [11, 12, 13, 14, 15].map((n) => ({
+      number: n,
+      title: `feat: ${n}`,
+      url: `u${n}`,
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    }));
+    const state = dash([
+      repo("fio", { issues, pulls: [pull(4, { review: "approved", author: "ann" })] }),
+    ]);
+    const first = w.tick(state, 1000);
+    expect(
+      first.filter((x) => x.action === "implement_issue" && x.status === "proposed"),
+    ).toHaveLength(3);
+    // The contributor's PR gets reviewed (an act) regardless of the issue cap.
+    expect(first.find((x) => x.action === "review_pr")?.status).toBe("queued");
+    // A PR ask after a failed attempt is recorded even with three issue proposals open.
+    const review = jobs.list({ status: "queued" }).find((j) => j.input.action === "review_pr");
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["claude-code", "codex"],
+      credentials: ["gh", "claude", "codex"],
+      repos: ["josh/fio"],
+      max_jobs: 2,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(review?.id ?? "", { error: "sandbox blocked gh" });
+    const second = w.tick(state, 2000);
+    expect(second.map((x) => [x.action, x.status])).toEqual([["review_pr", "proposed"]]);
   });
 });

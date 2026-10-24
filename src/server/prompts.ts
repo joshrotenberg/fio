@@ -124,7 +124,7 @@ export function workPrompt(w: {
 }): string {
   const ref = `${w.repo}#${w.number} (${w.url}): ${w.title}`;
   const common =
-    "Work in this checkout. Read CLAUDE.md and README.md first and follow their conventions for branches, commits, checks, and prose. Use the gh CLI for GitHub. Fetch and start from the default branch.";
+    "Work in this checkout. Read README.md first, and CLAUDE.md or AGENTS.md when present, and follow their conventions for branches, commits, checks, and prose. Use the gh CLI for GitHub. Fetch and start from the default branch.";
   switch (w.action) {
     case "implement_issue":
       return `Implement issue ${ref}.\n\n${common} Read the issue with gh. Work on a feature branch, open a draft pull request that references the issue, implement it, run the project's checks, push, and mark the PR ready when the checks pass. If the issue is unclear or too big for one PR, stop and say what you need in the attention field instead of guessing.`;
