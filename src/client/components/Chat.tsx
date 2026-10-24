@@ -293,7 +293,7 @@ function ActivityLine({
 }
 
 /** A write the capo proposed. Nothing happens until confirm; the result lands in the conversation. */
-function ProposalCard({
+export function ProposalCard({
   proposal,
   onResolved,
 }: {
@@ -314,11 +314,12 @@ function ProposalCard({
       setBusy(false);
     }
   };
-  const body = typeof proposal.input.body === "string" ? proposal.input.body : "";
+  const text = proposal.input.body ?? proposal.input.comment;
+  const body = typeof text === "string" ? text : "";
   return (
     <div className="mr-8 max-w-[92%] self-start rounded-2xl rounded-bl-md border border-brand/50 bg-card px-4 py-3 text-sm">
       <p className="text-xs uppercase tracking-wide text-brand">
-        {proposal.kind.replace("_", " ")}
+        {proposal.kind.replaceAll("_", " ")}
       </p>
       <p className="font-medium">{proposal.summary}</p>
       {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body.slice(0, 600)}</p>}

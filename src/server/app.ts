@@ -12,7 +12,7 @@ import {
   WorkerClaim,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
-import type { ActionStore, FileIssue } from "./actions.ts";
+import type { ActionStore } from "./actions.ts";
 import { runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Store } from "./db.ts";
@@ -28,6 +28,7 @@ import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.t
 import type { Sprites } from "./sprites.ts";
 import { githubTools, jobTools, recordTools, watchTools, writeTools } from "./tools.ts";
 import type { Watch } from "./watch.ts";
+import { performWrite, writeNote } from "./writes.ts";
 
 export type AppOptions = {
   token: string;
@@ -214,7 +215,7 @@ export function createApp(store: Store, o: AppOptions) {
       };
       const tools = [
         ...readTools,
-        ...writeTools(o.actions, (id) => {
+        ...writeTools(o.actions, o.github, (id) => {
           const a = o.actions.get(id);
           if (a)
             emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
@@ -370,28 +371,20 @@ export function createApp(store: Store, o: AppOptions) {
   });
 
   app.post("/api/actions/:id/confirm", async (c) => {
-    const a = await o.actions.confirm(c.req.param("id"), async (action) => {
-      if (action.kind === "file_issue") {
-        const i = action.input as z.infer<typeof FileIssue>;
-        const created = await o.github.post<{ number: number; html_url: string }>(
-          `/repos/${i.repo}/issues`,
-          {
-            title: i.title,
-            body: i.body,
-            labels: i.labels,
-          },
-        );
-        return { number: created.number, url: created.html_url };
-      }
-      throw new Error(`unknown action kind ${action.kind}`);
-    });
+    const before = o.actions.get(c.req.param("id"));
+    if (!before) return c.json({ error: "not found" }, 404);
+    if (before.status !== "proposed") return c.json(before);
+    const a = await o.actions.confirm(before.id, (action) => performWrite(o.github, action));
     if (!a) return c.json({ error: "not found" }, 404);
     // The conversation records what happened, so every device sees it.
-    const note =
-      a.status === "done"
-        ? `Filed ${String(a.result?.url ?? "")}: ${a.summary.replace(/^File issue on [^:]+: /, "")}`
-        : `${a.summary}: ${a.status}${a.error ? ` (${a.error})` : ""}`;
-    store.add("assistant", [{ type: "text", text: note }], { provider: "fio", model: "action" });
+    if (a.status === "done" || a.status === "failed") {
+      store.add("assistant", [{ type: "text", text: writeNote(a) }], {
+        provider: "fio",
+        model: "action",
+      });
+      // The dashboard shows the change on its next read.
+      if (a.status === "done") void o.dashboard.get(true);
+    }
     return c.json(a);
   });
 

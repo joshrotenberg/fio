@@ -287,6 +287,209 @@ describe("confirmed writes", () => {
   });
 });
 
+describe("GitHub writes behind confirmation", () => {
+  const post = (body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const confirm = async (app: ReturnType<typeof build>["app"], id: string) =>
+    (await app.request(`/api/actions/${id}/confirm`, { method: "POST" })).json();
+  const openPull = {
+    title: "feat: thing 7",
+    state: "open",
+    merged: false,
+    head: { sha: "head7", ref: "feat/thing-7", repo: { full_name: "josh/fio" } },
+  };
+  const gh = () =>
+    new FakeGitHub([repo("fio")], {
+      "/repos/josh/fio/pulls/7": openPull,
+      "/repos/josh/fio/pulls/8": { ...openPull, state: "closed", merged: true },
+      "/repos/josh/fio": { default_branch: "main" },
+    });
+
+  it("every write tool records a proposal and writes nothing on its own", async () => {
+    const provider = new FakeProvider([
+      [
+        call("c1", "propose_issue", { repo: "josh/fio", title: "fix: a" }),
+        call("c2", "comment_on_issue", { repo: "josh/fio", number: 4, body: "on it" }),
+        call("c3", "set_labels", { repo: "josh/fio", number: 4, add: ["p1"] }),
+        call("c4", "close_issue", { repo: "josh/fio", number: 5 }),
+        call("c5", "create_pull_request", {
+          repo: "josh/fio",
+          title: "feat: b",
+          head: "feat/b",
+        }),
+        call("c6", "merge_pull_request", { repo: "josh/fio", number: 7 }),
+        done("tool_calls"),
+      ],
+      [text("Six cards."), done()],
+    ]);
+    const github = gh();
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "do all of it" })));
+    expect(
+      events.filter((e) => e.event === "proposal").map((e) => (e.data as { kind: string }).kind),
+    ).toEqual([
+      "file_issue",
+      "comment_on_issue",
+      "set_labels",
+      "close_issue",
+      "create_pull_request",
+      "merge_pull_request",
+    ]);
+    expect(actions.list("proposed")).toHaveLength(6);
+    expect(github.posts).toEqual([]);
+    expect(github.requests).toEqual([]);
+    // The PR card carries the resolved base and the draft state.
+    expect(actions.list().find((a) => a.kind === "create_pull_request")).toMatchObject({
+      input: { base: "main", draft: true },
+      summary: "Open draft PR on josh/fio, feat/b into main: feat: b",
+    });
+    // The merge pins the head it was proposed against.
+    expect(actions.list().find((a) => a.kind === "merge_pull_request")?.input).toMatchObject({
+      sha: "head7",
+      branch: "feat/thing-7",
+      method: "squash",
+    });
+  });
+
+  it("labels an issue only on confirm and notes the result in the conversation", async () => {
+    const provider = new FakeProvider([
+      [
+        call("c1", "set_labels", {
+          repo: "josh/fio",
+          number: 4,
+          add: ["p1", "area/github"],
+          remove: ["p3"],
+        }),
+        done("tool_calls"),
+      ],
+      [text("Proposed."), done()],
+    ]);
+    const github = gh();
+    const { app, store } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "make #4 p1" })));
+    const p = events.find((e) => e.event === "proposal")?.data as { id: string; summary: string };
+    expect(p.summary).toBe("Labels on josh/fio#4: +p1 +area/github -p3");
+    expect(github.posts).toEqual([]);
+
+    expect(await confirm(app, p.id)).toMatchObject({ status: "done" });
+    expect(github.posts).toEqual([
+      { path: "/repos/josh/fio/issues/4/labels", body: { labels: ["p1", "area/github"] } },
+    ]);
+    expect(github.requests).toEqual([
+      { method: "DELETE", path: "/repos/josh/fio/issues/4/labels/p3", body: undefined },
+    ]);
+    expect(store.list().at(-1)?.parts[0]).toMatchObject({
+      type: "text",
+      text: "Labels on josh/fio#4: +p1 +area/github -p3: done (https://github.com/josh/fio/issues/4)",
+    });
+  });
+
+  it("runs each confirmed kind against the right endpoint", async () => {
+    const github = gh();
+    const { app, actions } = build({ github });
+    const ids = [
+      actions.propose("comment_on_issue", { repo: "josh/fio", number: 4, body: "hi" }, "c"),
+      actions.propose(
+        "close_issue",
+        { repo: "josh/fio", number: 5, reason: "not_planned", comment: "dup" },
+        "x",
+      ),
+      actions.propose(
+        "create_pull_request",
+        { repo: "josh/fio", title: "feat: b", head: "feat/b", body: "Closes josh/fio#4" },
+        "o",
+      ),
+      actions.propose(
+        "merge_pull_request",
+        { repo: "josh/fio", number: 7, sha: "head7", branch: "feat/thing-7" },
+        "m",
+      ),
+    ].map((a) => a.id);
+    const results = [];
+    for (const id of ids) results.push(await confirm(app, id));
+    expect(results.map((r) => r.status)).toEqual(["done", "done", "done", "done"]);
+    expect(github.posts).toEqual([
+      { path: "/repos/josh/fio/issues/4/comments", body: { body: "hi" } },
+      { path: "/repos/josh/fio/issues/5/comments", body: { body: "dup" } },
+      {
+        path: "/repos/josh/fio/pulls",
+        body: {
+          title: "feat: b",
+          body: "Closes josh/fio#4",
+          head: "feat/b",
+          base: "main",
+          draft: true,
+        },
+      },
+    ]);
+    expect(github.requests).toEqual([
+      {
+        method: "PATCH",
+        path: "/repos/josh/fio/issues/5",
+        body: { state: "closed", state_reason: "not_planned" },
+      },
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "squash", sha: "head7" },
+      },
+      { method: "DELETE", path: "/repos/josh/fio/git/refs/heads/feat/thing-7", body: undefined },
+    ]);
+    expect(results[3]).toMatchObject({ result: { merged: true, sha: "mergesha" } });
+  });
+
+  it("runs a write once when confirmed twice at the same time", async () => {
+    const github = gh();
+    const { app, actions, store } = build({ github });
+    const a = actions.propose("comment_on_issue", { repo: "josh/fio", number: 4, body: "x" }, "c");
+    const before = store.list().length;
+    await Promise.all([confirm(app, a.id), confirm(app, a.id)]);
+    expect(github.posts).toHaveLength(1);
+    expect(actions.get(a.id)?.status).toBe("done");
+    expect(store.list().length).toBe(before + 1);
+  });
+
+  it("records a failed write and says so in the conversation", async () => {
+    const github = gh();
+    github.request = async () => {
+      throw new Error("GitHub 409 for PUT: head moved");
+    };
+    const { app, actions, store } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "old" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "failed",
+      error: "GitHub 409 for PUT: head moved",
+    });
+    expect(store.list().at(-1)?.parts[0]).toMatchObject({
+      text: "Merge josh/fio#7: failed (GitHub 409 for PUT: head moved)",
+    });
+  });
+
+  it("does not propose merging a pull request that is already merged", async () => {
+    const provider = new FakeProvider([
+      [call("c1", "merge_pull_request", { repo: "josh/fio", number: 8 }), done("tool_calls")],
+      [text("It is merged."), done()],
+    ]);
+    const github = gh();
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "merge #8" })));
+    expect(events.find((e) => e.event === "tool_result")?.data).toMatchObject({ is_error: true });
+    expect(actions.list()).toEqual([]);
+  });
+
+  it("rejects a label proposal with nothing to change", async () => {
+    const { actions } = build();
+    expect(() => actions.propose("set_labels", { repo: "josh/fio", number: 4 }, "l")).toThrow();
+  });
+});
+
 describe("self knowledge", () => {
   it("puts the architecture, failures and proposals in the capo's system prompt and builds a self review", async () => {
     const provider = new FakeProvider([[text("ok"), done()]]);

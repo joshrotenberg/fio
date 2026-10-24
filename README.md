@@ -22,10 +22,15 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 ## What works now
 
 - The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
-- Providers: Anthropic through the official SDK (with read-only GitHub tools), and `claude -p`
+- Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
   or a local model server (Ollama, LM Studio, vLLM), with the same tools.
+- GitHub writes from the chat: file an issue, comment, add or remove labels, close an issue,
+  open a pull request, merge one. Each tool call only records a proposal and shows a card;
+  Confirm runs the write and notes the result in the conversation, Dismiss records the
+  decline. A merge proposal pins the head it was made against, so GitHub refuses it if the
+  branch moved.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API.
 - Layout: the chat fills a phone; at tablet width and up, panels sit in a column beside it.

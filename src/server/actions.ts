@@ -7,14 +7,60 @@ import { z } from "zod";
  * confirms it, and the confirmation is a row here before the write runs.
  */
 
-export const ACTION_STATUSES = ["proposed", "done", "failed", "dismissed"] as const;
+/** `confirmed` is set before the write runs, so a write never runs twice or unrecorded. */
+export const ACTION_STATUSES = ["proposed", "confirmed", "done", "failed", "dismissed"] as const;
 export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
+const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name");
+const Num = z.number().int().positive();
+const Label = z.string().trim().min(1).max(50);
+
 export const FileIssue = z.object({
-  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name"),
+  repo: Repo,
   title: z.string().trim().min(1).max(200),
   body: z.string().default(""),
   labels: z.array(z.string()).default([]),
+});
+
+export const Comment = z.object({
+  repo: Repo,
+  number: Num.describe("Issue or pull request number."),
+  body: z.string().trim().min(1).max(60000),
+});
+
+export const SetLabels = z
+  .object({
+    repo: Repo,
+    number: Num.describe("Issue or pull request number."),
+    add: z.array(Label).default([]),
+    remove: z.array(Label).default([]),
+  })
+  .refine((l) => l.add.length + l.remove.length > 0, "add or remove at least one label");
+
+export const CloseIssue = z.object({
+  repo: Repo,
+  number: Num,
+  reason: z.enum(["completed", "not_planned"]).default("completed"),
+  comment: z.string().default("").describe("Posted before closing when not empty."),
+});
+
+export const OpenPull = z.object({
+  repo: Repo,
+  title: z.string().trim().min(1).max(200),
+  body: z.string().default(""),
+  head: z.string().trim().min(1).describe("The branch with the changes."),
+  base: z.string().default("").describe("Target branch; the repo's default when empty."),
+  draft: z.boolean().default(true),
+});
+
+export const MergePull = z.object({
+  repo: Repo,
+  number: Num,
+  method: z.enum(["squash", "merge", "rebase"]).default("squash"),
+  /** The head the proposal was made against; GitHub refuses the merge if it moved. */
+  sha: z.string().default(""),
+  /** The head branch, deleted after the merge when not empty. */
+  branch: z.string().default(""),
 });
 
 export const PullRef = z.object({
@@ -25,6 +71,11 @@ export const PullRef = z.object({
 
 export const ACTION_KINDS = {
   file_issue: FileIssue,
+  comment_on_issue: Comment,
+  set_labels: SetLabels,
+  close_issue: CloseIssue,
+  create_pull_request: OpenPull,
+  merge_pull_request: MergePull,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;
@@ -112,6 +163,13 @@ export class ActionStore {
   ): Promise<Action | undefined> {
     const a = this.get(id);
     if (a?.status !== "proposed") return a;
+    // The confirmation is recorded before anything runs, and only one caller wins it.
+    const claimed = this.db
+      .prepare(
+        "UPDATE pending_actions SET status = 'confirmed' WHERE id = ? AND status = 'proposed'",
+      )
+      .run(id);
+    if (claimed.changes !== 1) return this.get(id);
     try {
       const result = await perform(a);
       this.db

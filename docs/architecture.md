@@ -22,6 +22,7 @@ and repo state into jobs for workers.
   show environment, context, repos, watch, and jobs, as a column on wide screens and a sheet
   on phones.
 - **Writes**: a tool proposes, the person confirms in the chat, then the capo writes to
-  GitHub and notes the result in the conversation. Nothing writes without a confirmation row.
+  GitHub and notes the result in the conversation. Nothing writes without a confirmation row:
+  the action moves to `confirmed` before the write runs (`writes.ts`), so it runs once.
 - **Runs**: locally on the Mac today (`npm start`, `npm run worker`); a Sprite later with the
   same code. fio manages its own repo, so its backlog goes through the same loop.
