@@ -20,7 +20,8 @@ const RESULT_LIMIT = 24_000;
 /**
  * The main agent. One user message in; the reply streams out as events while the store
  * records every message, including tool calls and their results, so the conversation is
- * complete on any device.
+ * complete on any device. A turn that fails or is stopped still ends in an assistant
+ * message saying so, keeping whatever text streamed before it.
  */
 export async function runCapo(
   deps: CapoDeps,
@@ -29,13 +30,43 @@ export async function runCapo(
   signal?: AbortSignal,
 ): Promise<Message> {
   const { provider, store } = deps;
-  const tools = provider.capabilities.tools ? deps.tools : [];
-  const byName = new Map(tools.map((t) => [t.spec.name, t]));
   const user = store.add("user", [{ type: "text", text }]);
   emit({ type: "user", message: user });
+  // The text streamed so far in the current round, kept for the failure message.
+  let partial = "";
+  try {
+    return await turn(deps, text, emit, signal, (t) => {
+      partial = t;
+    });
+  } catch (e) {
+    const note = signal?.aborted
+      ? "(stopped before the reply finished)"
+      : `(the turn failed: ${e instanceof Error ? e.message : String(e)})`;
+    const failed = store.add(
+      "assistant",
+      [{ type: "text", text: partial ? `${partial}\n\n${note}` : note }],
+      {
+        provider: provider.id,
+        model: provider.model,
+      },
+    );
+    emit({ type: "assistant", message: failed });
+    return failed;
+  }
+}
+
+async function turn(
+  deps: CapoDeps,
+  text: string,
+  emit: (e: ChatEvent) => void,
+  signal: AbortSignal | undefined,
+  progress: (text: string) => void,
+): Promise<Message> {
+  const { provider, store } = deps;
+  const tools = provider.capabilities.tools ? deps.tools : [];
+  const byName = new Map(tools.map((t) => [t.spec.name, t]));
   const system = await deps.system(text);
   const maxRounds = deps.maxRounds ?? 8;
-  let last: Message = user;
 
   for (let round = 0; ; round++) {
     const history: ProviderMessage[] = store
@@ -43,6 +74,7 @@ export async function runCapo(
       .map((m) => ({ role: m.role, parts: m.parts }));
     const parts: Part[] = [];
     let textBuf = "";
+    progress("");
     let stop: "end" | "tool_calls" | "max_tokens" | "refusal" = "end";
     let usage = { input_tokens: 0, output_tokens: 0 };
     for await (const ev of provider.stream({
@@ -53,6 +85,7 @@ export async function runCapo(
     })) {
       if (ev.type === "text") {
         textBuf += ev.text;
+        progress(textBuf);
         emit(ev);
       } else if (ev.type === "tool_call") {
         if (textBuf) parts.push({ type: "text", text: textBuf });
@@ -68,7 +101,7 @@ export async function runCapo(
     if (stop === "max_tokens")
       parts.push({ type: "text", text: "\n\n(reply cut off at the length limit)" });
     if (stop === "refusal") parts.push({ type: "text", text: "(the model declined to continue)" });
-    last = store.add("assistant", parts, {
+    const last = store.add("assistant", parts, {
       provider: provider.id,
       model: provider.model,
       ...usage,
@@ -103,6 +136,6 @@ export async function runCapo(
         summary: is_error ? content : `${content.length} chars`,
       });
     }
-    last = store.add("user", results);
+    store.add("user", results);
   }
 }

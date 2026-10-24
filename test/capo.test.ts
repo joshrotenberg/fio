@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { runCapo } from "../src/server/agents/capo.ts";
 import { Store } from "../src/server/db.ts";
+import type { StreamEvent, StreamRequest } from "../src/server/providers/types.ts";
 import { tool } from "../src/server/tools.ts";
 import type { ChatEvent } from "../src/shared/schema.ts";
 import { call, done, FakeProvider, text } from "./fakes.ts";
@@ -73,5 +74,76 @@ describe("runCapo", () => {
     await runCapo({ provider, tools: [echo], store, system: async () => "" }, "hi", () => {});
     expect(provider.requests[0]?.tools).toEqual([]);
     expect(store.list().at(-1)?.parts).toEqual([{ type: "text", text: "plain" }]);
+  });
+
+  it("stores an assistant message with the error when the provider fails", async () => {
+    const store = new Store(":memory:");
+    const provider = new FakeProvider([]);
+    provider.stream = async function* (req: StreamRequest): AsyncIterable<StreamEvent> {
+      provider.requests.push(req);
+      yield text("Half a ");
+      yield call("c1", "echo", { what: "x" });
+      throw new Error("overloaded");
+    };
+    const events: ChatEvent[] = [];
+    const last = await runCapo(
+      { provider, tools: [echo], store, system: async () => "" },
+      "hi",
+      (e) => events.push(e),
+    );
+    expect(events.map((e) => e.type)).toEqual(["user", "text", "tool_call", "assistant"]);
+    const stored = store.list();
+    expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+    // The partial tool call is dropped so the history never holds a call without a result.
+    expect(last.parts).toEqual([
+      { type: "text", text: "Half a \n\n(the turn failed: overloaded)" },
+    ]);
+    expect(stored[1]).toEqual(last);
+  });
+
+  it("stores a note when the system prompt cannot be built", async () => {
+    const store = new Store(":memory:");
+    const provider = new FakeProvider([]);
+    const system = async () => {
+      throw new Error("no dashboard");
+    };
+    await runCapo({ provider, tools: [], store, system }, "hi", () => {});
+    expect(store.list().map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(store.list()[1]?.parts).toEqual([
+      { type: "text", text: "(the turn failed: no dashboard)" },
+    ]);
+    expect(provider.requests).toEqual([]);
+  });
+
+  it("says the turn was stopped when it is aborted", async () => {
+    const store = new Store(":memory:");
+    const abort = new AbortController();
+    const provider = new FakeProvider([]);
+    provider.stream = async function* (): AsyncIterable<StreamEvent> {
+      yield text("Starting");
+      abort.abort();
+      throw new Error("aborted");
+    };
+    await runCapo(
+      { provider, tools: [], store, system: async () => "" },
+      "hi",
+      () => {},
+      abort.signal,
+    );
+    expect(store.list().at(-1)?.parts).toEqual([
+      { type: "text", text: "Starting\n\n(stopped before the reply finished)" },
+    ]);
+  });
+
+  it("keeps finished tool rounds and notes the failure after them", async () => {
+    const store = new Store(":memory:");
+    const provider = new FakeProvider([
+      [text("Looking"), call("c1", "echo", { what: "hi" }), done("tool_calls")],
+    ]);
+    await runCapo({ provider, tools: [echo], store, system: async () => "" }, "hi", () => {});
+    expect(store.list().map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(store.list().at(-1)?.parts).toEqual([
+      { type: "text", text: "(the turn failed: no scripted turn left)" },
+    ]);
   });
 });
