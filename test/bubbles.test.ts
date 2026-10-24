@@ -56,6 +56,28 @@ describe("splitBubbles", () => {
     const doc = "## Plan\n\nStep one.\n\nStep two.";
     expect(splitBubbles(doc)).toEqual([doc]);
   });
+
+  it("keeps a continuation paragraph inside its list item", () => {
+    const text =
+      "Checked these:\n\n- First item.\n\n  A second paragraph in the same item.\n\nDone.";
+    expect(splitBubbles(text)).toEqual([
+      "Checked these:\n\n- First item.\n\n  A second paragraph in the same item.",
+      "Done.",
+    ]);
+  });
+
+  it("closes a fence only with a marker at least as long as the opening one", () => {
+    const text = "Example:\n\n````md\n```\n\ninside code\n\n````\n\nDone.";
+    expect(splitBubbles(text)).toEqual(["Example:\n\n````md\n```\n\ninside code\n\n````", "Done."]);
+    const open = "A.\n\n```\nx\n``` trailing\n\ny\n\nB.";
+    expect(splitBubbles(open)).toEqual([open]);
+  });
+
+  it("keeps a message with reference link definitions whole", () => {
+    const text =
+      "Filed [the issue][issue].\n\nLabeled it p2.\n\n[issue]: https://github.com/joshrotenberg/fio/issues/14";
+    expect(splitBubbles(text)).toEqual([text]);
+  });
 });
 
 describe("capoSystem", () => {
