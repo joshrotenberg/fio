@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, Square, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Reply, Square, Wrench, X } from "lucide-react";
 import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { splitBubbles } from "../../shared/bubbles.ts";
-import type { ChatEvent, Message, Part } from "../../shared/schema.ts";
+import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
 import { api, streamChat } from "../lib/api.ts";
 
 type Activity = {
@@ -29,6 +29,7 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [activity, setActivity] = useState<Activity[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [input, setInput] = useState("");
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const abort = useRef<AbortController | null>(null);
@@ -104,12 +105,14 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
+    const reply_to = replyTo?.id;
     setInput("");
+    setReplyTo(null);
     setError("");
     setBusy(true);
     abort.current = new AbortController();
     try {
-      await streamChat(text, onEvent, abort.current.signal);
+      await streamChat({ text, reply_to }, onEvent, abort.current.signal);
     } catch (e) {
       if (!abort.current.signal.aborted) setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -122,6 +125,11 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
 
   const stop = () => abort.current?.abort();
 
+  const reply = (m: Message) => {
+    setReplyTo(m);
+    box.current?.focus();
+  };
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -132,7 +140,13 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
             </p>
           )}
           {messages.map((m, i) => (
-            <MessageView key={m.id} message={m} previous={messages[i - 1]} />
+            <MessageView
+              key={m.id}
+              message={m}
+              previous={messages[i - 1]}
+              quoted={m.reply_to ? messages.find((x) => x.id === m.reply_to) : undefined}
+              onReply={reply}
+            />
           ))}
           {activity.map((a) => (
             <ActivityLine key={a.id} name={a.name} input={a.input} done={a.done} error={a.error} />
@@ -182,6 +196,22 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
         }}
         className="border-t border-line bg-paper px-4 pt-2 pb-[max(10px,env(safe-area-inset-bottom))]"
       >
+        {replyTo && (
+          <div className="mx-auto mb-2 flex max-w-2xl items-center gap-2 text-xs text-muted">
+            <Reply size={12} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate border-l-2 border-line pl-2">
+              {quoteText(replyTo)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyTo(null)}
+              aria-label="Cancel reply"
+              className="shrink-0 rounded-full p-1 hover:bg-panel"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <div className="mx-auto flex max-w-2xl items-end gap-2">
           <textarea
             ref={box}
@@ -197,6 +227,8 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
+              } else if (e.key === "Escape" && replyTo) {
+                setReplyTo(null);
               }
             }}
             placeholder="Message fio"
@@ -242,7 +274,24 @@ export function formatStamp(t: number, now = Date.now()): string {
   });
 }
 
-function MessageView({ message, previous }: { message: Message; previous?: Message }) {
+/** One line of a message, for the quote above a reply. */
+function quoteText(m: Message): string {
+  const text = messageText(m).replace(/\s+/g, " ").trim();
+  return text.length > 160 ? `${text.slice(0, 160)}...` : text;
+}
+
+function MessageView({
+  message,
+  previous,
+  quoted,
+  onReply,
+}: {
+  message: Message;
+  previous?: Message;
+  /** The message this one replies to, when it is loaded. */
+  quoted?: Message;
+  onReply: (m: Message) => void;
+}) {
   const items: ReactElement[] = [];
   if (!previous || message.created_at - previous.created_at > GROUP_GAP) {
     items.push(
@@ -251,25 +300,28 @@ function MessageView({ message, previous }: { message: Message; previous?: Messa
       </div>,
     );
   }
+  let first = true;
   message.parts.forEach((p, i) => {
     const key = `${message.id}-${i}`;
     if (p.type === "text" && p.text.trim()) {
-      if (message.role === "assistant") {
-        splitBubbles(p.text).forEach((b, j) => {
-          items.push(
-            // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one stored part, in order
-            <Bubble key={`${key}-${j}`} from="assistant">
-              <Markdown>{b}</Markdown>
-            </Bubble>,
-          );
-        });
-      } else {
+      const bubbles = message.role === "assistant" ? splitBubbles(p.text) : [p.text];
+      bubbles.forEach((b, j) => {
         items.push(
-          <Bubble key={key} from="user">
-            {p.text}
+          <Bubble
+            // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one stored part, in order
+            key={`${key}-${j}`}
+            from={message.role}
+            id={first ? `message-${message.id}` : undefined}
+            quote={
+              first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined
+            }
+            onReply={() => onReply(message)}
+          >
+            {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
           </Bubble>,
         );
-      }
+        first = false;
+      });
     } else if (p.type === "tool_call") {
       items.push(<ActivityLine key={key} name={p.name} input={p.input} done error={false} />);
     }
@@ -277,14 +329,62 @@ function MessageView({ message, previous }: { message: Message; previous?: Messa
   return <>{items}</>;
 }
 
-function Bubble({ from, children }: { from: Message["role"]; children: ReactNode }) {
-  return from === "user" ? (
-    <div className="max-w-[85%] self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
+/**
+ * A chat bubble. With `quote`, the replied-to message sits above it as a small line that
+ * scrolls to the original; with `onReply`, a reply action shows on hover (always on touch).
+ */
+function Bubble({
+  from,
+  children,
+  id,
+  quote,
+  onReply,
+}: {
+  from: Message["role"];
+  children: ReactNode;
+  id?: string;
+  quote?: { id: number; message?: Message };
+  onReply?: () => void;
+}) {
+  const user = from === "user";
+  const bubble = user ? (
+    <div className="min-w-0 whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
       {children}
     </div>
   ) : (
-    <div className="prose-chat max-w-[92%] self-start rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
+    <div className="prose-chat min-w-0 rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
       {children}
+    </div>
+  );
+  return (
+    <div
+      id={id}
+      className={`group flex flex-col gap-0.5 ${user ? "max-w-[85%] items-end self-end" : "max-w-[92%] items-start self-start"}`}
+    >
+      {quote && (
+        <button
+          type="button"
+          onClick={() =>
+            document.getElementById(`message-${quote.id}`)?.scrollIntoView({ block: "center" })
+          }
+          className="max-w-full truncate border-l-2 border-line px-2 text-left text-xs text-muted"
+        >
+          {quote.message ? quoteText(quote.message) : `message ${quote.id}`}
+        </button>
+      )}
+      <div className={`flex max-w-full items-center gap-1 ${user ? "flex-row-reverse" : ""}`}>
+        {bubble}
+        {onReply && (
+          <button
+            type="button"
+            onClick={onReply}
+            aria-label="Reply"
+            className="shrink-0 rounded-full p-1.5 text-muted opacity-0 hover:bg-panel focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60"
+          >
+            <Reply size={14} />
+          </button>
+        )}
+      </div>
     </div>
   );
 }
