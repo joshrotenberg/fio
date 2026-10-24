@@ -47,6 +47,14 @@ describe("keys", () => {
       writeKey("merge_pull_request", { number: 3, repo: "a/b", sha: "y" }),
     );
   });
+  it("treats the watch loop's and the chat's merge of one PR as the same write", () => {
+    expect(writeKey("merge_pr", { repo: "a/b", number: 56, sha: "x" })).toBe(
+      writeKey("merge_pull_request", { repo: "a/b", number: 56, method: "squash", branch: "f" }),
+    );
+    expect(writeKey("merge_pr", { repo: "a/b", number: 56 })).not.toBe(
+      writeKey("merge_pr", { repo: "a/b", number: 57 }),
+    );
+  });
   it("tells two different comments on one issue apart", () => {
     expect(writeKey("comment_on_issue", { repo: "a/b", number: 3, body: "one" })).not.toBe(
       writeKey("comment_on_issue", { repo: "a/b", number: 3, body: "two" }),

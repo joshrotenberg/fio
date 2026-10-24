@@ -40,8 +40,21 @@ export function foldFailures<T>(items: T[], outcome: (x: T) => Outcome): Folded<
   }));
 }
 
-/** A write is the same write when its kind and input match, apart from the head it pinned. */
+/** Writes that act on a PR as a whole: the watch loop's and the chat's merges are one. */
+const PR_WRITES: Record<string, string> = {
+  merge_pr: "merge",
+  merge_pull_request: "merge",
+  ready_pr: "ready",
+};
+
+/**
+ * A write is the same write when its kind and input match, apart from the head it pinned. A
+ * merge or mark-ready is the same write for the same PR, however it was asked for, so a merge
+ * from the chat settles a failed merge from the watch loop.
+ */
 export function writeKey(kind: string, input: Record<string, unknown>): string {
+  const pr = PR_WRITES[kind];
+  if (pr) return `${pr}|${String(input.repo ?? "")}#${String(input.number ?? "")}`;
   const { sha: _, ...rest } = input;
   return `${kind}|${stable(rest)}`;
 }
