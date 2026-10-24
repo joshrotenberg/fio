@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
-import type { GitHub } from "./github.ts";
+import { type GitHub, mergePull } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
@@ -500,9 +500,9 @@ export class Watch {
   }
 
   /**
-   * The direct steps, no agent: mark ready or squash-merge through the GitHub API, recorded
-   * as an action with its result. A merge's error is kept on the row; a conflict or a moved
-   * head retires it instead of counting as a failed attempt.
+   * The direct steps, no agent: mark ready or merge through the GitHub API using an allowed
+   * method, recorded as an action with its result. A merge's error is kept on the row; a
+   * conflict or a moved head retires it instead of counting as a failed attempt.
    */
   private async perform(w: Work, limits?: Limits): Promise<Work[]> {
     const gh = this.deps.github;
@@ -545,15 +545,11 @@ export class Watch {
       }
       const review = this.reviewOf(w.repo, w.number, w.sha);
       if (review?.verdict !== "approve") throw new Error("no approving review of this head");
-      const merged = await gh.request<{ merged: boolean; sha: string }>(
-        "PUT",
-        `/repos/${w.repo}/pulls/${w.number}/merge`,
-        { merge_method: "squash", sha: w.sha },
-      );
+      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
       await gh
         .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
         .catch(() => {});
-      return { merged: merged.merged, sha: merged.sha };
+      return { merged: merged.merged, sha: merged.sha, method: merged.method };
     });
     if (done?.status === "done") {
       finish("done");

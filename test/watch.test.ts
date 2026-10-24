@@ -527,6 +527,29 @@ describe("merge gate", () => {
     expect(merges(github)).toHaveLength(1);
   });
 
+  it("uses an allowed method after passing the mergeability gate", async () => {
+    const { github, actions, w } = setup();
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const [m] = await w.tick(state, 1000);
+    expect(m).toMatchObject({ action: "merge_pr", status: "done", error: null });
+    expect(merges(github)).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "sha7" },
+      },
+    ]);
+    expect(actions.list().find((a) => a.kind === "merge_pr")?.result).toMatchObject({
+      merged: true,
+      method: "rebase",
+    });
+  });
+
   it("routes a conflict GitHub reports before the merge to resolve_conflicts, once", async () => {
     const { github, jobs, w } = setup();
     github.setRest(

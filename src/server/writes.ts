@@ -9,7 +9,7 @@ import type {
   RepoRef,
   SetLabels,
 } from "./actions.ts";
-import type { GitHub } from "./github.ts";
+import { type GitHub, mergePull } from "./github.ts";
 import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
 
@@ -86,15 +86,14 @@ export async function performWrite(
         throw new Error(
           `not merged: ${gate.reason}${gate.kind === "conflict" ? "; resolve them first" : gate.kind === "wait" ? "; try again shortly" : ""}`,
         );
-      const merged = await gh
-        .request<{ merged: boolean; sha: string }>(
-          "PUT",
-          `/repos/${i.repo}/pulls/${i.number}/merge`,
-          { merge_method: i.method, ...(i.sha ? { sha: i.sha } : {}) },
-        )
-        .catch((e: unknown) => {
-          throw new Error(`not merged: ${githubError(e).message}`);
-        });
+      const merged = await mergePull(gh, {
+        repo: i.repo,
+        number: i.number,
+        sha: i.sha || undefined,
+        prefer: i.method,
+      }).catch((e: unknown) => {
+        throw new Error(`not merged: ${githubError(e).message}`);
+      });
       if (i.branch)
         await gh
           .request("DELETE", `/repos/${i.repo}/git/refs/heads/${encodeRef(i.branch)}`)
@@ -103,6 +102,7 @@ export async function performWrite(
         url: `https://github.com/${i.repo}/pull/${i.number}`,
         merged: merged.merged,
         sha: merged.sha,
+        method: merged.method,
       };
     }
     case "add_repo":

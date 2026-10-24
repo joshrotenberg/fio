@@ -338,3 +338,47 @@ export class DashboardCache {
     return result;
   }
 }
+
+export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
+/**
+ * The merge methods a repo allows, in fio's order of preference. GitHub reports them only to
+ * tokens that can push; a missing field counts as allowed, and an unreadable repo allows all
+ * three, so the merge itself says what GitHub refuses.
+ */
+export async function allowedMergeMethods(gh: GitHub, repo: string): Promise<MergeMethod[]> {
+  const r = await gh
+    .rest<{
+      allow_squash_merge?: boolean;
+      allow_merge_commit?: boolean;
+      allow_rebase_merge?: boolean;
+    }>(`/repos/${repo}`)
+    .catch(() => ({}) as Record<string, never>);
+  const allowed: Record<MergeMethod, boolean | undefined> = {
+    squash: r.allow_squash_merge,
+    merge: r.allow_merge_commit,
+    rebase: r.allow_rebase_merge,
+  };
+  return MERGE_METHODS.filter((m) => allowed[m] !== false);
+}
+
+/**
+ * Merge a pull request with the preferred method when the repo allows it, else the first
+ * method it does allow. A repo that allows only rebase merges gets a rebase merge, not a 405.
+ */
+export async function mergePull(
+  gh: GitHub,
+  p: { repo: string; number: number; sha?: string; prefer?: MergeMethod },
+): Promise<{ merged: boolean; sha: string; method: MergeMethod }> {
+  const allowed = await allowedMergeMethods(gh, p.repo);
+  const prefer = p.prefer ?? "squash";
+  const method = allowed.includes(prefer) ? prefer : allowed[0];
+  if (!method) throw new GitHubError(`${p.repo} allows no merge method fio can use`);
+  const merged = await gh.request<{ merged: boolean; sha: string }>(
+    "PUT",
+    `/repos/${p.repo}/pulls/${p.number}/merge`,
+    { merge_method: method, ...(p.sha ? { sha: p.sha } : {}) },
+  );
+  return { merged: merged.merged, sha: merged.sha, method };
+}

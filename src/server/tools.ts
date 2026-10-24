@@ -308,7 +308,7 @@ export function writeTools(
     ),
     tool(
       "merge_pull_request",
-      `Propose merging a pull request (squash by default) and deleting its branch. The proposal pins the current head; if the branch moves before confirmation, GitHub refuses the merge. ${AWAIT}`,
+      `Propose merging a pull request (squash by default; a method the repo does not allow falls back to one it does) and deleting its branch. The proposal pins the current head; if the branch moves before confirmation, GitHub refuses the merge. ${AWAIT}`,
       MergePull.pick({ repo: true, number: true, method: true }),
       async (input) => {
         const pr = await gh.rest<

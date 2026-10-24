@@ -548,6 +548,32 @@ describe("GitHub writes behind confirmation", () => {
     expect(store.list().length).toBe(before + 1);
   });
 
+  it("uses an allowed method after confirming a mergeable pull request", async () => {
+    const github = gh();
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const { app, actions } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "head7", method: "squash" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "done",
+      result: { merged: true, method: "rebase" },
+    });
+    expect(github.requests).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "head7" },
+      },
+    ]);
+  });
+
   it("records a failed write and says so in the conversation", async () => {
     const github = gh();
     github.request = async () => {

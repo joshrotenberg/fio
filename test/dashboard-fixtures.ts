@@ -49,6 +49,8 @@ export const jobs: JobsView = {
       ...baseJob,
       id: "job-done",
       status: "done",
+      // Done before the failure, so it does not settle it.
+      finished_at: now - 60_000,
       error: null,
       result: JobResult.parse({ ...baseJob.result, attention: [] }),
     },
@@ -78,7 +80,7 @@ export const actions: ActionView[] = [
     id: "write-done",
     status: "done",
     result: { url: "https://github.com/josh/fio/issues/3#c1" },
-    resolved_at: now,
+    resolved_at: now - 60_000,
   },
 ];
 export const watch: WatchView = {
