@@ -186,12 +186,28 @@ describe("dashboard discussions", () => {
   it("starts a context turn from every item icon and opens the chat pane", async () => {
     await act(async () => root.render(<App />));
     await flush();
+    // The note from a job (a discuss item with nothing to choose) starts folded away.
+    await click(
+      Array.from(container.querySelectorAll("main button")).find((b) =>
+        b.textContent?.startsWith("Show notes from jobs"),
+      ),
+    );
+    await flush();
     const icons = Array.from(
       container.querySelectorAll('main button[aria-label="Chat about this"]'),
     );
-    // Four attention items, two writes, a failed job, a proposal, a PR and running job,
-    // the repository and its PR, then a completed write and job.
-    expect(icons).toHaveLength(14);
+    // Four attention items; one card for josh/fio#3 (the waiting write, with the failed write
+    // and the failed job as lines under it); a proposal; a PR and running job; the repository
+    // and its PR; then a completed write and job.
+    expect(icons).toHaveLength(12);
+    const text = container.querySelector("main")?.textContent ?? "";
+    expect(text).toContain("comment failed, just now: 403 denied");
+    expect(text).toContain("codex failed, just now: failed command");
+    // The health line counts the failed write with the failed job, as the cards do.
+    expect(text).toContain("2 failed today");
+    expect(
+      Array.from(container.querySelectorAll("main button")).filter((b) => b.textContent === "Done"),
+    ).toHaveLength(4);
     for (const icon of icons) {
       await click(icon);
       await flush();
@@ -199,7 +215,7 @@ describe("dashboard discussions", () => {
         true,
       );
     }
-    expect(requests).toHaveLength(14);
+    expect(requests).toHaveLength(12);
     for (const request of requests) {
       expect(request.text).toBe(DISCUSS_PROMPT);
       expect(ItemContext.safeParse(request.context).success).toBe(true);
@@ -217,7 +233,7 @@ describe("dashboard discussions", () => {
       "Which approach?",
     ])
       expect(contexts).toContain(text);
-    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+    expect(container.querySelectorAll("details summary")).toHaveLength(12);
     expect(
       container.querySelector('details a[href="https://github.com/josh/fio/pull/7"]'),
     ).not.toBeNull();
@@ -235,7 +251,7 @@ describe("dashboard discussions", () => {
     // Stored snapshots are rendered again after remounting the chat.
     await act(async () => root.render(<Chat />));
     await flush();
-    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+    expect(container.querySelectorAll("details summary")).toHaveLength(12);
   });
 
   it("queues clicks during a running turn and preserves the composer's draft", async () => {

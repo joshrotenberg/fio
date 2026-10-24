@@ -681,6 +681,12 @@ export function createApp(store: Store, o: AppOptions) {
     return a ? c.json(a) : c.json({ error: "not found" }, 404);
   });
 
+  // A failed write proposed again, to confirm once more.
+  app.post("/api/actions/:id/retry", (c) => {
+    const a = o.actions.retry(c.req.param("id"));
+    return a ? c.json(a) : c.json({ error: "not found" }, 404);
+  });
+
   // --- watch: repo state in, jobs and proposals out ---
 
   const watchView = () => ({

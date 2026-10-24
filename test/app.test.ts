@@ -487,6 +487,34 @@ describe("confirmed writes", () => {
     ).toBe("dismissed");
     expect(github.posts).toEqual([]);
   });
+
+  it("dismisses a failed write, or proposes it again to confirm once more", async () => {
+    const { app, actions } = build();
+    const fail = async () => {
+      const a = actions.propose(
+        "file_issue",
+        { repo: "josh/fio", title: "feat: x" },
+        "File issue on josh/fio: feat: x",
+      );
+      await actions.confirm(a.id, async () => {
+        throw new Error("GitHub 502 for POST /repos/josh/fio/issues: {}");
+      });
+      return a;
+    };
+    const first = await fail();
+    expect(
+      (await (await app.request(`/api/actions/${first.id}/dismiss`, { method: "POST" })).json())
+        .status,
+    ).toBe("dismissed");
+    const second = await fail();
+    const again = await (
+      await app.request(`/api/actions/${second.id}/retry`, { method: "POST" })
+    ).json();
+    expect(again.status).toBe("proposed");
+    expect(again.id).not.toBe(second.id);
+    expect(again.input).toEqual(second.input);
+    expect(actions.get(second.id)?.status).toBe("dismissed");
+  });
 });
 
 describe("GitHub writes behind confirmation", () => {

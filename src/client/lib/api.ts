@@ -115,7 +115,7 @@ export const api = {
       actions: ActionView[];
       open: ActionView[];
     }>("/api/actions"),
-  action: (id: string, what: "confirm" | "dismiss") =>
+  action: (id: string, what: "confirm" | "dismiss" | "retry") =>
     req<{
       id: string;
       status: string;
