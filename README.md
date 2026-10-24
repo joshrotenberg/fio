@@ -41,6 +41,9 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
   the conversation or reported by workers, grouped by status with links and check results.
+- Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
+  provider configuration and observed calls, and downloads of files under `data/outputs`.
+  Both panels fit the phone and desktop dashboard.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
@@ -191,6 +194,19 @@ the person's message is searched so related records land in the prompt. When the
 outgrows the context window, a summary of the earlier part is kept as a record and shown to
 the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
 messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+
+Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
+with their relative path, size, update time, and download link. `GET /api/outputs` returns
+`outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
+Downloads use the app's existing authentication and cannot follow symlinks or leave that
+directory. An absent directory is an empty list. The panel refreshes with the dashboard.
+
+Connectors reads `GET /api/status`. GitHub identity and scopes are cached for one minute;
+`?refresh=1` refreshes them. Scopes are shown as not reported when GitHub omits the OAuth
+scope header, including for fine-grained tokens. Provider `last_call_at`, `last_latency_ms`,
+and `last_error` describe the latest completed call made by this process, including streams
+and structured requests. A successful call clears its error. Observations reset on restart;
+configuration alone does not indicate reachability, and no model calls are made to probe it.
 
 ## Places
 

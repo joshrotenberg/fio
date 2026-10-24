@@ -2,6 +2,7 @@ import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide
 import { type ReactNode, useEffect, useState } from "react";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
+import type { Outputs } from "../../shared/outputs.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
 import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
@@ -20,6 +21,7 @@ export function Home({
   status,
   dashboard,
   changes,
+  outputs,
   jobs,
   watch,
   actions,
@@ -32,6 +34,7 @@ export function Home({
   status: Status | null;
   dashboard: Dashboard | null;
   changes: Changes | null;
+  outputs?: Outputs | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   actions: ActionView[];
@@ -102,6 +105,7 @@ export function Home({
             status={status}
             dashboard={dashboard}
             changes={changes}
+            outputs={outputs ?? null}
             jobs={jobs}
             watch={watch}
             onRefresh={onRefresh}
@@ -784,7 +788,9 @@ function Details({ children }: { children: ReactNode }) {
         onClick={() => setOpen(!open)}
         className="text-xs text-muted hover:text-ink"
       >
-        {open ? "Hide details" : "Details: environment, context, records, watch log, jobs"}
+        {open
+          ? "Hide details"
+          : "Details: environment, context, connectors, outputs, records, watch log, jobs"}
       </button>
       {open && <div className="mt-3 grid gap-3 md:grid-cols-2">{children}</div>}
     </section>

@@ -421,7 +421,7 @@ export function recordTools(records: RecordStore): Tool[] {
   return [
     tool(
       "write_note",
-      "Keep a note or a piece of research: it is indexed for search, shown in the Records panel, and written as a Markdown file. Use it for decisions, findings, and anything the person asks to remember. No confirmation needed.",
+      "Keep a note or a piece of research: it is indexed for search, shown in the Records panel, and written as a Markdown file downloadable from Outputs. Use it for decisions, findings, and anything the person asks to remember. No confirmation needed.",
       z.object({
         title: z.string().trim().min(1).max(120),
         text: z.string().trim().min(1),
