@@ -24,6 +24,7 @@ import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import type { RECORD_KINDS, RecordStore } from "./records.ts";
+import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
 import { githubTools, jobTools, recordTools, watchTools, writeTools } from "./tools.ts";
@@ -37,7 +38,8 @@ export type AppOptions = {
   providers: ProviderInfo[];
   github: GitHub;
   dashboard: DashboardCache;
-  repos: string[];
+  /** The repos fio manages; the dashboard reads the same list. */
+  repos: RepoList;
   jobs: JobStore;
   watch: Watch;
   actions: ActionStore;
@@ -180,7 +182,7 @@ export function createApp(store: Store, o: AppOptions) {
     const status: Status = {
       capo: { provider: o.capo.id, model: o.capo.model, tools: o.capo.capabilities.tools },
       providers: o.providers,
-      repos: o.repos,
+      repos: o.repos.list(),
       messages: store.count(),
       context_tokens: store.contextTokens(),
       summarized: currentSummary(o.records)?.upTo ?? 0,
@@ -217,7 +219,7 @@ export function createApp(store: Store, o: AppOptions) {
       };
       const tools = [
         ...readTools,
-        ...writeTools(o.actions, o.github, (id) => {
+        ...writeTools(o.actions, o.github, o.repos, (id) => {
           const a = o.actions.get(id);
           if (a)
             emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
@@ -232,7 +234,7 @@ export function createApp(store: Store, o: AppOptions) {
             contextBudget,
             system: async (text) =>
               capoSystem({
-                repos: o.repos,
+                repos: o.repos.list(),
                 dashboard: await o.dashboard.get(),
                 tools: o.capo.capabilities.tools,
                 self: self(),
@@ -376,7 +378,9 @@ export function createApp(store: Store, o: AppOptions) {
     const before = o.actions.get(c.req.param("id"));
     if (!before) return c.json({ error: "not found" }, 404);
     if (before.status !== "proposed") return c.json(before);
-    const a = await o.actions.confirm(before.id, (action) => performWrite(o.github, action));
+    const a = await o.actions.confirm(before.id, (action) =>
+      performWrite(o.github, action, o.repos),
+    );
     if (!a) return c.json({ error: "not found" }, 404);
     // The conversation records what happened, so every device sees it.
     if (a.status === "done" || a.status === "failed") {

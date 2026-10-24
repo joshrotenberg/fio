@@ -63,6 +63,8 @@ export const MergePull = z.object({
   branch: z.string().default(""),
 });
 
+export const RepoRef = z.object({ repo: Repo });
+
 export const PullRef = z.object({
   repo: z.string(),
   number: z.number().int().positive(),
@@ -76,6 +78,8 @@ export const ACTION_KINDS = {
   close_issue: CloseIssue,
   create_pull_request: OpenPull,
   merge_pull_request: MergePull,
+  add_repo: RepoRef,
+  remove_repo: RepoRef,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;

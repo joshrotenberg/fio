@@ -8,6 +8,7 @@ import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
 import { RecordStore } from "./records.ts";
+import { RepoList } from "./repos.ts";
 import { Sprites } from "./sprites.ts";
 import { Watch } from "./watch.ts";
 
@@ -19,19 +20,22 @@ const tokenFile = join(dataDir, "fio.token");
 const token =
   process.env.FIO_TOKEN ?? (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
 
-const repos = (process.env.FIO_REPOS ?? "joshrotenberg/fio,joshrotenberg/parole")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
-
 const store = new Store(join(dataDir, "fio.db"));
+// FIO_REPOS seeds the list the first time; after that it is managed from the chat.
+const repos = new RepoList(
+  store.db,
+  (process.env.FIO_REPOS ?? "joshrotenberg/fio,joshrotenberg/parole")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
 const jobs = new JobStore(store.db, {
   patienceMs: Number(process.env.FIO_PLACEMENT_PATIENCE ?? 120) * 1000,
 });
 const providers = new Providers({ dataDir });
 const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
-const dashboard = new DashboardCache(github, repos);
+const dashboard = new DashboardCache(github, () => repos.list());
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const actions = new ActionStore(store.db);
 const watch = new Watch(store.db, jobs, me, { github, actions });
