@@ -100,6 +100,10 @@ Decided with the author on 2026-10-23; the rules are a starting point and will c
   deploy, large diffs, repeated failures, and issues that are not marked p1 with a small or
   medium size all ask first; epics, research, and explorations are skipped. Asks are yes or
   no buttons in the Watch panel, capped per tick so a backlog does not flood it.
+  In fio's own repo (`FIO_SELF_REPO`, default joshrotenberg/fio), a merge that changes how fio
+  decides or ships itself always asks: the decide rules, profiles, prompts, the watch loop,
+  deploy and self-update code, `skills/`, `scripts/`, `bb.edn`, and `.github/`. fio can
+  implement and review those changes on its own, but they land only with the person's OK.
 - **Spread the load across harnesses.** Claude and Codex are used about equally, and both
   monthly budgets should stay alive. Round robin between the harnesses the available workers
   can run is the starting rule; weights and budget awareness can follow.
