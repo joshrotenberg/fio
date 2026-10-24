@@ -1,0 +1,95 @@
+# Worker protocol
+
+A worker is any process that can reach the capo's URL with the app token and speak three
+HTTP calls. The worker in `src/worker` is one implementation; a CI runner, a Sprite service,
+a script in another language, or a person with curl could be another. The capo never calls a
+worker; workers pull.
+
+## Claim
+
+`POST /api/workers/{worker id}/claim` with the worker's declaration:
+
+```json
+{
+  "place": "local",
+  "kinds": ["shell", "check", "claude-code", "codex", "subagent", "provision"],
+  "credentials": ["gh", "claude", "codex"],
+  "repos": ["joshrotenberg/fio", "joshrotenberg/parole"],
+  "tools": ["node", "rust", "mise"],
+  "max_jobs": 2,
+  "running": 0,
+  "cpus": 8,
+  "free_mb": 4096,
+  "wait_ms": 25000
+}
+```
+
+- The capo records the declaration (this is the heartbeat), picks the oldest queued job whose
+  `kind` the worker lists and whose `needs` the declaration satisfies, marks it running for
+  this worker, and returns `{"job": ...}`. With nothing to give it holds the request open up
+  to `wait_ms` and returns `{"job": null}`.
+- `place` is `local` or `sprite`. A `sprite` worker leaves a job a live `local` worker could
+  run until the job has waited past the capo's patience window; jobs with `needs.isolation`
+  go only to `sprite` workers.
+- `credentials`, `repos` and `tools` are matched by name against the job's `needs`. A worker
+  listing `mise` in `tools` is treated as able to install any tool.
+- A worker at capacity still claims with `wait_ms: 0` so its row stays fresh; a worker not
+  heard from for 90 seconds is not live, and its running jobs are requeued after 120 seconds
+  without a heartbeat.
+
+## Events
+
+`POST /api/jobs/{job id}/events` with `{"events": [...]}`, each event one of:
+
+```json
+{ "type": "status",   "text": "claude in /path (--model opus --effort high)", "data": {} }
+{ "type": "progress", "text": "Read src/server/app.ts", "data": { "tool": "Read" } }
+{ "type": "text",     "text": "a paragraph the agent said", "data": {} }
+{ "type": "usage",    "text": "", "data": { "provider": "codex", "model": "default", "input_tokens": 1, "output_tokens": 1 } }
+```
+
+An empty batch is a heartbeat for a quiet job. Events show in the Jobs panel and are kept.
+
+## Finish
+
+`POST /api/jobs/{job id}/finish` with either `{"error": "what went wrong"}` or
+`{"result": report}`, where the report is the same shape for every kind:
+
+```json
+{
+  "done": "what changed, with links",
+  "next": "what should happen next",
+  "blockers": "",
+  "decisions": "choices made and why",
+  "snippet": "one line worth showing",
+  "attention": [
+    {
+      "id": "846f8e9d-1",
+      "kind": "approval",
+      "text": "merge?",
+      "options": ["yes", "no"],
+      "answer": null
+    }
+  ],
+  "artifacts": { "commits": [], "prs": [], "files": [] }
+}
+```
+
+`attention` kinds are `question`, `approval`, `choice` and `discuss`. Two conventions ride on
+`done`: a review job puts `VERDICT: approve` or `VERDICT: changes` on its first line, and a
+check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
+
+## What the capo expects of a worker
+
+- Run each job in its own checkout (the reference worker uses a clone per repo and a worktree
+  per job) and never in the person's own.
+- Keep the agent's context hermetic: only what the platform forces and what the job carries.
+  The job's `input` holds the prompt; `skills/work-style.md` in this repo is what the reference
+  worker prepends.
+- Honor `input.profile` (`tier`, `effort`, optional `model`) when the kind has a model.
+- Report honestly: a failed command is `error` or `CHECKS: fail`, never a cheerful `done`.
+
+## Reading state
+
+`GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/workers` and `GET /api/watch` are the same
+reads the panels use; `POST /api/jobs` enqueues. All with `Authorization: Bearer <token>`.
