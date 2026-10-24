@@ -6,15 +6,22 @@ import type {
   FileIssue,
   MergePull,
   OpenPull,
+  RepoRef,
   SetLabels,
 } from "./actions.ts";
 import type { GitHub } from "./github.ts";
+import type { RepoList } from "./repos.ts";
 
 /**
  * The writes behind a confirmed action, one per kind proposed from the chat. Only the confirm
- * endpoint calls this, after ActionStore has recorded the confirmation.
+ * endpoint calls this, after ActionStore has recorded the confirmation. The repo list kinds
+ * change fio's own table, not GitHub.
  */
-export async function performWrite(gh: GitHub, a: Action): Promise<Record<string, unknown>> {
+export async function performWrite(
+  gh: GitHub,
+  a: Action,
+  repos?: RepoList,
+): Promise<Record<string, unknown>> {
   switch (a.kind) {
     case "file_issue": {
       const i = a.input as z.infer<typeof FileIssue>;
@@ -85,6 +92,15 @@ export async function performWrite(gh: GitHub, a: Action): Promise<Record<string
         sha: merged.sha,
       };
     }
+    case "add_repo":
+    case "remove_repo": {
+      const { repo } = a.input as z.infer<typeof RepoRef>;
+      if (!repos) throw new Error("no repo list to change");
+      const changed = a.kind === "add_repo" ? repos.add(repo) : repos.remove(repo);
+      if (!changed)
+        throw new Error(`${repo} is ${a.kind === "add_repo" ? "already" : "not"} in the list`);
+      return { url: `https://github.com/${repo}`, repos: repos.list() };
+    }
     default:
       throw new Error(`${a.kind} is not confirmed from the chat`);
   }
@@ -107,6 +123,10 @@ export function writeNote(a: Action): string {
       return `Opened ${url}: ${String(a.input.title ?? "")}`;
     case "merge_pull_request":
       return `Merged ${url}${a.result?.sha ? ` as ${String(a.result.sha).slice(0, 7)}` : ""}`;
+    case "add_repo":
+      return `Added ${String(a.input.repo)} to the repos fio manages`;
+    case "remove_repo":
+      return `Removed ${String(a.input.repo)} from the repos fio manages`;
     default:
       return `${a.summary}: done`;
   }

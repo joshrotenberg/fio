@@ -30,11 +30,16 @@ export const Message = z.object({
   model: z.string().nullable(),
   input_tokens: z.number().int().nullable(),
   output_tokens: z.number().int().nullable(),
+  /** The earlier message this one replies to, shown quoted above it. */
+  reply_to: z.number().int().nullable().default(null),
   created_at: z.number().int(),
 });
 export type Message = z.infer<typeof Message>;
 
-export const ChatRequest = z.object({ text: z.string().trim().min(1).max(20000) });
+export const ChatRequest = z.object({
+  text: z.string().trim().min(1).max(20000),
+  reply_to: z.number().int().positive().optional(),
+});
 export type ChatRequest = z.infer<typeof ChatRequest>;
 
 /** Events on the chat stream, in the order the client sees them. */

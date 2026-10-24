@@ -1,6 +1,6 @@
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
-import type { ChatEvent, Dashboard, Message, Status } from "../../shared/schema.ts";
+import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
 
 export class AuthError extends Error {}
 
@@ -113,13 +113,13 @@ export const api = {
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
 };
 
-/** Send one message and receive the turn's events until the server says done. */
+/** Send one message, optionally a reply, and receive the turn's events until done. */
 export async function streamChat(
-  text: string,
+  input: ChatRequest,
   onEvent: (e: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch("/api/chat", { ...json("POST", { text }), signal });
+  const res = await fetch("/api/chat", { ...json("POST", input), signal });
   if (res.status === 401) throw new AuthError("unauthorized");
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}));
