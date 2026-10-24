@@ -72,6 +72,7 @@ export const PullSummary = z.object({
   kind: z.enum(["pull", "release"]).optional(),
   release: Release.optional(),
   base_sha: z.string().optional(),
+  base_branch: z.string().optional(),
   number: z.number().int(),
   title: z.string(),
   url: z.string(),

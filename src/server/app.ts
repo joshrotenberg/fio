@@ -27,6 +27,7 @@ import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
+import { Publications } from "./publications.ts";
 import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
@@ -59,6 +60,7 @@ export type AppOptions = {
   actions: ActionStore;
   records: RecordStore;
   sprites?: Sprites;
+  publications?: Publications;
   /** Estimated tokens of history sent to the capo; the summary covers what falls outside. */
   contextBudget?: number;
   /** Newly dropped messages it takes to summarize again. */
@@ -85,6 +87,11 @@ function setAuthCookie(c: Context, token: string) {
 
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
+  const publications =
+    o.publications ??
+    new Publications(store.db, o.github, (text) => {
+      store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
+    });
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
   let lastChangeMessage = 0;
@@ -263,12 +270,18 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/changes", async (c) => {
     captureMessages();
-    const snapshot = await o.dashboard.get();
+    const snapshot = await o.dashboard.get(c.req.query("refresh") === "1");
     for (const repo of snapshot.repos)
       for (const p of repo.pulls)
         if (p.release)
           changes.track(`${repo.owner}/${repo.name}`, "pull", String(p.number), "human");
-    return c.json(await changesCache.get(c.req.query("refresh") === "1"));
+    const result = await changesCache.get(c.req.query("refresh") === "1");
+    await Promise.allSettled(
+      result.changes
+        .filter((c) => c.state === "merged" && c.release)
+        .map((c) => publications.track(c.repo, c.number as number, c.release)),
+    );
+    return c.json(result);
   });
 
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.

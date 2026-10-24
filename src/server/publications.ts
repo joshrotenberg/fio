@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { parseRelease, Release, releaseTool } from "../shared/releases.ts";
 import type { GitHub } from "./github.ts";
-import { releaseOverrides } from "./releases.ts";
+import { enrichRelease, releaseOverrides } from "./releases.ts";
 
 /** A merge starts publishing; only a published release confirms its version and tag. */
 export class Publications {
@@ -17,13 +17,45 @@ export class Publications {
       "CREATE TABLE IF NOT EXISTS publications (repo TEXT NOT NULL, number INTEGER NOT NULL, release TEXT NOT NULL, PRIMARY KEY (repo, number))",
     );
   }
-  async track(repo: string, number: number) {
-    const p = await this.gh.rest<{ title: string; body: string | null; head: { ref: string } }>(
-      `/repos/${repo}/pulls/${number}`,
-    );
-    const tool = releaseTool({ branch: p.head.ref, body: p.body ?? "" }, releaseOverrides()[repo]);
-    if (!tool) return;
-    const release = parseRelease({ title: p.title, body: p.body ?? "" }, tool);
+  async track(repo: string, number: number, known?: Release) {
+    let release = known;
+    if (!release) {
+      const p = await this.gh.rest<{
+        title: string;
+        body: string | null;
+        head: { ref: string; sha: string };
+        base?: { ref: string; sha: string };
+      }>(`/repos/${repo}/pulls/${number}`);
+      const tool = releaseTool(
+        { branch: p.head.ref, body: p.body ?? "" },
+        releaseOverrides()[repo],
+      );
+      if (!tool) return;
+      release = parseRelease({ title: p.title, body: p.body ?? "" }, tool);
+      if (!release.versions.length || release.versions.some((v) => v.package === "release")) {
+        release = (
+          await enrichRelease(this.gh, repo, p.base?.ref ?? "main", {
+            number,
+            head_sha: p.head.sha,
+            release,
+          })
+        ).release;
+      }
+    }
+    if (!release) return;
+    if (!release.versions.length || release.versions.some((v) => v.package === "release"))
+      release = { ...release, error: "versions not determined" };
+    const previous = this.db
+      .prepare("SELECT release FROM publications WHERE repo = ? AND number = ?")
+      .get(repo, number) as { release: string } | undefined;
+    if (
+      previous &&
+      Release.parse(JSON.parse(previous.release)).error === "versions not determined" &&
+      release.error !== "versions not determined"
+    )
+      this.db
+        .prepare("UPDATE publications SET release = ? WHERE repo = ? AND number = ?")
+        .run(JSON.stringify(release), repo, number);
     const inserted = this.db
       .prepare("INSERT OR IGNORE INTO publications (repo, number, release) VALUES (?, ?, ?)")
       .run(repo, number, JSON.stringify(release));

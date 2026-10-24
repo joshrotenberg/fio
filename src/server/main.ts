@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
+import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
 import { createApp } from "./app.ts";
 import { Store } from "./db.ts";
@@ -49,9 +50,9 @@ setInterval(
   () => void publications.refresh().catch((e) => console.error("publication refresh:", e)),
   60_000,
 ).unref();
-const afterMerge = (merged: { repo: string; number: number; sha: string }) => {
+const afterMerge = (merged: { repo: string; number: number; sha: string; release?: Release }) => {
   void publications
-    .track(merged.repo, merged.number)
+    .track(merged.repo, merged.number, merged.release)
     .catch((e) => console.error("release publication:", e));
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
@@ -89,6 +90,7 @@ const app = createApp(store, {
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
   afterMerge,
+  publications,
   distDir: existsSync(dist) ? dist : undefined,
 });
 

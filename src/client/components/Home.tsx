@@ -101,7 +101,15 @@ export function Home({
                       onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
                     >
                       {p.release && (
-                        <ReleaseDetails release={p.release} repo={`${r.owner}/${r.name}`} />
+                        <ReleaseDetails
+                          release={p.release}
+                          repo={`${r.owner}/${r.name}`}
+                          check={
+                            watch?.work.find(
+                              (w) => w.repo === `${r.owner}/${r.name}` && w.number === p.number,
+                            )?.release_check
+                          }
+                        />
                       )}
                     </Item>
                   ))}

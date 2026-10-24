@@ -45,7 +45,7 @@ fragment RepoFields on Repository {
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid baseRefOid mergeable reviewDecision additions deletions body
+      number title url isDraft updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
       author { login }
       labels(first: 10) { nodes { name } }
       files(first: 100) { nodes { path } }
@@ -79,6 +79,7 @@ type RepoNode = {
       headRefName: string;
       headRefOid: string;
       baseRefOid?: string;
+      baseRefName?: string;
       mergeable: string;
       reviewDecision: string | null;
       additions: number;
@@ -250,6 +251,7 @@ function toStatus(n: RepoNode): RepoStatus {
       commits: p.commits.totalCount,
       head_sha: p.headRefOid,
       base_sha: p.baseRefOid,
+      base_branch: p.baseRefName,
       updated_at: p.updatedAt,
     })),
     issues: n.openIssues.nodes.map((i) => ({

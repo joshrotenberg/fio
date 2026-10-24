@@ -181,6 +181,7 @@ type PullNode = {
   headRefOid?: string;
   baseRefName?: string;
   baseRefOid?: string;
+  mergeCommit?: { oid: string } | null;
   url: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
@@ -247,7 +248,7 @@ export class ChangesCache {
             c.kind === "pull"
               ? `issueOrPullRequest(number: ${c.number}) {
                   __typename ... on PullRequest {
-                    title body headRefName headRefOid baseRefName baseRefOid url state isDraft updatedAt
+                    title body headRefName headRefOid baseRefName baseRefOid mergeCommit { oid } url state isDraft updatedAt
                     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
                   }
                 }`
@@ -278,20 +279,20 @@ export class ChangesCache {
             const parsed = tool
               ? {
                   ...parseRelease({ title: node.title, body: node.body ?? "" }, tool),
-                  base_sha: node.baseRefOid,
+                  base_sha:
+                    node.state === "MERGED"
+                      ? (node.mergeCommit?.oid ?? node.baseRefOid)
+                      : node.baseRefOid,
+                  base_branch: node.baseRefName,
                 }
               : undefined;
             const enriched =
-              parsed && node.state === "OPEN"
+              parsed && (node.state === "OPEN" || node.headRefOid)
                 ? await enrichRelease(this.gh, change.repo, node.baseRefName ?? "main", {
                     number: change.number as number,
-                    title: node.title,
-                    body: node.body ?? "",
-                    branch: node.headRefName ?? "",
                     head_sha: node.headRefOid ?? "",
-                    base_sha: node.baseRefOid,
                     release: parsed,
-                  } as import("../shared/schema.ts").PullSummary)
+                  })
                 : undefined;
             this.store.save({
               ...change,

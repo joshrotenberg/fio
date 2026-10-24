@@ -21,8 +21,12 @@ export function releaseOverrides(
 export function classifyRelease(p: PullSummary, override?: ReleaseOverride): PullSummary {
   const tool = releaseTool(p, override);
   return tool
-    ? { ...p, kind: "release", release: { ...parseRelease(p, tool), base_sha: p.base_sha } }
-    : { ...p, kind: "pull" };
+    ? {
+        ...p,
+        kind: "release",
+        release: { ...parseRelease(p, tool), base_sha: p.base_sha, base_branch: p.base_branch },
+      }
+    : { ...p, kind: "pull", release: undefined };
 }
 export function pendingReleases(repo: RepoStatus): RepoStatus {
   const pending = repo.pulls.filter(
@@ -60,12 +64,12 @@ async function pages<T>(gh: GitHub, path: string): Promise<T[]> {
   throw new Error(`too many results for ${path}`);
 }
 /** Release data failures stay visible and do not hide the rest of the dashboard. */
-export async function enrichRelease(
+export async function enrichRelease<T extends Pick<PullSummary, "number" | "head_sha" | "release">>(
   gh: GitHub,
   repo: string,
   base: string,
-  p: PullSummary,
-): Promise<PullSummary> {
+  p: T,
+): Promise<T> {
   if (!p.release) return p;
   const release = { ...p.release, versions: p.release.versions.map((v) => ({ ...v })) };
   try {
@@ -94,13 +98,32 @@ export async function enrichRelease(
       })),
     ];
     if (checks.check_runs.length < checks.total_count) throw new Error("check runs truncated");
+    const needsManifests =
+      !release.versions.length || release.versions.some((v) => !v.from || v.package === "release");
     for (const file of files) {
       if (!/(?:^|\/)(?:Cargo.toml|package.json)$/.test(file.filename)) continue;
       const from = /^-\s*["']?version["']?\s*[:=]\s*["']([^"']+)/m.exec(file.patch ?? "")?.[1];
       const to = /^\+\s*["']?version["']?\s*[:=]\s*["']([^"']+)/m.exec(file.patch ?? "")?.[1];
       if (!from || !to) continue;
-      const matches = release.versions.filter((v) => v.to === to && !v.from);
-      if (matches.length === 1 && matches[0]) matches[0].from = from;
+      if (needsManifests) {
+        const content = await gh.rest<{ content: string; encoding: string }>(
+          `/repos/${repo}/contents/${file.filename.split("/").map(encodeURIComponent).join("/")}`,
+          { ref: p.head_sha },
+        );
+        if (content.encoding !== "base64")
+          throw new Error(`manifest encoding unknown: ${file.filename}`);
+        const text = Buffer.from(content.content, "base64").toString("utf8");
+        const name = file.filename.endsWith("package.json")
+          ? (JSON.parse(text).name as string | undefined)
+          : /(?:^|\n)\[package\]\s*\n(?:(?!\n\[)[\s\S])*?\bname\s*=\s*"([^"]+)"/.exec(text)?.[1];
+        if (!name) throw new Error(`package name not determined: ${file.filename}`);
+        release.versions = release.versions.filter((v) => v.package !== "release");
+        const existing = release.versions.find((v) => v.package === name);
+        if (existing) {
+          existing.from = from;
+          existing.to = to;
+        } else release.versions.push({ package: name, from, to });
+      }
     }
     if (!release.changelog)
       release.changelog = files
@@ -117,14 +140,9 @@ export async function enrichRelease(
       ...new Set(
         release.versions.map((v) =>
           v.from
-            ? tags.find((t) =>
-                [
-                  v.from,
-                  `v${v.from}`,
-                  `${v.package}-v${v.from}`,
-                  `${v.package}@${v.from}`,
-                ].includes(t.name),
-              )?.name
+            ? [`${v.package}-v${v.from}`, `${v.package}@${v.from}`, `v${v.from}`, v.from].find(
+                (name) => tags.some((tag) => tag.name === name),
+              )
             : undefined,
         ),
       ),

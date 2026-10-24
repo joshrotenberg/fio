@@ -3,6 +3,7 @@ import { z } from "zod";
 export const Release = z.object({
   tool: z.string(),
   base_sha: z.string().optional(),
+  base_branch: z.string().optional(),
   versions: z.array(z.object({ package: z.string(), from: z.string().nullable(), to: z.string() })),
   changelog: z.string(),
   ships: z.array(z.number().int()),

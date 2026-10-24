@@ -192,7 +192,7 @@ export function plan(
       const tool = p.release?.tool ?? releaseTool(p);
       if (!tool) return null;
       const r = p.release ?? parseRelease(p, tool);
-      return `${tool}|${tool === "release-plz" ? "" : p.branch}|${r.versions
+      return `${tool}|${r.base_branch ?? ""}|${tool === "release-plz" ? "" : p.branch}|${r.versions
         .map((v) => v.package)
         .sort()
         .join(",")}`;
@@ -257,7 +257,7 @@ export function plan(
         if (pull.mergeable === "conflicting") add("regenerate_release");
         else if (pull.checks === "pending" || pull.commits === 0) continue;
         else if (!releaseCheck) add("check_release");
-        else if (releaseCheck.result !== "pass" || pull.checks === "failure")
+        else if (releaseCheck.result !== "pass" || pull.checks === "failure" || release.error)
           add("regenerate_release");
         else if (pull.draft) add("ready_pr");
         else add("merge_pr");
@@ -301,7 +301,7 @@ export type WatchDeps = {
   github?: GitHub;
   actions?: ActionStore;
   /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
-  afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
+  afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -440,7 +440,16 @@ export class Watch {
         active.set(repo, n + 1);
       }
       if (c.decision.verdict === "ask") {
-        if (this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0) continue;
+        const dismissed = c.release
+          ? this.db
+              .prepare(
+                "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND sha = ? AND status = 'dismissed' AND updated_at >= ?",
+              )
+              .all(repo, c.action, c.number, c.sha, now - DISMISS_HOLD_MS)
+              .map(workRow)
+              .some((w) => w.release?.base_sha === c.release?.base_sha)
+          : this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0;
+        if (dismissed) continue;
         // The cap is for the backlog; PR lifecycle asks are bounded by open PRs and always recorded.
         if (c.action === "implement_issue") {
           const n =
@@ -514,20 +523,9 @@ export class Watch {
     );
     const done = await actions.confirm(a.id, async () => {
       if (!pr || pr.sha !== w.sha) throw new Error("the pull request moved since the last look");
-      if (w.action === "ready_pr") {
-        const [owner, name] = w.repo.split("/");
-        const found = await gh.graphql<{ repository: { pullRequest: { id: string } } }>(
-          "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
-          { owner, name, number: w.number },
-        );
-        await gh.graphql(
-          "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }",
-          { id: found.repository.pullRequest.id },
-        );
-        return { ready: true };
-      }
       if (w.release) {
-        if (!confirmed) throw new Error("release merges require confirmation");
+        if (w.action === "merge_pr" && !confirmed)
+          throw new Error("release merges require confirmation");
         const latest = await gh.dashboard([w.repo]);
         const candidates = plan(
           { repos: latest, error: null, fetched_at: Date.now() },
@@ -541,12 +539,12 @@ export class Watch {
             harnesses: this.harnesses(),
           },
         );
-        const candidate = candidates.find((c) => c.number === w.number && c.action === "merge_pr");
+        const candidate = candidates.find((c) => c.number === w.number && c.action === w.action);
         const fresh = latest.flatMap((r) => r.pulls).find((p) => p.number === w.number);
         if (
           !candidate?.release ||
           !fresh ||
-          candidate.decision.verdict !== "ask" ||
+          candidate.decision.verdict === "skip" ||
           candidate.sha !== w.sha ||
           JSON.stringify(candidate.release) !== JSON.stringify(w.release)
         )
@@ -557,9 +555,22 @@ export class Watch {
           throw new Error("release checks are not passing");
         if (fresh.mergeable !== "mergeable" || fresh.review === "changes_requested")
           throw new Error("release is not mergeable");
-        if (candidate.release.pending.length)
+        if (w.action === "merge_pr" && candidate.release.pending.length)
           throw new Error("approved PRs are pending; merge them first and regenerate the release");
-      } else {
+      }
+      if (w.action === "ready_pr") {
+        const [owner, name] = w.repo.split("/");
+        const found = await gh.graphql<{ repository: { pullRequest: { id: string } } }>(
+          "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
+          { owner, name, number: w.number },
+        );
+        await gh.graphql(
+          "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }",
+          { id: found.repository.pullRequest.id },
+        );
+        return { ready: true };
+      }
+      if (!w.release) {
         const review = this.reviewOf(w.repo, w.number, w.sha);
         if (review?.verdict !== "approve") throw new Error("no approving review of this head");
       }
@@ -573,6 +584,7 @@ export class Watch {
         repo: w.repo,
         number: w.number,
         sha: String(done.result.sha ?? ""),
+        release: w.release,
       });
   }
 
