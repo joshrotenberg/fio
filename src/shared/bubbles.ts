@@ -2,10 +2,11 @@
 export const SHORT_PARAGRAPH = 320;
 
 /** `gap` is the blank lines that separated the block from the one before it, kept verbatim. */
-type Block = { text: string; prose: boolean; gap: string };
+type Block = { text: string; prose: boolean; list: boolean; gap: string };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const REF_DEF = /^ {0,3}\[[^\]]+\]:/;
+const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s/;
 const HEADING = /^ {0,3}#{1,6}\s/;
 const STRUCTURED = /^(\s*([-*+]|\d+[.)])\s|\s*\||\s*>|\s{4}|\t)/;
 
@@ -60,10 +61,13 @@ function toBlocks(text: string): Block[] {
     const first = lines[0];
     if (first !== undefined) {
       // An indented block right after a list, quote, or code is probably a continuation of it.
-      const continuation = blocks.at(-1)?.prose === false && /^ {2,}\S/.test(first);
+      // A list may start on the line after its introduction, so look at every line of the block.
+      const last = blocks.at(-1);
+      const continuation = !!last && (!last.prose || last.list) && /^ {2,}\S/.test(first);
       blocks.push({
         text: lines.join("\n"),
         prose: !opening(first) && !STRUCTURED.test(first) && !continuation,
+        list: lines.some((l) => LIST_ITEM.test(l)),
         gap: `
 ${blanks
   .map(

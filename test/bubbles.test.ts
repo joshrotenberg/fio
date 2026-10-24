@@ -66,6 +66,21 @@ describe("splitBubbles", () => {
     ]);
   });
 
+  it("keeps a continuation inside a list that starts on the line after its introduction", () => {
+    const bullet =
+      "Checked these:\n- First item.\n\n  A second paragraph in the same item.\n\nDone.";
+    expect(splitBubbles(bullet)).toEqual([
+      "Checked these:\n- First item.\n\n  A second paragraph in the same item.",
+      "Done.",
+    ]);
+    const numbered =
+      "Checked these:\n1. First item.\n\n   A second paragraph in the same item.\n\nDone.";
+    expect(splitBubbles(numbered)).toEqual([
+      "Checked these:\n1. First item.\n\n   A second paragraph in the same item.",
+      "Done.",
+    ]);
+  });
+
   it("closes a fence only with a marker at least as long as the opening one", () => {
     const text = "Example:\n\n````md\n```\n\ninside code\n\n````\n\nDone.";
     expect(splitBubbles(text)).toEqual(["Example:\n\n````md\n```\n\ninside code\n\n````", "Done."]);
