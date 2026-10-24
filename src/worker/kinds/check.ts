@@ -68,7 +68,8 @@ async function sh(
   };
   const code: number = await new Promise((resolve) => {
     Promise.all([read(child.stdout), read(child.stderr)]).then(() => {});
-    child.on("close", (c) => resolve(c ?? 1));
+    // A child ended by a signal has no exit code; report it the way a shell would (128 and up).
+    child.on("close", (c, sig) => resolve(c ?? (sig ? 128 : 1)));
   });
   clearTimeout(timer);
   return code;
@@ -117,6 +118,13 @@ export const check: JobKind = {
     const start = lines.length;
     const code = await sh(command, cwd, ctx, lines, input.timeout_s);
     const out = lines.slice(start);
+    // A command killed by a signal (the worker stopping, a timeout, the OS) says nothing about
+    // the code; that is a job error to retry, not a verdict to record.
+    if (ctx.signal.aborted || code >= 128) {
+      throw new Error(
+        `checks did not finish: \`${command}\` ended with code ${code}: ${tail(out, 5)}`,
+      );
+    }
     const verdict = code === 0 ? "pass" : "fail";
     return {
       done: `CHECKS: ${verdict}\n\`${command}\` exited ${code} on ${input.sha.slice(0, 7)}.`,
