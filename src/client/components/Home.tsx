@@ -383,18 +383,24 @@ function InFlight({
 function Lately({
   jobs,
   actions,
-  since,
+  since: lastVisit,
 }: {
   jobs: JobsView | null;
   actions: ActionView[];
   since: number;
 }) {
+  // A visit under an hour ago (a reload) would show nothing; show the last day then.
+  const recent = Date.now() - lastVisit < 3600_000;
+  const since = recent ? Date.now() - DAY : lastVisit;
   const writes = actions.filter((a) => a.status === "done" && (a.resolved_at ?? 0) > since);
   const finished = (jobs?.jobs ?? []).filter(
     (j) => j.status === "done" && (j.finished_at ?? 0) > since,
   );
   return (
-    <Section title="Since you were here" count={writes.length + finished.length}>
+    <Section
+      title={recent ? "Last day" : "Since you were here"}
+      count={writes.length + finished.length}
+    >
       {writes.length + finished.length === 0 && (
         <Muted>Nothing new since {relativeTime(since)}.</Muted>
       )}
