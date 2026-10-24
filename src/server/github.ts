@@ -260,13 +260,15 @@ function checkState(s: string | undefined): CheckState {
 /** The dashboard, cached for a minute so panels and the capo share one fetch. */
 export class DashboardCache {
   private last: Dashboard | null = null;
-  private inflight: Promise<Dashboard> | null = null;
+  private lastKey = "";
+  private latestKey = "";
+  private inflight: { key: string; promise: Promise<Dashboard> } | null = null;
 
   private gh: GitHub;
   private repos: () => string[];
   private ttlMs: number;
 
-  /** `repos` is read on every fetch, so a change to the list shows on the next one. */
+  /** `repos` is read on every call, so a change to the list never serves or joins a fetch for the old one. */
   constructor(gh: GitHub, repos: () => string[], ttlMs = 60_000) {
     this.gh = gh;
     this.repos = repos;
@@ -274,31 +276,44 @@ export class DashboardCache {
   }
 
   async get(refresh = false): Promise<Dashboard> {
-    const fresh = this.last && Date.now() - this.last.fetched_at < this.ttlMs;
+    const list = this.repos();
+    const key = list.join(",");
+    const fresh =
+      this.last && this.lastKey === key && Date.now() - this.last.fetched_at < this.ttlMs;
     if (this.last && fresh && !refresh) return this.last;
-    if (!this.inflight) {
-      this.inflight = this.fetch().finally(() => {
-        this.inflight = null;
-      });
-    }
-    return this.inflight;
+    if (this.inflight?.key === key) return this.inflight.promise;
+    const entry: { key: string; promise: Promise<Dashboard> } = {
+      key,
+      promise: this.fetch(list, key).finally(() => {
+        if (this.inflight === entry) this.inflight = null;
+      }),
+    };
+    this.inflight = entry;
+    this.latestKey = key;
+    return entry.promise;
   }
 
-  private async fetch(): Promise<Dashboard> {
+  private async fetch(list: string[], key: string): Promise<Dashboard> {
     const fetched_at = Date.now();
+    let result: Dashboard;
     if (!this.gh.configured) {
-      this.last = { repos: [], fetched_at, error: "GitHub token not configured" };
-      return this.last;
+      result = { repos: [], fetched_at, error: "GitHub token not configured" };
+    } else {
+      try {
+        result = { repos: await this.gh.dashboard(list), fetched_at, error: null };
+      } catch (e) {
+        result = {
+          repos: this.lastKey === key ? (this.last?.repos ?? []) : [],
+          fetched_at,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
     }
-    try {
-      this.last = { repos: await this.gh.dashboard(this.repos()), fetched_at, error: null };
-    } catch (e) {
-      this.last = {
-        repos: this.last?.repos ?? [],
-        fetched_at,
-        error: e instanceof Error ? e.message : String(e),
-      };
+    // A fetch for a list that has since changed must not replace a newer result.
+    if (this.latestKey === key) {
+      this.last = result;
+      this.lastKey = key;
     }
-    return this.last;
+    return result;
   }
 }

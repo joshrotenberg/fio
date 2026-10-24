@@ -716,3 +716,29 @@ describe("the repo list from the chat", () => {
     expect(res).toMatchObject({ status: "failed", error: "josh/parole is not in the list" });
   });
 });
+
+describe("DashboardCache", () => {
+  it("does not let a fetch for an old repo list serve or replace the current one", async () => {
+    const list = ["josh/fio", "josh/parole"];
+    const releases: (() => void)[] = [];
+    const github = new FakeGitHub([repo("fio")]);
+    github.dashboard = async (names: string[]) => {
+      github.calls.push(`dashboard ${names.join(",")}`);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return names.map((n) => repo(n.split("/")[1] ?? n));
+    };
+    const cache = new DashboardCache(github, () => list);
+    const first = cache.get(true);
+    list.splice(1, 1);
+    const second = cache.get(true);
+    expect(github.calls).toEqual(["dashboard josh/fio,josh/parole", "dashboard josh/fio"]);
+    // The newer fetch finishes first, then the stale one.
+    releases[1]?.();
+    await second;
+    releases[0]?.();
+    await first;
+    const d = await cache.get();
+    expect(d.repos.map((r) => r.name)).toEqual(["fio"]);
+    expect(github.calls).toHaveLength(2);
+  });
+});
