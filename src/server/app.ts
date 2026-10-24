@@ -380,6 +380,7 @@ export function createApp(store: Store, o: AppOptions) {
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({
       jobs: o.jobs.list(q.data),
+      open_attention: o.jobs.openAttention(),
       workers: o.jobs.workers(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
@@ -445,8 +446,6 @@ export function createApp(store: Store, o: AppOptions) {
     }),
   );
 
-  // --- actions: writes the capo proposed, waiting for the person ---
-
   // --- turn tools: what the MCP bridge calls on behalf of claude -p ---
 
   app.get("/api/turns/:id/tools", (c) => {
@@ -493,7 +492,14 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ content, is_error });
   });
 
-  app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
+  // --- actions: writes the capo proposed, waiting for the person ---
+
+  app.get("/api/actions", (c) =>
+    c.json({
+      actions: o.actions.list(),
+      open: o.actions.open(Date.now() - 24 * 3600_000),
+    }),
+  );
 
   // --- records: notes, research, summaries, reports, messages; one index ---
 

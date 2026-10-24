@@ -1,5 +1,12 @@
 import { ArrowDown, ArrowUp, Reply, Square, Wrench, X } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import Markdown from "react-markdown";
 import { splitBubbles } from "../../shared/bubbles.ts";
 import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
@@ -22,7 +29,20 @@ type Proposal = {
 };
 
 /** The one conversation: stored messages, then the turn in flight. */
-export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
+export function Chat({
+  onTurnEnd,
+  prefill,
+  visible = true,
+  syncKey = 0,
+}: {
+  onTurnEnd?: () => void;
+  /** Whether the pane is shown. The first reveal scrolls to the latest message. */
+  visible?: boolean;
+  /** Bumped when something outside the chat resolved a write; reloads cards and messages. */
+  syncKey?: number;
+  /** Text to put in the composer, for "discuss" buttons elsewhere; a new object each time. */
+  prefill?: { text: string };
+}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -46,6 +66,13 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
+    if (!prefill) return;
+    setInput(prefill.text);
+    box.current?.focus();
+  }, [prefill]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: syncKey is a reload trigger
+  useEffect(() => {
     api
       .actions()
       .then((r) => setProposals(r.actions.filter((a) => a.status === "proposed")))
@@ -55,8 +82,19 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
       .then((r) => setMessages(r.messages))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoaded(true));
-    return () => abort.current?.abort();
-  }, []);
+  }, [syncKey]);
+
+  useEffect(() => () => abort.current?.abort(), []);
+
+  // A pane that loaded while hidden has no layout, so position it on its first reveal only;
+  // later opens keep wherever the person left it.
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible || !loaded || positioned.current) return;
+    positioned.current = true;
+    end.current?.scrollIntoView({ block: "end" });
+    setAtBottom(true);
+  }, [visible, loaded]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: follow new content when at the bottom
   useEffect(() => {
@@ -504,6 +542,12 @@ function ActivityLine({
   );
 }
 
+/** The text a proposal would publish (issue, PR, or comment body), clipped for a card. */
+export function proposalBody(input: Record<string, unknown>): string {
+  const text = input.body ?? input.comment;
+  return typeof text === "string" ? text.slice(0, 600) : "";
+}
+
 /** A write the capo proposed. Nothing happens until confirm; the result lands in the conversation. */
 export function ProposalCard({
   proposal,
@@ -526,15 +570,14 @@ export function ProposalCard({
       setBusy(false);
     }
   };
-  const text = proposal.input.body ?? proposal.input.comment;
-  const body = typeof text === "string" ? text : "";
+  const body = proposalBody(proposal.input);
   return (
     <div className="mr-8 max-w-[92%] self-start rounded-2xl rounded-bl-md border border-brand/50 bg-card px-4 py-3 text-sm">
       <p className="text-xs uppercase tracking-wide text-brand">
         {proposal.kind.replaceAll("_", " ")}
       </p>
       <p className="font-medium">{proposal.summary}</p>
-      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body.slice(0, 600)}</p>}
+      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body}</p>}
       {proposal.status === "proposed" ? (
         <div className="mt-2 flex gap-2">
           <button

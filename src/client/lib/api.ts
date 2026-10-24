@@ -47,8 +47,23 @@ export type WatchView = {
   }[];
 };
 
+/** A write the capo proposed or performed (pending actions), as the server returns it. */
+export type ActionView = {
+  id: string;
+  kind: string;
+  summary: string;
+  input: Record<string, unknown>;
+  status: string;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  created_at: number;
+  resolved_at: number | null;
+};
+
 export type JobsView = {
   jobs: Job[];
+  /** Jobs with unanswered attention items, whatever their age. */
+  open_attention?: Job[];
   workers: WorkerInfo[];
   live: string[];
   sprites: { name: string; last_wake: number | null; last_error: string | null }[];
@@ -76,6 +91,7 @@ export const api = {
   jobs: () =>
     req<{
       jobs: Job[];
+      open_attention: Job[];
       workers: WorkerInfo[];
       live: string[];
       sprites: { name: string; last_wake: number | null; last_error: string | null }[];
@@ -92,13 +108,8 @@ export const api = {
     ),
   actions: () =>
     req<{
-      actions: {
-        id: string;
-        kind: string;
-        summary: string;
-        input: Record<string, unknown>;
-        status: string;
-      }[];
+      actions: ActionView[];
+      open: ActionView[];
     }>("/api/actions"),
   action: (id: string, what: "confirm" | "dismiss") =>
     req<{

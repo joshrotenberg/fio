@@ -110,7 +110,7 @@ export function ActivityPanels({
   );
 }
 
-function Repos({ dashboard }: { dashboard: Dashboard }) {
+export function Repos({ dashboard }: { dashboard: Dashboard }) {
   if (dashboard.error && !dashboard.repos.length) return <Muted>{dashboard.error}</Muted>;
   return (
     <div className="flex flex-col gap-2">
@@ -192,7 +192,7 @@ function CheckDot({ state }: { state: RepoStatus["pulls"][number]["checks"] }) {
   );
 }
 
-function Panel({
+export function Panel({
   title,
   action,
   children,
