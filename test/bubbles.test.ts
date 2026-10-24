@@ -100,6 +100,30 @@ describe("splitBubbles", () => {
     expect(splitBubbles(text)).toEqual([text]);
   });
 
+  it("keeps a message whole when a reference definition sits in a quote or list", () => {
+    const head = "Filed [the issue][issue].\n\nLabeled it p2.\n\n";
+    for (const def of [
+      "> [issue]: https://github.com/x/y/issues/14",
+      "- [issue]: https://github.com/x/y/issues/14",
+      "1. [issue]: https://github.com/x/y/issues/14",
+      "    [issue]: https://github.com/x/y/issues/14",
+    ])
+      expect(splitBubbles(head + def)).toEqual([head + def]);
+  });
+
+  it("keeps continuations when the list marker is on its own line", () => {
+    for (const [marker, pad] of [
+      ["-", "  "],
+      ["1.", "   "],
+    ] as const) {
+      const text = `Checked these:\n\n${marker}\n${pad}First item.\n\n${pad}A second paragraph.\n\nDone.`;
+      expect(splitBubbles(text)).toEqual([
+        `Checked these:\n\n${marker}\n${pad}First item.\n\n${pad}A second paragraph.`,
+        "Done.",
+      ]);
+    }
+  });
+
   it("does not change leading indentation of an unsplit message", () => {
     const text = "    npm run check\n    npm run build";
     expect(splitBubbles(text)).toEqual([text]);

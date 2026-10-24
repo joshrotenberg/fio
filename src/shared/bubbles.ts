@@ -5,10 +5,10 @@ export const SHORT_PARAGRAPH = 320;
 type Block = { text: string; prose: boolean; list: boolean; gap: string };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const REF_DEF = /^ {0,3}\[[^\]]+\]:/;
-const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s/;
+const REF_DEF = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*\[[^\]]+\]:/;
+const LIST_ITEM = /^\s*([-*+]|\d+[.)])(\s|$)/;
 const HEADING = /^ {0,3}#{1,6}\s/;
-const STRUCTURED = /^(\s*([-*+]|\d+[.)])\s|\s*\||\s*>|\s{4}|\t)/;
+const STRUCTURED = /^(\s*([-*+]|\d+[.)])(\s|$)|\s*\||\s*>|\s{4}|\t)/;
 
 /**
  * Splits an assistant message into bubbles: one per short paragraph, separated by blank lines.
