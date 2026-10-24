@@ -28,7 +28,15 @@ import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
-import { githubTools, jobTools, recordTools, type Tool, watchTools, writeTools } from "./tools.ts";
+import {
+  githubTools,
+  jobTools,
+  limitResult,
+  recordTools,
+  type Tool,
+  watchTools,
+  writeTools,
+} from "./tools.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
@@ -366,7 +374,7 @@ export function createApp(store: Store, o: AppOptions) {
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
     try {
-      return c.json({ content: await tool.run(body.data.input), is_error: false });
+      return c.json({ content: limitResult(await tool.run(body.data.input)), is_error: false });
     } catch (e) {
       return c.json({ content: e instanceof Error ? e.message : String(e), is_error: true });
     }

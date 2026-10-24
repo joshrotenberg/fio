@@ -4,11 +4,16 @@ import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
-import { nativeToolArgs, nativeToolEvents } from "../src/server/providers/claude-code.ts";
+import {
+  ClaudeCodeProvider,
+  nativeToolArgs,
+  nativeToolEvents,
+} from "../src/server/providers/claude-code.ts";
 import { type Backend, handle } from "../src/server/providers/mcp-bridge.ts";
-import type { Provider, StreamEvent } from "../src/server/providers/types.ts";
+import { type Provider, ProviderError, type StreamEvent } from "../src/server/providers/types.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
+import { limitResult } from "../src/server/tools.ts";
 import { Watch } from "../src/server/watch.ts";
 import { done, FakeGitHub, repo, text } from "./fakes.ts";
 
@@ -178,5 +183,29 @@ describe("turn tool endpoints", () => {
     });
     expect(after.status).toBe(404);
     void seenEvents;
+  });
+});
+
+describe("native subprocess", () => {
+  it("fails the stream with a ProviderError when claude cannot start", async () => {
+    const p = new ClaudeCodeProvider({ command: "fio-no-such-binary" });
+    const run = async () => {
+      for await (const _ of p.stream({
+        system: "s",
+        messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
+        tools: [{ name: "t", description: "d", input_schema: { type: "object" } }],
+        bridge: { url: "http://x", token: "t" },
+      }));
+    };
+    await expect(run()).rejects.toBeInstanceOf(ProviderError);
+  });
+});
+
+describe("result cap", () => {
+  it("bounds an oversized tool result", () => {
+    const out = limitResult("x".repeat(25_000));
+    expect(out.length).toBeLessThan(24_100);
+    expect(out.endsWith("(truncated)")).toBe(true);
+    expect(limitResult("short")).toBe("short");
   });
 });

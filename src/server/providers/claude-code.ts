@@ -41,11 +41,13 @@ export class ClaudeCodeProvider implements Provider {
   readonly capabilities = { tools: true, json: true };
   private cwd?: string;
   private exec: Exec;
+  private command: string;
 
-  constructor(o: { model?: string; cwd?: string; exec?: Exec } = {}) {
+  constructor(o: { model?: string; cwd?: string; exec?: Exec; command?: string } = {}) {
     this.model = o.model ?? "sonnet";
     this.cwd = o.cwd;
     this.exec = o.exec ?? run;
+    this.command = o.command ?? "claude";
   }
 
   private baseArgs(prompt: string, system: string): string[] {
@@ -78,7 +80,7 @@ export class ClaudeCodeProvider implements Provider {
       "--include-partial-messages",
       ...(native ? nativeToolArgs(req.bridge as { url: string; token: string }) : []),
     ];
-    const child = spawn("claude", args, { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
     req.signal?.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {
@@ -87,9 +89,15 @@ export class ClaudeCodeProvider implements Provider {
     let error: string | null = null;
     let usage: Usage = { input_tokens: 0, output_tokens: 0 };
     const lines = createInterface({ input: child.stdout });
-    const closed = new Promise<number>((resolve) =>
-      child.on("close", (code) => resolve(code ?? 1)),
-    );
+    let spawnError: string | null = null;
+    const closed = new Promise<number>((resolve) => {
+      child.on("close", (code) => resolve(code ?? 1));
+      // A missing or unlaunchable executable emits error, and close may not follow.
+      child.on("error", (e) => {
+        spawnError = e.message;
+        resolve(1);
+      });
+    });
     const pending = new Map<string, { name: string; input: Record<string, unknown> }>();
     for await (const line of lines) {
       let e: {
@@ -120,6 +128,7 @@ export class ClaudeCodeProvider implements Provider {
       }
     }
     const code = await closed;
+    if (spawnError) throw new ProviderError(this.id, spawnError);
     if (error) throw new ProviderError(this.id, error);
     if (code !== 0 && !req.signal?.aborted) {
       throw new ProviderError(this.id, stderr.trim().slice(-500) || `claude exited ${code}`);

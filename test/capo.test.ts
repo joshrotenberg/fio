@@ -193,3 +193,58 @@ describe("runCapo", () => {
     ]);
   });
 });
+
+describe("native tool budget", () => {
+  const cycles = (n: number) => ({
+    capabilities: { tools: true, json: false },
+    id: "native",
+    model: "m",
+    async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
+      for (let i = 0; i < n; i++) {
+        if (req.signal?.aborted) break;
+        yield {
+          type: "tool_done",
+          id: `t${i}`,
+          name: "echo",
+          input: {},
+          content: "x",
+          is_error: false,
+        };
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
+    },
+    async json(): Promise<never> {
+      throw new Error("no");
+    },
+  });
+
+  it("stops a stream that makes more sequential tool calls than the budget", async () => {
+    const store = new Store(":memory:");
+    const last = await runCapo(
+      { provider: cycles(10), tools: [echo], store, system: async () => "s", maxNativeCalls: 3 },
+      "go",
+      () => {},
+    );
+    const results = store.list().flatMap((m) => m.parts.filter((p) => p.type === "tool_result"));
+    expect(results).toHaveLength(3);
+    expect(JSON.stringify(last.parts)).toContain("tool-call budget");
+  });
+
+  it("stops a stream that runs past its deadline", async () => {
+    const store = new Store(":memory:");
+    const provider = {
+      ...cycles(0),
+      async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
+        await new Promise((r) => req.signal?.addEventListener("abort", r));
+        yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
+      },
+    };
+    const last = await runCapo(
+      { provider, tools: [echo], store, system: async () => "s", streamTimeoutMs: 20 },
+      "go",
+      () => {},
+    );
+    expect(JSON.stringify(last.parts)).toContain("time limit");
+  });
+});

@@ -504,4 +504,35 @@ describe("stale proposals", () => {
     expect(gone).toMatchObject({ id: p?.id, status: "stale" });
     expect(w.list().filter((x) => x.status === "proposed")).toEqual([]);
   });
+
+  it("keeps proposals when the dashboard failed to load", async () => {
+    const db = new DatabaseSync(":memory:");
+    const w = new Watch(db, new JobStore(db), "josh");
+    const issue = {
+      number: 21,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    };
+    await w.tick(dash([repo("fio", { issues: [issue] })]), 1000);
+    await w.tick({ repos: [], fetched_at: 2000, error: "GitHub temporarily unavailable" }, 2000);
+    expect(w.proposals()).toHaveLength(1);
+    await w.tick(dash([repo("fio", { issues: [issue] })]), 3000);
+    expect(w.proposals()).toHaveLength(1);
+  });
+
+  it("lists every open proposal and resolves prefixes beyond any window", () => {
+    const db = new DatabaseSync(":memory:");
+    const w = new Watch(db, new JobStore(db), "josh");
+    for (let i = 0; i < 260; i++) {
+      db.prepare(
+        "INSERT INTO work (id, action, repo, number, title, url, verdict, rule, reason, status, created_at, updated_at) VALUES (?, 'implement_issue', 'a/b', ?, 't', 'u', 'ask', 'r', 'r', 'proposed', ?, ?)",
+      ).run(`id-${i}`, i, i, i);
+    }
+    expect(w.proposals()).toHaveLength(260);
+    expect(w.findProposal("id-0")?.id).toBe("id-0");
+  });
 });

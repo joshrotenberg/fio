@@ -7,7 +7,7 @@ import {
 } from "../../shared/schema.ts";
 import type { Store } from "../db.ts";
 import type { Provider, ProviderMessage } from "../providers/types.ts";
-import type { Tool } from "../tools.ts";
+import { limitResult, type Tool } from "../tools.ts";
 
 export type CapoDeps = {
   provider: Provider;
@@ -21,9 +21,12 @@ export type CapoDeps = {
   maxRounds?: number;
   /** For transports with native tool use: where they call back to run this turn's tools. */
   bridge?: { url: string; token: string };
+  /** Native tool calls allowed per user message, where each round may run several. Default 3x maxRounds. */
+  maxNativeCalls?: number;
+  /** Milliseconds one model call may run before it is stopped. Default ten minutes. */
+  streamTimeoutMs?: number;
 };
 
-const RESULT_LIMIT = 24_000;
 const QUOTE_LIMIT = 300;
 
 /**
@@ -90,56 +93,83 @@ async function turn(
     progress("");
     let stop: "end" | "tool_calls" | "max_tokens" | "refusal" = "end";
     let usage = { input_tokens: 0, output_tokens: 0 };
-    for await (const ev of provider.stream({
-      system,
-      messages: history,
-      tools: round < maxRounds ? tools.map((t) => t.spec) : [],
-      signal,
-      bridge: deps.bridge,
-    })) {
-      if (ev.type === "text") {
-        textBuf += ev.text;
-        roundText += ev.text;
-        progress(roundText);
-        emit(ev);
-      } else if (ev.type === "tool_done") {
-        // The transport ran it already: close the assistant message so far, record call and
-        // result as the conversation would have them, and carry on in a fresh message.
-        if (textBuf) parts.push({ type: "text", text: textBuf });
-        textBuf = "";
-        parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-        emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-        const partial = store.add("assistant", parts.splice(0), {
-          provider: provider.id,
-          model: provider.model,
-        });
-        emit({ type: "assistant", message: partial });
-        store.add("user", [
-          {
+    // A native transport runs its own tool cycles inside one stream, so the budget and the
+    // deadline are enforced here by stopping the stream.
+    const limit = new AbortController();
+    const onAbort = () => limit.abort();
+    signal?.addEventListener("abort", onAbort);
+    const timer = setTimeout(
+      () => {
+        limited = "ran past its time limit";
+        limit.abort();
+      },
+      deps.streamTimeoutMs ?? 10 * 60_000,
+    );
+    let limited = "";
+    let nativeCalls = 0;
+    const maxNative = deps.maxNativeCalls ?? maxRounds * 3;
+    try {
+      for await (const ev of provider.stream({
+        system,
+        messages: history,
+        tools: round < maxRounds ? tools.map((t) => t.spec) : [],
+        signal: limit.signal,
+        bridge: deps.bridge,
+      })) {
+        if (limited && ev.type === "tool_done") continue;
+        if (ev.type === "text") {
+          textBuf += ev.text;
+          roundText += ev.text;
+          progress(roundText);
+          emit(ev);
+        } else if (ev.type === "tool_done") {
+          if (++nativeCalls > maxNative) {
+            limited = "used its tool-call budget";
+            limit.abort();
+            continue;
+          }
+          // The transport ran it already: close the assistant message so far, record call and
+          // result as the conversation would have them, and carry on in a fresh message.
+          if (textBuf) parts.push({ type: "text", text: textBuf });
+          textBuf = "";
+          parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+          emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+          const partial = store.add("assistant", parts.splice(0), {
+            provider: provider.id,
+            model: provider.model,
+          });
+          emit({ type: "assistant", message: partial });
+          store.add("user", [
+            {
+              type: "tool_result",
+              call_id: ev.id,
+              name: ev.name,
+              content: ev.content,
+              is_error: ev.is_error,
+            },
+          ]);
+          emit({
             type: "tool_result",
             call_id: ev.id,
             name: ev.name,
-            content: ev.content,
             is_error: ev.is_error,
-          },
-        ]);
-        emit({
-          type: "tool_result",
-          call_id: ev.id,
-          name: ev.name,
-          is_error: ev.is_error,
-          summary: ev.is_error ? ev.content : `${ev.content.length} chars`,
-        });
-      } else if (ev.type === "tool_call") {
-        if (textBuf) parts.push({ type: "text", text: textBuf });
-        textBuf = "";
-        parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-        emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-      } else {
-        stop = ev.stop;
-        usage = ev.usage;
+            summary: ev.is_error ? ev.content : `${ev.content.length} chars`,
+          });
+        } else if (ev.type === "tool_call") {
+          if (textBuf) parts.push({ type: "text", text: textBuf });
+          textBuf = "";
+          parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+          emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
+        } else {
+          stop = ev.stop;
+          usage = ev.usage;
+        }
       }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
+    if (limited) textBuf += `${textBuf ? "\n\n" : ""}(stopped: the turn ${limited})`;
     // A provider may end the stream normally after an abort; treat that as a stop.
     if (signal?.aborted) throw new Error("aborted");
     if (textBuf) parts.push({ type: "text", text: textBuf });
@@ -166,8 +196,7 @@ async function turn(
       try {
         if (!t) throw new Error(`unknown tool ${call.name}`);
         content = await t.run(call.input);
-        if (content.length > RESULT_LIMIT)
-          content = `${content.slice(0, RESULT_LIMIT)}\n(truncated)`;
+        content = limitResult(content);
       } catch (e) {
         content = e instanceof Error ? e.message : String(e);
         is_error = true;

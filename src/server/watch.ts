@@ -297,8 +297,9 @@ export class Watch {
     const live = new Set(
       candidates.map((c) => `${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`),
     );
-    for (const w of this.list(200)) {
-      if (w.status !== "proposed" || live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
+    // A failed snapshot has no candidates because it has no data, not because the work is over.
+    for (const w of d.error ? [] : this.proposals()) {
+      if (live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
       this.db
         .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
         .run(now, w.id);
@@ -473,6 +474,19 @@ export class Watch {
 
   get(id: string): Work | undefined {
     return this.db.prepare("SELECT * FROM work WHERE id = ?").get(id) as Work | undefined;
+  }
+
+  /** Every open proposal, newest first, with no window. */
+  proposals(): Work[] {
+    return this.db
+      .prepare("SELECT * FROM work WHERE status = 'proposed' ORDER BY updated_at DESC")
+      .all() as Work[];
+  }
+
+  /** The open proposal whose id starts with the prefix, among all of them. */
+  findProposal(prefix: string): Work | undefined {
+    if (!prefix) return undefined;
+    return this.proposals().find((w) => w.id.startsWith(prefix));
   }
 
   list(limit = 50): Work[] {
