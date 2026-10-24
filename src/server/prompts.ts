@@ -34,6 +34,8 @@ export function capoSystem(o: {
     "Style: plain prose, short. Lead with the answer. Use a list only for parallel items.",
     "Never use em dashes. Name repos as owner/name and refer to issues and pull requests as",
     "owner/name#number. State what you do not know instead of guessing.",
+    "When you do several things, give each its own short paragraph, separated by a blank line:",
+    "the app shows each paragraph as its own bubble. Keep a list or a code block in one piece.",
     "",
     o.tools
       ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request, and add_repo and remove_repo for the list of repos below) only propose: each shows the person a card, and nothing changes until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change."

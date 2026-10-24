@@ -21,7 +21,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 
 ## What works now
 
-- The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
+- The chat: one conversation in SQLite, streamed replies, tool activity shown inline, and a
+  reply of several short paragraphs shown as one bubble per paragraph.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`

@@ -483,3 +483,84 @@ describe("checks and direct steps", () => {
     expect(m === undefined || m.status !== "done").toBe(true);
   });
 });
+
+describe("stale proposals", () => {
+  it("retires a proposal whose candidate left the plan", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = {
+      number: 21,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    };
+    const [p] = await w.tick(dash([repo("fio", { issues: [issue] })]), 1000);
+    expect(p?.status).toBe("proposed");
+    const [gone] = await w.tick(dash([repo("fio", { issues: [] })]), 2000);
+    expect(gone).toMatchObject({ id: p?.id, status: "stale" });
+    expect(w.list().filter((x) => x.status === "proposed")).toEqual([]);
+  });
+
+  it("keeps proposals when the dashboard failed to load", async () => {
+    const db = new DatabaseSync(":memory:");
+    const w = new Watch(db, new JobStore(db), "josh");
+    const issue = {
+      number: 21,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    };
+    await w.tick(dash([repo("fio", { issues: [issue] })]), 1000);
+    await w.tick({ repos: [], fetched_at: 2000, error: "GitHub temporarily unavailable" }, 2000);
+    expect(w.proposals()).toHaveLength(1);
+    await w.tick(dash([repo("fio", { issues: [issue] })]), 3000);
+    expect(w.proposals()).toHaveLength(1);
+  });
+
+  it("keeps a proposal whose issue is open but outside the dashboard window", async () => {
+    const db = new DatabaseSync(":memory:");
+    const issue = (n: number) => ({
+      number: n,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    });
+    const gh = new FakeGitHub([], {
+      "/repos/josh/fio/issues/1": { state: "open" },
+      "/repos/josh/fio/issues/2": { state: "closed" },
+    });
+    const w = new Watch(db, new JobStore(db), "josh", { github: gh });
+    await w.tick(dash([repo("fio", { issues: [issue(1), issue(2)] })]), 1000);
+    expect(w.proposals()).toHaveLength(2);
+    // Both left the window; only issue 2 is actually closed.
+    await w.tick(dash([repo("fio", { issues: [issue(3)] })]), 2000);
+    expect(
+      w
+        .proposals()
+        .map((p) => p.number)
+        .sort(),
+    ).toEqual([1, 3]);
+  });
+
+  it("lists every open proposal and resolves prefixes beyond any window", () => {
+    const db = new DatabaseSync(":memory:");
+    const w = new Watch(db, new JobStore(db), "josh");
+    for (let i = 0; i < 260; i++) {
+      db.prepare(
+        "INSERT INTO work (id, action, repo, number, title, url, verdict, rule, reason, status, created_at, updated_at) VALUES (?, 'implement_issue', 'a/b', ?, 't', 'u', 'ask', 'r', 'r', 'proposed', ?, ?)",
+      ).run(`id-${i}`, i, i, i);
+    }
+    expect(w.proposals()).toHaveLength(260);
+    expect(w.findProposal("id-0")?.id).toBe("id-0");
+  });
+});

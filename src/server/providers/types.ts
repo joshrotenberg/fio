@@ -23,6 +23,15 @@ export type StopReason = "end" | "tool_calls" | "max_tokens" | "refusal";
 export type StreamEvent =
   | { type: "text"; text: string }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  /** A tool the transport already ran (native tool use through a bridge): record, do not run. */
+  | {
+      type: "tool_done";
+      id: string;
+      name: string;
+      input: Record<string, unknown>;
+      content: string;
+      is_error: boolean;
+    }
   | { type: "done"; stop: StopReason; usage: Usage };
 
 export type StreamRequest = {
@@ -31,6 +40,8 @@ export type StreamRequest = {
   tools?: ToolSpec[];
   max_tokens?: number;
   signal?: AbortSignal;
+  /** Where a transport with native tool use can call back to run a tool: the turn's URL and token. */
+  bridge?: { url: string; token: string };
 };
 
 export type JsonRequest = {
