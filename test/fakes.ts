@@ -118,11 +118,14 @@ export class FakeGitHub implements GitHub {
   }
   async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
     this.posts.push({ path, body });
+    const repo = path.split("/").slice(2, 4).join("/");
     if (path.endsWith("/issues"))
-      return {
-        number: 99,
-        html_url: `https://github.com/${path.split("/").slice(2, 4).join("/")}/issues/99`,
-      } as T;
+      return { number: 99, html_url: `https://github.com/${repo}/issues/99` } as T;
+    if (path.endsWith("/comments"))
+      return { html_url: `https://github.com/${repo}/issues/${path.split("/")[5]}#c1` } as T;
+    if (path.endsWith("/labels")) return [] as T;
+    if (path.endsWith("/pulls"))
+      return { number: 100, html_url: `https://github.com/${repo}/pull/100` } as T;
     throw new Error(`no fake for POST ${path}`);
   }
 }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Changes } from "../shared/changes.ts";
 import type { Dashboard, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
-import { Panels } from "./components/Panels.tsx";
+import { ActivityPanels, EnvironmentPanels } from "./components/Panels.tsx";
 import type { JobsView, WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
@@ -71,8 +71,9 @@ export function App() {
 
   if (authFailed) return <SignIn />;
 
-  const panels = (
-    <Panels
+  const environment = <EnvironmentPanels status={status} />;
+  const activity = (
+    <ActivityPanels
       status={status}
       dashboard={dashboard}
       changes={changes}
@@ -85,7 +86,7 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      <div className="flex min-w-0 flex-1 flex-col">
+      <main className="order-2 flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
           <Lockup className="h-7 w-auto" />
           {status && (
@@ -103,10 +104,22 @@ export function App() {
           </button>
         </header>
         <Chat onTurnEnd={() => void load()} />
+      </main>
+      {/* Keep the same panels mounted as the tablet column becomes two desktop sidebars. */}
+      <div className="order-3 hidden w-80 shrink-0 overflow-y-auto border-l border-line bg-panel md:block lg:contents">
+        <aside
+          aria-label="Environment and context"
+          className="flex flex-col gap-3 p-3 lg:order-1 lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-line lg:bg-panel xl:w-72"
+        >
+          {environment}
+        </aside>
+        <aside
+          aria-label="Repositories and activity"
+          className="flex flex-col gap-3 px-3 pb-3 lg:order-3 lg:w-80 lg:shrink-0 lg:overflow-y-auto lg:border-l lg:border-line lg:bg-panel lg:pt-3 xl:w-96"
+        >
+          {activity}
+        </aside>
       </div>
-      <aside className="hidden w-80 shrink-0 overflow-y-auto border-l border-line bg-panel md:block lg:w-96">
-        {panels}
-      </aside>
       {sheet && (
         <div className="fixed inset-0 z-10 flex md:hidden">
           <button
@@ -127,7 +140,10 @@ export function App() {
                 <X size={20} />
               </button>
             </div>
-            {panels}
+            <div className="flex flex-col gap-3 p-3">
+              {environment}
+              {activity}
+            </div>
           </div>
         </div>
       )}

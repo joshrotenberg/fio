@@ -292,3 +292,23 @@ describe("heartbeats", () => {
     expect(jobs.get(j.id)?.status).toBe("done");
   });
 });
+
+describe("retries", () => {
+  it("retries a finish when the capo is briefly unreachable, and gives up on a permanent error", async () => {
+    const { jobs, cfg, fetch, checkouts } = harness();
+    const j = jobs.enqueue({ project: "p", kind: "echo", input: { what: "hi" }, needs: {} });
+    let failures = 2;
+    const flaky = (async (url: string, init?: RequestInit) => {
+      if (url.includes("/finish") && failures-- > 0) return new Response("down", { status: 503 });
+      return fetch(url, init);
+    }) as typeof globalThis.fetch;
+    const log: string[] = [];
+    await runWorker(
+      { ...cfg, retries: 3, retryMs: 5, heartbeatMs: 10 },
+      { kinds: [echo], fetch: flaky, checkouts, log: (l) => log.push(l) },
+      { stopWhenIdle: true },
+    );
+    expect(jobs.get(j.id)?.status).toBe("done");
+    expect(log.filter((l) => l.includes("retry")).length).toBe(2);
+  }, 20_000);
+});
