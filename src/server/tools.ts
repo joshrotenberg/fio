@@ -1,6 +1,15 @@
 import { z } from "zod";
 import { JobInput, Profile } from "../shared/jobs.ts";
-import { type ActionStore, FileIssue } from "./actions.ts";
+import {
+  type ActionKind,
+  type ActionStore,
+  CloseIssue,
+  Comment,
+  FileIssue,
+  MergePull,
+  OpenPull,
+  SetLabels,
+} from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
@@ -47,7 +56,7 @@ type IssueRow = {
   html_url: string;
 };
 
-/** Read-only GitHub tools. Writes come later, each behind a confirmation in the chat. */
+/** Read-only GitHub tools. Writes are in `writeTools`, each behind a confirmation in the chat. */
 export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
   return [
     tool(
@@ -218,22 +227,93 @@ export function jobTools(jobs: JobStore): Tool[] {
 
 /**
  * Write tools. Each one records a proposal and tells the model so; the person confirms in the
- * chat and only then does anything reach GitHub. `onProposal` lets the chat stream show the card.
+ * chat and only then does anything reach GitHub. `gh` is used for reads only, to pin what a
+ * proposal is about. `onProposal` lets the chat stream show the card.
  */
-export function writeTools(actions: ActionStore, onProposal: (id: string) => void): Tool[] {
+export function writeTools(
+  actions: ActionStore,
+  gh: GitHub,
+  onProposal: (id: string) => void,
+): Tool[] {
+  const AWAIT =
+    "Nothing happens until the person confirms the card in the chat. Say in your text what you proposed and why.";
+  const propose = (kind: ActionKind, input: Record<string, unknown>, summary: string) => {
+    const a = actions.propose(kind, input, summary);
+    onProposal(a.id);
+    return { proposed: a.id, status: "awaiting confirmation" };
+  };
   return [
     tool(
       "propose_issue",
-      "Propose filing a GitHub issue. Nothing is created until the person confirms the card in the chat. Use conventional-commit title prefixes (feat:, fix:, chore:, docs:) and the repo's labels (p1/p2/p3, area/*, size/*). Say in your text what you proposed and why.",
+      `Propose filing a GitHub issue. ${AWAIT} Use conventional-commit title prefixes (feat:, fix:, chore:, docs:) and the repo's labels (p1/p2/p3, area/*, size/*).`,
       FileIssue,
+      async (input) => propose("file_issue", input, `File issue on ${input.repo}: ${input.title}`),
+    ),
+    tool(
+      "comment_on_issue",
+      `Propose a comment on an issue or pull request. ${AWAIT}`,
+      Comment,
+      async (input) =>
+        propose("comment_on_issue", input, `Comment on ${input.repo}#${input.number}`),
+    ),
+    tool(
+      "set_labels",
+      `Propose adding and removing labels on an issue or pull request. ${AWAIT}`,
+      SetLabels,
       async (input) => {
-        const a = actions.propose(
-          "file_issue",
-          input,
-          `File issue on ${input.repo}: ${input.title}`,
+        const parts = [...input.add.map((l) => `+${l}`), ...input.remove.map((l) => `-${l}`)].join(
+          " ",
         );
-        onProposal(a.id);
-        return { proposed: a.id, status: "awaiting confirmation" };
+        return propose("set_labels", input, `Labels on ${input.repo}#${input.number}: ${parts}`);
+      },
+    ),
+    tool(
+      "close_issue",
+      `Propose closing an issue, with an optional comment posted first. ${AWAIT}`,
+      CloseIssue,
+      async (input) =>
+        propose(
+          "close_issue",
+          input,
+          `Close ${input.repo}#${input.number} as ${input.reason.replace("_", " ")}`,
+        ),
+    ),
+    tool(
+      "create_pull_request",
+      `Propose opening a pull request from an existing branch, a draft by default. ${AWAIT} Use a conventional-commit title and reference the issue in the body (Closes owner/name#N).`,
+      OpenPull,
+      async (input) => {
+        // Pin the target now so the card shows where confirming will land.
+        const base =
+          input.base ||
+          (await gh.rest<{ default_branch: string }>(`/repos/${input.repo}`)).default_branch;
+        return propose(
+          "create_pull_request",
+          { ...input, base },
+          `Open ${input.draft ? "draft" : "ready"} PR on ${input.repo}, ${input.head} into ${base}: ${input.title}`,
+        );
+      },
+    ),
+    tool(
+      "merge_pull_request",
+      `Propose merging a pull request (squash by default) and deleting its branch. The proposal pins the current head; if the branch moves before confirmation, GitHub refuses the merge. ${AWAIT}`,
+      MergePull.pick({ repo: true, number: true, method: true }),
+      async (input) => {
+        const pr = await gh.rest<{
+          title: string;
+          state: string;
+          merged: boolean;
+          head: { sha: string; ref: string; repo: { full_name: string } | null };
+        }>(`/repos/${input.repo}/pulls/${input.number}`);
+        if (pr.merged || pr.state !== "open")
+          throw new Error(`${input.repo}#${input.number} is ${pr.merged ? "merged" : pr.state}`);
+        // Only a branch in the same repo is deleted after the merge; a fork's is not ours.
+        const branch = pr.head.repo?.full_name === input.repo ? pr.head.ref : "";
+        return propose(
+          "merge_pull_request",
+          { ...input, sha: pr.head.sha, branch },
+          `Merge ${input.repo}#${input.number} (${input.method}): ${pr.title}`,
+        );
       },
     ),
   ];

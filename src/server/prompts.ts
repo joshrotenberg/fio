@@ -38,7 +38,7 @@ export function capoSystem(o: {
     "the app shows each paragraph as its own bubble. Keep a list or a code block in one piece.",
     "",
     o.tools
-      ? "You have read-only GitHub tools. Use them when the question is about live repo state; do not call them for general questions. You cannot write to GitHub yet: when asked to comment, label, open, or merge, say that write operations are not wired up yet and draft the text instead."
+      ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request) only propose: each shows the person a card, and nothing reaches GitHub until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change."
       : "You have no tools on this transport, only the status snapshot below. Answer from it, and say when a question needs more than the snapshot. You cannot write to GitHub yet: when asked to comment, label, open, or merge, draft the text instead.",
     "",
     `Repositories fio manages: ${o.repos.join(", ") || "(none configured)"}.`,

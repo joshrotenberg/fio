@@ -24,6 +24,9 @@ export type WorkerConfig = {
   waitMs: number;
   /** How often a busy worker and a running job check in, so neither looks dead. */
   heartbeatMs?: number;
+  /** Retries for events and finishes when the capo is briefly unreachable. */
+  retries?: number;
+  retryMs?: number;
   /** The work-style rules, prepended to every agent job's instructions. */
   rules: string;
 };
@@ -67,7 +70,7 @@ export async function runWorker(
       credentials: cfg.credentials,
       repos: cfg.repos,
     });
-  const api = async (path: string, body: unknown, signal?: AbortSignal) => {
+  const once = async (path: string, body: unknown, signal?: AbortSignal) => {
     const res = await deps.fetch(`${cfg.url}${path}`, {
       method: "POST",
       headers: {
@@ -79,6 +82,22 @@ export async function runWorker(
     });
     if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${await res.text().catch(() => "")}`);
     return res.json();
+  };
+  // The capo restarts on a deploy and a Sprite can be asleep for a moment: a result must not
+  // be lost to that. Events and finishes retry; a 4xx other than 408 or 429 does not.
+  const api = async (path: string, body: unknown, signal?: AbortSignal) => {
+    const retries = path.includes("/claim") ? 0 : (cfg.retries ?? 5);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await once(path, body, signal);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const permanent = /HTTP 4(0[0-79]|[1-9][0-9])/.test(msg) && !/HTTP 4(08|29)/.test(msg);
+        if (permanent || attempt >= retries || signal?.aborted) throw e;
+        log(`${path}: ${msg.split("\n")[0]}; retry ${attempt + 1} of ${retries}`);
+        await sleep(Math.min(30_000, (cfg.retryMs ?? 2000) * 2 ** attempt), signal);
+      }
+    }
   };
 
   let finished = 0;
