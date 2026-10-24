@@ -12,7 +12,7 @@ worker; workers pull.
 ```json
 {
   "place": "local",
-  "kinds": ["shell", "check", "claude-code", "codex", "subagent", "provision"],
+  "kinds": ["shell", "check", "claude-code", "codex", "subagent", "provision", "deploy"],
   "credentials": ["gh", "claude", "codex"],
   "repos": ["joshrotenberg/fio", "joshrotenberg/parole"],
   "tools": ["node", "rust", "mise"],
@@ -89,6 +89,13 @@ Each `attention` item requires an `id`, which should be unique within the job be
 `approval`, `choice` and `discuss`. Two conventions ride on `done`: a review job puts
 `VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
+
+## Restart
+
+A worker that updates itself records it with `POST /api/workers/{worker id}/restart`:
+`{ "project": "joshrotenberg/fio", "from": "<sha>", "to": "<sha>" }`, plus `"error"` when the
+update failed. The capo stores it as a finished `restart` job (failed when `error` is set), so
+the Jobs panel shows it with the rest. It answers 201 with the job.
 
 ## What the capo expects of a worker
 

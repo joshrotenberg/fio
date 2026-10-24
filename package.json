@@ -14,7 +14,7 @@
     "check": "tsc --noEmit && biome check . && vitest run",
     "fmt": "biome check --write .",
     "test": "vitest run",
-    "worker": "node src/worker/main.ts"
+    "worker": "node src/worker/supervise.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.2.0",
