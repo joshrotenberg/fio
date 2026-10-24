@@ -6,6 +6,7 @@ import {
   type Message,
   messageText,
   type Part,
+  type Reaction,
 } from "../../shared/schema.ts";
 import type { Store } from "../db.ts";
 import type { Provider, ProviderMessage } from "../providers/types.ts";
@@ -46,6 +47,9 @@ export type ExecutedCall = {
 };
 
 const QUOTE_LIMIT = 300;
+const REACTION_NOTES: Record<Reaction, string> = {
+  "+1": "The person reacted to this reply with a thumbs up",
+};
 export const DEFAULT_MAX_ROUNDS = 8;
 /** Native tool calls allowed per user message: each round may run several. */
 export const nativeCallBudget = (maxRounds = DEFAULT_MAX_ROUNDS) => maxRounds * 3;
@@ -257,6 +261,7 @@ async function turn(
 /**
  * Put dashboard snapshots and reply quotes ahead of the text the model sees, so it knows
  * what "this" refers to even when the original item changes or leaves the context window.
+ * A reaction on one of the capo's replies goes ahead of that reply as feedback.
  */
 export function withQuote(store: Store, m: Message): Part[] {
   const quoted = m.reply_to ? store.get(m.reply_to) : undefined;
@@ -269,6 +274,7 @@ export function withQuote(store: Store, m: Message): Part[] {
     const whose = quoted.role === "assistant" ? "your" : "my";
     prefix += `[Replying to ${whose} earlier message: "${snippet}"]\n\n`;
   }
+  if (m.role === "assistant" && m.reaction) prefix += `[${REACTION_NOTES[m.reaction]}]\n\n`;
   if (!prefix) return m.parts;
   return m.parts.map((p, i) =>
     i === at && p.type === "text" ? { type: "text", text: prefix + p.text } : p,

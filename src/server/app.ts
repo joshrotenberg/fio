@@ -14,7 +14,13 @@ import {
   WorkerClaim,
   WorkerRestart,
 } from "../shared/jobs.ts";
-import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
+import {
+  type ChatEvent,
+  ChatRequest,
+  messageText,
+  ReactionRequest,
+  type Status,
+} from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
@@ -257,6 +263,14 @@ export function createApp(store: Store, o: AppOptions) {
       .safeParse(c.req.query());
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({ messages: store.list(q.data) });
+  });
+
+  app.post("/api/messages/:id/reaction", async (c) => {
+    const id = Number(c.req.param("id"));
+    const body = ReactionRequest.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const m = Number.isInteger(id) ? store.react(id, body.data.reaction) : undefined;
+    return m ? c.json(m) : c.json({ error: `no message ${c.req.param("id")}` }, 404);
   });
 
   app.get("/api/repos", async (c) => c.json(await o.dashboard.get(c.req.query("refresh") === "1")));

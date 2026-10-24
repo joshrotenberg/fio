@@ -25,6 +25,9 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   reply of several short paragraphs shown as one bubble per paragraph.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
+- Reactions: a thumbs up beside Reply on the last bubble of a capo reply, stored per message
+  (`POST /api/messages/:id/reaction` with `{"reaction": "+1"}`, or `null` to clear). The capo
+  sees a note ahead of a reply that has one, as feedback.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,

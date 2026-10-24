@@ -140,6 +140,26 @@ describe("replies", () => {
     expect(bad.status).toBe(400);
   });
 
+  it("sets and clears a reaction on a message", async () => {
+    const { app, store } = build();
+    const m = store.add("assistant", [{ type: "text", text: "earlier" }]);
+    const on = await app.request(`/api/messages/${m.id}/reaction`, post({ reaction: "+1" }));
+    expect(on.status).toBe(200);
+    expect(((await on.json()) as { reaction: string }).reaction).toBe("+1");
+    const listed = (await (await app.request("/api/messages")).json()) as {
+      messages: { reaction: string | null }[];
+    };
+    expect(listed.messages[0]?.reaction).toBe("+1");
+    await app.request(`/api/messages/${m.id}/reaction`, post({ reaction: null }));
+    expect(store.get(m.id)?.reaction).toBeNull();
+    expect(
+      (await app.request(`/api/messages/${m.id}/reaction`, post({ reaction: "heart" }))).status,
+    ).toBe(400);
+    expect((await app.request("/api/messages/999/reaction", post({ reaction: "+1" }))).status).toBe(
+      404,
+    );
+  });
+
   it("persists dashboard context, streams it, and gives it to the capo and records index", async () => {
     const { app, capo, store, records } = build();
     const context = {
