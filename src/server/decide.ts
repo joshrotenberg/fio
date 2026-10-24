@@ -43,7 +43,8 @@ const RELEASE_BRANCH = /^(release|publish)\//i;
  */
 const REF = String.raw`(#\d+|[\w.-]+\/[\w.-]+#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`;
 const DEPENDENCY =
-  String.raw`(?:blocked (?:by|on)|depends on|waiting (?:on|for)|after)(?:\*\*)?\s*:?\s*` + REF;
+  String.raw`(?:blocked (?:by|on)|depends on|waiting (?:on|for)|after)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*` +
+  REF;
 const BLOCKED_TITLE = new RegExp(String.raw`\b` + DEPENDENCY, "i");
 const BLOCKED_LINE = new RegExp(String.raw`^\s*(?:[-*]\s*)?(?:\*\*)?` + DEPENDENCY, "im");
 

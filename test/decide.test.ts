@@ -44,6 +44,20 @@ describe("decide", () => {
       "blocked-text",
     ],
     [
+      "bold label with colon inside, on a pull",
+      "merge_pr",
+      { pull: pull(1, { body: "**Blocked by:** #12" }) },
+      "skip",
+      "blocked-text",
+    ],
+    [
+      "list item with bold label and cross-repo reference, on a pull",
+      "merge_pr",
+      { pull: pull(1, { body: "- **Depends on:** joshrotenberg/fio#60" }) },
+      "skip",
+      "blocked-text",
+    ],
+    [
       "public repo",
       "implement_issue",
       { repo: repo("pub", { private: false }), issue: issue() },
@@ -132,6 +146,8 @@ describe("blockedByText", () => {
       blockedByText("feat: x", "**Waiting on https://github.com/joshrotenberg/fio/pull/60"),
     ).toBe(true);
     expect(blockedByText("feat: x", "after: #7 lands")).toBe(true);
+    expect(blockedByText("feat: x", "**Blocked by:** #12")).toBe(true);
+    expect(blockedByText("feat: x", "- **Depends on:** joshrotenberg/fio#60")).toBe(true);
   });
 
   it("ignores the same words in ordinary description", async () => {
