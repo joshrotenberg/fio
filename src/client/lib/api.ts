@@ -62,6 +62,8 @@ export type ActionView = {
 
 export type JobsView = {
   jobs: Job[];
+  /** Jobs with unanswered attention items, whatever their age. */
+  open_attention?: Job[];
   workers: WorkerInfo[];
   live: string[];
   sprites: { name: string; last_wake: number | null; last_error: string | null }[];
@@ -89,6 +91,7 @@ export const api = {
   jobs: () =>
     req<{
       jobs: Job[];
+      open_attention: Job[];
       workers: WorkerInfo[];
       live: string[];
       sprites: { name: string; last_wake: number | null; last_error: string | null }[];
@@ -106,6 +109,7 @@ export const api = {
   actions: () =>
     req<{
       actions: ActionView[];
+      open: ActionView[];
     }>("/api/actions"),
   action: (id: string, what: "confirm" | "dismiss") =>
     req<{

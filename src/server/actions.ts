@@ -160,6 +160,18 @@ export class ActionStore {
     return rows.map(fromRow);
   }
 
+  /** Every proposed write however old, plus writes that failed since `failedSince`. */
+  open(failedSince: number): Action[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM pending_actions
+         WHERE status = 'proposed' OR (status = 'failed' AND COALESCE(resolved_at, created_at) > ?)
+         ORDER BY created_at DESC`,
+      )
+      .all(failedSince) as Row[];
+    return rows.map(fromRow);
+  }
+
   /** Run a proposed action through `perform`; the row records what happened either way. */
   async confirm(
     id: string,

@@ -158,6 +158,16 @@ export class JobStore {
     return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
   }
 
+  /** Every finished job with an attention item still waiting on an answer, however old. */
+  openAttention(): Job[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM jobs WHERE result LIKE '%"answer":null%' ORDER BY COALESCE(finished_at, created_at) DESC`,
+      )
+      .all() as JobRow[];
+    return rows.map(fromRow).filter((j) => j.result?.attention.some((a) => a.answer === null));
+  }
+
   /**
    * The oldest queued job this worker can run, claimed for it. Placement is local first: a
    * Sprite worker leaves a job that a fresh local worker with a free slot could run, until the

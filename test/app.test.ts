@@ -234,6 +234,45 @@ describe("jobs endpoints", () => {
     ).json();
     expect(answered.result.attention[0].answer).toBe("yes");
   });
+
+  it("lists unanswered attention and proposed writes past the history limits", async () => {
+    const { app, jobs, actions } = build();
+    const first = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+    jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
+    jobs.finish(first.id, {
+      result: {
+        done: "",
+        next: "",
+        blockers: "",
+        decisions: "",
+        snippet: "",
+        attention: [{ id: "q1", kind: "question", text: "Which?", options: [], answer: null }],
+        artifacts: { commits: [], prs: [], files: [] },
+      },
+    });
+    for (let i = 0; i < 35; i++) {
+      const j = jobs.enqueue({ project: "p", kind: "shell", input: {}, needs: {} });
+      jobs.claim("mac", { ...claim, place: "local", cpus: 0, free_mb: 0, wait_ms: 0 });
+      jobs.finish(j.id, { error: "x" });
+    }
+    const view = await (await app.request("/api/jobs?limit=30")).json();
+    expect(view.jobs.some((j: { id: string }) => j.id === first.id)).toBe(false);
+    expect(view.open_attention.map((j: { id: string }) => j.id)).toEqual([first.id]);
+    const pending = actions.propose(
+      "comment_on_issue",
+      { repo: "p/p", number: 1, body: "b" },
+      "Comment",
+      1000,
+    );
+    for (let i = 0; i < 55; i++) {
+      actions.dismiss(
+        actions.propose("comment_on_issue", { repo: "p/p", number: 1, body: "b" }, "c").id,
+      );
+    }
+    const list = await (await app.request("/api/actions")).json();
+    expect(list.actions.some((a: { id: string }) => a.id === pending.id)).toBe(false);
+    expect(list.open.map((a: { id: string }) => a.id)).toEqual([pending.id]);
+  });
 });
 
 describe("confirmed writes", () => {

@@ -2,7 +2,7 @@ import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide
 import { type ReactNode, useEffect, useState } from "react";
 import type { Job } from "../../shared/jobs.ts";
 import type { Dashboard, Status } from "../../shared/schema.ts";
-import { type ActionView, api, type JobsView, type WatchView } from "../lib/api.ts";
+import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
 
@@ -267,10 +267,13 @@ const ACTION_VERB: Record<string, string> = {
 export function WriteCard({
   action: a,
   busy = false,
+  error,
   run = async () => {},
 }: {
   action: ActionView;
   busy?: boolean;
+  /** Why the last confirm or dismiss request did not go through; the buttons stay for a retry. */
+  error?: string;
   run?: (key: string, f: () => Promise<unknown>) => Promise<void>;
 }) {
   const repo = String(a.input.repo ?? "fio");
@@ -294,6 +297,11 @@ export function WriteCard({
       }
     >
       {body && <p className="basis-full whitespace-pre-wrap text-xs text-muted">{body}</p>}
+      {error && (
+        <p role="alert" className="basis-full text-xs text-bad">
+          Request failed: {error}
+        </p>
+      )}
       {!failed && (
         <>
           <Button
@@ -337,11 +345,16 @@ function NeedsYou({
   onDiscuss: (text: string) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const run = async (key: string, f: () => Promise<unknown>) => {
     setBusy(key);
+    setErrors(({ [key]: _, ...rest }) => rest);
     try {
       await f();
       onChange();
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      setErrors((x) => ({ ...x, [key]: e instanceof Error ? e.message : String(e) }));
     } finally {
       setBusy(null);
     }
@@ -356,10 +369,16 @@ function NeedsYou({
       repo,
       at: a.resolved_at ?? a.created_at,
       kind: "writes",
-      node: <WriteCard action={a} busy={busy === a.id} run={run} />,
+      node: <WriteCard action={a} busy={busy === a.id} error={errors[a.id]} run={run} />,
     });
   }
-  for (const j of jobs?.jobs ?? []) {
+  // Unanswered questions are loaded apart from the bounded job history so none age out of view.
+  const seenJobs = new Set((jobs?.jobs ?? []).map((j) => j.id));
+  const withOpen = [
+    ...(jobs?.jobs ?? []),
+    ...(jobs?.open_attention ?? []).filter((j) => !seenJobs.has(j.id)),
+  ];
+  for (const j of withOpen) {
     for (const item of (j.result?.attention ?? []).filter((x) => x.answer === null)) {
       all.push({
         key: `${j.id}-${item.id}`,
@@ -417,6 +436,11 @@ function NeedsYou({
           }
           detail={`asks because ${w.reason}`}
         >
+          {errors[w.id] && (
+            <p role="alert" className="basis-full text-xs text-bad">
+              Request failed: {errors[w.id]}
+            </p>
+          )}
           <Button
             primary
             disabled={busy === w.id}
@@ -455,6 +479,27 @@ function NeedsYou({
   );
 }
 
+/** The chat message for discussing an attention item: names the job, repo, report, and item. */
+export function discussText(job: Job, item: { id: string; text: string }): string {
+  const r = job.result;
+  const report = r
+    ? [
+        r.done && `Done: ${r.done}`,
+        r.next && `Next: ${r.next}`,
+        r.blockers && `Blockers: ${r.blockers}`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  return [
+    `Job ${job.id.slice(0, 8)} (${job.kind} on ${job.project}) raised attention item ${item.id}: ${item.text}`,
+    report && `Its report:\n${report}`,
+    "What should we do?",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 function AttentionRow({
   job,
   item,
@@ -467,9 +512,20 @@ function AttentionRow({
   onDiscuss: (text: string) => void;
 }) {
   const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const answer = async (value: string) => {
-    await api.answer(job.id, item.id, value);
-    onChange();
+    setSending(true);
+    setError(null);
+    try {
+      await api.answer(job.id, item.id, value);
+      onChange();
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
   };
   const options = item.options.length
     ? item.options
@@ -484,7 +540,7 @@ function AttentionRow({
       detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
     >
       {options.map((o) => (
-        <Button key={o} onClick={() => void answer(o)}>
+        <Button key={o} disabled={sending} onClick={() => void answer(o)}>
           {o}
         </Button>
       ))}
@@ -504,7 +560,14 @@ function AttentionRow({
           />
         </form>
       )}
-      {item.kind === "discuss" && <Button onClick={() => onDiscuss(item.text)}>Discuss</Button>}
+      {error && (
+        <p role="alert" className="basis-full text-xs text-bad">
+          Request failed: {error}
+        </p>
+      )}
+      {item.kind === "discuss" && (
+        <Button onClick={() => onDiscuss(discussText(job, item))}>Discuss</Button>
+      )}
     </Item>
   );
 }

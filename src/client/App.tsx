@@ -84,7 +84,8 @@ export function App() {
       setDashboard(d);
       setJobs(j);
       setWatch(w);
-      setActions(a.actions);
+      const seen = new Set(a.actions.map((x) => x.id));
+      setActions([...a.actions, ...a.open.filter((x) => !seen.has(x.id))]);
     } catch (e) {
       if (e instanceof AuthError) setAuthFailed(true);
     } finally {

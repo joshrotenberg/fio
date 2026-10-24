@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalCard } from "../src/client/components/Chat.tsx";
-import { WriteCard } from "../src/client/components/Home.tsx";
+import { discussText, WriteCard } from "../src/client/components/Home.tsx";
 import type { Action } from "../src/server/actions.ts";
 import { GitHubApi } from "../src/server/github.ts";
 import { encodeRef, performWrite } from "../src/server/writes.ts";
@@ -84,5 +84,51 @@ describe("dashboard WriteCard", () => {
     expect(html).toContain("write failed");
     expect(html).toContain("403 permission denied");
     expect(html).not.toContain("Confirm");
+  });
+});
+
+describe("dashboard request errors and discuss context", () => {
+  it("shows a failed confirm request on the card and keeps the buttons", () => {
+    const html = renderToStaticMarkup(
+      createElement(WriteCard, {
+        action: {
+          id: "a1",
+          tool: "comment_on_issue",
+          summary: "Comment on josh/fio#1",
+          input: { repo: "josh/fio", body: "hi" },
+          status: "proposed",
+          result: null,
+          error: null,
+          created_at: 1,
+          resolved_at: null,
+        } as never,
+        error: "approval backend unavailable",
+      }),
+    );
+    expect(html).toContain("approval backend unavailable");
+    expect(html).toContain("Confirm");
+  });
+
+  it("names the job, repo, item and report when discussing an attention item", () => {
+    const text = discussText(
+      {
+        id: "abcdef123456",
+        kind: "subagent",
+        project: "josh/fio",
+        result: {
+          done: "built it",
+          next: "",
+          blockers: "",
+          decisions: "",
+          snippet: "",
+          attention: [],
+        },
+      } as never,
+      { id: "att1", text: "What should happen next?" },
+    );
+    expect(text).toContain("abcdef12");
+    expect(text).toContain("josh/fio");
+    expect(text).toContain("att1");
+    expect(text).toContain("Done: built it");
   });
 });
