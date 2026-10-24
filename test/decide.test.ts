@@ -118,3 +118,38 @@ describe("decide", () => {
     expect(d.reason).toBeTruthy();
   });
 });
+
+describe("blockedByText", () => {
+  it("matches dependency statements that point at an issue or PR", async () => {
+    const { blockedByText } = await import("../src/server/decide.ts");
+    expect(blockedByText("feat: x, depends on #3", "")).toBe(true);
+    expect(blockedByText("feat: x", "Blocked by #12")).toBe(true);
+    expect(blockedByText("feat: x", "Summary\n\n- Depends on joshrotenberg/fio#60")).toBe(true);
+    expect(
+      blockedByText("feat: x", "**Waiting on** https://github.com/joshrotenberg/fio/pull/60"),
+    ).toBe(true);
+    expect(
+      blockedByText("feat: x", "**Waiting on https://github.com/joshrotenberg/fio/pull/60"),
+    ).toBe(true);
+    expect(blockedByText("feat: x", "after: #7 lands")).toBe(true);
+  });
+
+  it("ignores the same words in ordinary description", async () => {
+    const { blockedByText } = await import("../src/server/decide.ts");
+    // fio#60 and fio#63, which the old rule skipped.
+    expect(
+      blockedByText(
+        "feat: native tools",
+        "the Watch panel stops showing a proposal for fio#4 after #53 merged it.",
+      ),
+    ).toBe(false);
+    expect(
+      blockedByText(
+        "feat: bb health",
+        "- **proposals**: open proposals waiting for you, and how old the oldest is.",
+      ),
+    ).toBe(false);
+    expect(blockedByText("feat: x", "This depends on how the cache behaves.")).toBe(false);
+    expect(blockedByText("fix: blocked by nothing", "")).toBe(false);
+  });
+});
