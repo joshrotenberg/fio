@@ -36,7 +36,22 @@ export type DecideContext = {
 
 const RELEASE = /\b(release|publish|version bump|bump version|changelog)\b/i;
 const RELEASE_BRANCH = /^(release|publish)\//i;
-const BLOCKED_TEXT = /\b(blocked (by|on)|depends on|waiting (on|for)|after #\d+)\b/i;
+/**
+ * A dependency statement that points at something: the phrase followed by an issue or PR
+ * reference. Only the title and lines that start with the phrase count, so description that
+ * mentions "after #53" or "waiting for you" in passing does not block anything.
+ */
+const REF = String.raw`(#\d+|[\w.-]+\/[\w.-]+#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`;
+const DEPENDENCY =
+  String.raw`(?:blocked (?:by|on)|depends on|waiting (?:on|for)|after)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*` +
+  REF;
+const BLOCKED_TITLE = new RegExp(String.raw`\b` + DEPENDENCY, "i");
+const BLOCKED_LINE = new RegExp(String.raw`^\s*(?:[-*]\s*)?(?:\*\*)?` + DEPENDENCY, "im");
+
+/** Whether a title or body says this waits on another issue or PR. */
+export function blockedByText(title: string, body: string): boolean {
+  return BLOCKED_TITLE.test(title) || BLOCKED_LINE.test(body);
+}
 const BLOCKED_LABELS = ["status/blocked", "blocked", "wontfix", "status/needs-review"];
 const REACH_TEXT =
   /(\.github\/workflows|\bsecrets?\b|\bdeploy\.sh\b|\binstall\.sh\b|\bpermissions?\b)/i;
@@ -57,7 +72,7 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       reason: `labelled ${labels.find((l) => BLOCKED_LABELS.includes(l))}`,
     };
   }
-  if (BLOCKED_TEXT.test(text)) {
+  if (blockedByText(pull?.title ?? issue?.title ?? "", pull?.body ?? "")) {
     return {
       verdict: "skip",
       rule: "blocked-text",
