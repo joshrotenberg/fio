@@ -1,7 +1,21 @@
+import { existsSync, readFileSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+
+function devProxy() {
+  const url = process.env.FIO_DEV_URL;
+  if (!url) return `http://localhost:${process.env.API_PORT ?? 8788}`;
+  const token =
+    process.env.FIO_TOKEN ??
+    (existsSync("fio.token") ? readFileSync("fio.token", "utf8").trim() : "");
+  return {
+    target: url,
+    changeOrigin: true,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  };
+}
 
 export default defineConfig({
   plugins: [
@@ -39,6 +53,8 @@ export default defineConfig({
   ],
   server: {
     port: 5174,
-    proxy: { "/api": `http://localhost:${process.env.API_PORT ?? 8788}` },
+    // FIO_DEV_URL points the dev client at a deployed capo (the token comes from fio.token),
+    // so the UI can be worked on against live data.
+    proxy: { "/api": devProxy() },
   },
 });

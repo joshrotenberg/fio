@@ -47,6 +47,19 @@ export type WatchView = {
   }[];
 };
 
+/** A write the capo proposed or performed (pending actions), as the server returns it. */
+export type ActionView = {
+  id: string;
+  kind: string;
+  summary: string;
+  input: Record<string, unknown>;
+  status: string;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  created_at: number;
+  resolved_at: number | null;
+};
+
 export type JobsView = {
   jobs: Job[];
   workers: WorkerInfo[];
@@ -92,13 +105,7 @@ export const api = {
     ),
   actions: () =>
     req<{
-      actions: {
-        id: string;
-        kind: string;
-        summary: string;
-        input: Record<string, unknown>;
-        status: string;
-      }[];
+      actions: ActionView[];
     }>("/api/actions"),
   action: (id: string, what: "confirm" | "dismiss") =>
     req<{

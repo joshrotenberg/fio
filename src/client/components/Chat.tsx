@@ -21,7 +21,14 @@ type Proposal = {
 };
 
 /** The one conversation: stored messages, then the turn in flight. */
-export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
+export function Chat({
+  onTurnEnd,
+  prefill,
+}: {
+  onTurnEnd?: () => void;
+  /** Text to put in the composer, for "discuss" buttons elsewhere; a new object each time. */
+  prefill?: { text: string };
+}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -36,6 +43,12 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [atBottom, setAtBottom] = useState(true);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setInput(prefill.text);
+    box.current?.focus();
+  }, [prefill]);
 
   useEffect(() => {
     api
