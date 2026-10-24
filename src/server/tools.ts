@@ -26,6 +26,13 @@ export type Tool = {
   run: (input: unknown) => Promise<string>;
 };
 
+const RESULT_LIMIT = 24_000;
+
+/** Bound a tool result before it reaches the model or the stored conversation. */
+export function limitResult(content: string): string {
+  return content.length > RESULT_LIMIT ? `${content.slice(0, RESULT_LIMIT)}\n(truncated)` : content;
+}
+
 export function tool<I>(
   name: string,
   description: string,
@@ -353,30 +360,40 @@ export function watchTools(watch: Watch): Tool[] {
   return [
     tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
-        watch.list(limit).map((w) => ({
-          id: w.id,
-          status: w.status,
-          action: w.action,
-          repo: w.repo,
-          number: w.number,
-          title: w.title,
-          rule: w.rule,
-          reason: w.reason,
-          job_id: w.job_id,
-        })),
+        [...watch.proposals(), ...watch.list(limit).filter((w) => w.status !== "proposed")].map(
+          (w) => ({
+            id: w.id,
+            status: w.status,
+            action: w.action,
+            repo: w.repo,
+            number: w.number,
+            title: w.title,
+            rule: w.rule,
+            reason: w.reason,
+            job_id: w.job_id,
+          }),
+        ),
     ),
     tool(
       "approve_work",
       "Approve a proposal from the watch loop by id (a prefix is enough): queues the job on the chosen harness.",
       z.object({ id: z.string() }),
       async ({ id }) => {
-        const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
+        const full = watch.findProposal(id);
         if (!full) throw new Error(`no open proposal matching ${id}`);
         const w = await watch.approve(full.id);
-        return { id: w?.id, status: w?.status, job_id: w?.job_id };
+        return {
+          id: w?.id,
+          status: w?.status,
+          job_id: w?.job_id,
+          action: full.action,
+          repo: full.repo,
+          number: full.number,
+          title: full.title,
+        };
       },
     ),
     tool(
@@ -384,9 +401,16 @@ export function watchTools(watch: Watch): Tool[] {
       "Dismiss a proposal from the watch loop by id (a prefix is enough); it stays dismissed for a week.",
       z.object({ id: z.string() }),
       async ({ id }) => {
-        const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
+        const full = watch.findProposal(id);
         if (!full) throw new Error(`no open proposal matching ${id}`);
-        return { id: full.id, status: watch.dismiss(full.id)?.status };
+        return {
+          id: full.id,
+          status: watch.dismiss(full.id)?.status,
+          action: full.action,
+          repo: full.repo,
+          number: full.number,
+          title: full.title,
+        };
       },
     ),
   ];
