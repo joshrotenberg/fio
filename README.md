@@ -176,10 +176,13 @@ turns their state into work: failing checks, conflicts, PRs to review or merge, 
 PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
 become agent jobs, asks become proposals in the Watch panel with go and not-now
 buttons (issue proposals are capped at three open per repo; PR lifecycle asks are always
-recorded), skips are noted for a day and dismissals held for a week. A pull request walks a lifecycle: conflicts and failing checks first, then a review of the
-current head by the other harness (the one that did not build it, from the "Built by fio"
-line in the body), then changes the review asked for, then marking it ready, then merging.
-fio records review verdicts itself, since one account cannot approve its own PR. `bb watch
+recorded), skips are noted for a day and dismissals held for a week. A pull request walks a lifecycle: conflicts and failing checks first; with no CI, a `check`
+job runs the repo's own checks on the head (detected from its files) and records pass or
+fail; then a review of the current head by the other harness (the one that did not build it,
+from the "Built by fio" line in the body), then changes the review asked for, then marking it
+ready, then merging. Ready and merge are direct GitHub calls by the capo, re-checked against
+the last look and recorded as actions, not agent jobs. fio records check results and review
+verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
 approves a proposal. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the

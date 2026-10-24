@@ -266,7 +266,7 @@ export function watchTools(watch: Watch): Tool[] {
       async ({ id }) => {
         const full = watch.list(200).find((w) => w.id.startsWith(id) && w.status === "proposed");
         if (!full) throw new Error(`no open proposal matching ${id}`);
-        const w = watch.approve(full.id);
+        const w = await watch.approve(full.id);
         return { id: w?.id, status: w?.status, job_id: w?.job_id };
       },
     ),

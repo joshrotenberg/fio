@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Dashboard, RepoStatus } from "../shared/schema.ts";
+import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
+import type { GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { profileFor } from "./profiles.ts";
@@ -53,6 +55,21 @@ export type Candidate = {
   harness: Harness | null;
   decision: Decision;
 };
+
+export type Check = {
+  repo: string;
+  number: number;
+  sha: string;
+  result: "pass" | "fail";
+  job_id: string;
+  at: number;
+};
+
+/** "CHECKS: pass" or "CHECKS: fail" on the first line of a check job's done field. */
+export function checkResult(done: string): Check["result"] | undefined {
+  const m = /^\s*CHECKS:\s*(pass|fail)/i.exec(done);
+  return m ? (m[1]?.toLowerCase() as Check["result"]) : undefined;
+}
 
 export type Review = {
   repo: string;
@@ -116,6 +133,15 @@ CREATE TABLE IF NOT EXISTS reviews (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reviews_key ON reviews (repo, number, sha, at);
+CREATE TABLE IF NOT EXISTS checks (
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  sha TEXT NOT NULL,
+  result TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS checks_key ON checks (repo, number, sha, at);
 `;
 
 /** Every candidate action the current state suggests, with its decision. */
@@ -127,6 +153,8 @@ export function plan(
     failedAttempts: (repo: string, action: Action, n: number) => number;
     /** fio's own review of this head commit, if any. */
     reviewOf: (repo: string, n: number, sha: string) => Review | undefined;
+    /** fio's own check of this head commit, when the repo has no CI. */
+    checkOf: (repo: string, n: number, sha: string) => Check | undefined;
     harnesses: Harness[];
   },
 ): Candidate[] {
@@ -156,11 +184,14 @@ export function plan(
           harness,
           decision: decide(action, ctx({ pull }, action, pull.number)),
         });
-      // The lifecycle: conflicts and failing checks first; then a review of the current head
-      // by the other harness; then changes it asked for; then ready; then merge.
+      // The lifecycle: conflicts and failing checks first (CI's or fio's own); with no CI, a
+      // check job on the head; then a review of the head by the other harness; then changes
+      // it asked for; then ready; then merge.
+      const own = pull.checks === "none" ? o.checkOf(full, pull.number, pull.head_sha) : undefined;
       if (pull.mergeable === "conflicting") add("resolve_conflicts");
-      else if (pull.checks === "failure") add("fix_checks");
+      else if (pull.checks === "failure" || own?.result === "fail") add("fix_checks");
       else if (pull.checks === "pending" || pull.commits === 0) continue;
+      else if (pull.checks === "none" && !own) add("check_pr");
       else {
         const review = o.reviewOf(full, pull.number, pull.head_sha);
         const builder = builderOf(pull.body);
@@ -189,16 +220,28 @@ export function plan(
   return out;
 }
 
+export type WatchDeps = {
+  /** For the direct steps: marking ready and merging. Without it those steps are proposed only. */
+  github?: GitHub;
+  actions?: ActionStore;
+};
+
+const DIRECT: Action[] = ["ready_pr", "merge_pr"];
+
 export class Watch {
   private db: DatabaseSync;
   private jobs: JobStore;
   private me: string;
+  private deps: WatchDeps;
+  /** Pull request branches by repo and number, from the last look, for the direct steps. */
+  private pulls = new Map<string, { branch: string; sha: string; draft: boolean }>();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
 
-  constructor(db: DatabaseSync, jobs: JobStore, me: string) {
+  constructor(db: DatabaseSync, jobs: JobStore, me: string, deps: WatchDeps = {}) {
     this.db = db;
     this.jobs = jobs;
     this.me = me;
+    this.deps = deps;
     this.db.exec(SCHEMA);
     this.jobs.events.on(
       "finished",
@@ -209,8 +252,10 @@ export class Watch {
         result: { done: string } | null;
       }) => {
         this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
-        if (job.status === "done" && job.result)
+        if (job.status === "done" && job.result) {
           this.recordReview(job.id, job.harness ?? "", job.result.done);
+          this.recordCheck(job.id, job.result.done);
+        }
       },
     );
     this.jobs.events.on(
@@ -226,9 +271,17 @@ export class Watch {
       activeJobs: (repo) => this.activeJobs(repo),
       failedAttempts: (repo, action, n) => this.count(repo, action, n, "failed"),
       reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
+      checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
       harnesses: this.harnesses(),
     });
     this.last = { at: now, candidates, error: d.error };
+    for (const r of d.repos)
+      for (const p of r.pulls)
+        this.pulls.set(`${r.owner}/${r.name}#${p.number}`, {
+          branch: p.branch,
+          sha: p.head_sha,
+          draft: p.draft,
+        });
     return candidates;
   }
 
@@ -237,7 +290,7 @@ export class Watch {
    * Only one act per repo queues per tick; the others are left for a later tick, once
    * that job is done, rather than recorded as skipped.
    */
-  tick(d: Dashboard, now = Date.now()): Work[] {
+  async tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
     const candidates = this.preview(d, now);
     const touched: Work[] = [];
     const active = new Map<string, number>();
@@ -288,6 +341,12 @@ export class Watch {
         this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
       )
         continue;
+      if (w.status === "queued" && DIRECT.includes(w.action)) {
+        this.insert(w);
+        await this.perform(w);
+        touched.push(this.get(w.id) ?? w);
+        continue;
+      }
       if (w.status === "queued") w.job_id = this.enqueue(w).id;
       this.insert(w);
       touched.push(w);
@@ -295,9 +354,96 @@ export class Watch {
     return touched;
   }
 
-  approve(id: string): Work | undefined {
+  /**
+   * The direct steps, no agent: mark ready or squash-merge through the GitHub API, recorded
+   * as an action with its result. Preconditions are re-checked against the last look.
+   */
+  private async perform(w: Work): Promise<void> {
+    const gh = this.deps.github;
+    const actions = this.deps.actions;
+    const finish = (status: WorkStatus) =>
+      this.db
+        .prepare("UPDATE work SET status = ?, updated_at = ? WHERE id = ?")
+        .run(status, Date.now(), w.id);
+    if (!gh || !actions) {
+      finish("proposed");
+      return;
+    }
+    const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    const a = actions.propose(
+      w.action as "ready_pr" | "merge_pr",
+      { repo: w.repo, number: w.number, sha: w.sha },
+      `${w.action === "merge_pr" ? "Merge" : "Mark ready"} ${w.repo}#${w.number}: ${w.title}`,
+    );
+    const done = await actions.confirm(a.id, async () => {
+      if (!pr || pr.sha !== w.sha) throw new Error("the pull request moved since the last look");
+      if (w.action === "ready_pr") {
+        const [owner, name] = w.repo.split("/");
+        const found = await gh.graphql<{ repository: { pullRequest: { id: string } } }>(
+          "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
+          { owner, name, number: w.number },
+        );
+        await gh.graphql(
+          "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }",
+          { id: found.repository.pullRequest.id },
+        );
+        return { ready: true };
+      }
+      const review = this.reviewOf(w.repo, w.number, w.sha);
+      if (review?.verdict !== "approve") throw new Error("no approving review of this head");
+      const merged = await gh.request<{ merged: boolean; sha: string }>(
+        "PUT",
+        `/repos/${w.repo}/pulls/${w.number}/merge`,
+        { merge_method: "squash", sha: w.sha },
+      );
+      await gh.request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.branch}`).catch(() => {});
+      return { merged: merged.merged, sha: merged.sha };
+    });
+    finish(done?.status === "done" ? "done" : "failed");
+  }
+
+  checkOf(repo: string, n: number, sha: string): Check | undefined {
+    return this.db
+      .prepare(
+        "SELECT * FROM checks WHERE repo = ? AND number = ? AND sha = ? ORDER BY at DESC LIMIT 1",
+      )
+      .get(repo, n, sha) as Check | undefined;
+  }
+
+  /** A finished check job records pass or fail against the head it checked. */
+  recordCheck(jobId: string, done: string): Check | undefined {
+    const w = this.db
+      .prepare("SELECT * FROM work WHERE job_id = ? AND action = 'check_pr'")
+      .get(jobId) as Work | undefined;
+    if (!w) return undefined;
+    const result = checkResult(done);
+    if (!result) return undefined;
+    const c: Check = {
+      repo: w.repo,
+      number: w.number,
+      sha: w.sha,
+      result,
+      job_id: jobId,
+      at: Date.now(),
+    };
+    this.db
+      .prepare(
+        "INSERT INTO checks (repo, number, sha, result, job_id, at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(c.repo, c.number, c.sha, c.result, c.job_id, c.at);
+    return c;
+  }
+
+  async approve(id: string): Promise<Work | undefined> {
     const w = this.get(id);
     if (w?.status !== "proposed") return w;
+    if (DIRECT.includes(w.action)) {
+      this.db
+        .prepare("UPDATE work SET status = 'queued', updated_at = ? WHERE id = ?")
+        .run(Date.now(), id);
+      await this.perform(w);
+      return this.get(id);
+    }
     const job = this.enqueue(w);
     this.db
       .prepare("UPDATE work SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?")
@@ -340,6 +486,21 @@ export class Watch {
   }
 
   private enqueue(w: Work) {
+    if (w.action === "check_pr") {
+      const pr = this.pulls.get(`${w.repo}#${w.number}`);
+      return this.jobs.enqueue({
+        project: w.repo,
+        kind: "check",
+        input: {
+          repo: w.repo,
+          branch: pr?.branch ?? "",
+          sha: w.sha,
+          action: w.action,
+          number: w.number,
+        },
+        needs: { repos: [w.repo] },
+      });
+    }
     const harness =
       chooseHarness(
         this.harnesses(),

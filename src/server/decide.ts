@@ -8,6 +8,7 @@ import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts"
 
 export const ACTIONS = [
   "implement_issue",
+  "check_pr",
   "review_pr",
   "address_review",
   "fix_checks",
@@ -65,7 +66,14 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   }
   if (
     pull?.draft &&
-    !["fix_checks", "resolve_conflicts", "review_pr", "address_review", "ready_pr"].includes(action)
+    ![
+      "fix_checks",
+      "resolve_conflicts",
+      "check_pr",
+      "review_pr",
+      "address_review",
+      "ready_pr",
+    ].includes(action)
   ) {
     return { verdict: "skip", rule: "draft", reason: "still a draft" };
   }
@@ -83,10 +91,10 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   ) {
     return { verdict: "ask", rule: "release", reason: "looks release-bearing" };
   }
-  if (!ctx.repo.private && action !== "review_pr" && action !== "ready_pr") {
+  if (!ctx.repo.private && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
     return { verdict: "ask", rule: "public-repo", reason: "public repo" };
   }
-  if (REACH_TEXT.test(text) && action !== "review_pr" && action !== "ready_pr") {
+  if (REACH_TEXT.test(text) && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
     return { verdict: "ask", rule: "reach", reason: "touches CI, secrets, deploy, or permissions" };
   }
   if (pull && pull.additions + pull.deletions > LARGE_DIFF && action === "merge_pr") {
@@ -124,6 +132,7 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       if (!pull) return { verdict: "skip", rule: "no-pr", reason: "no PR given" };
       break;
     }
+    case "check_pr":
     case "fix_checks":
     case "resolve_conflicts":
     case "address_review":

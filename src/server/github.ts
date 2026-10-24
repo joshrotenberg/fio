@@ -11,6 +11,9 @@ export interface GitHub {
   rest<T = unknown>(path: string, params?: Record<string, string | number>): Promise<T>;
   /** A write: POST with a JSON body. Only called after a confirmed action. */
   post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T>;
+  /** Any other write (PUT, PATCH, DELETE). Only called after a confirmed or decided action. */
+  request<T = unknown>(method: string, path: string, body?: Record<string, unknown>): Promise<T>;
+  graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T>;
 }
 
 export class GitHubError extends Error {}
@@ -122,15 +125,25 @@ export class GitHubApi implements GitHub {
   }
 
   async post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T> {
+    return this.request<T>("POST", path, body);
+  }
+
+  async request<T = unknown>(
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<T> {
     const res = await fetch(`https://api.github.com${path}`, {
-      method: "POST",
-      headers: { ...this.headers(), "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      method,
+      headers: { ...this.headers(), ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
     });
-    if (!res.ok)
+    if (!res.ok) {
       throw new GitHubError(
-        `GitHub ${res.status} for POST ${path}: ${(await res.text()).slice(0, 300)}`,
+        `GitHub ${res.status} for ${method} ${path}: ${(await res.text()).slice(0, 300)}`,
       );
+    }
+    if (res.status === 204) return {} as T;
     return (await res.json()) as T;
   }
 
