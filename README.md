@@ -33,7 +33,11 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   open a pull request, merge one. Each tool call only records a proposal and shows a card;
   Confirm runs the write and notes the result in the conversation, Dismiss records the
   decline. A merge proposal pins the head it was made against, so GitHub refuses it if the
-  branch moved.
+  branch moved. Merges read the PR's mergeability fresh first, in the chat and in the watch
+  loop: a PR that conflicts or that GitHub has not computed yet never reaches the merge call.
+  In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
+  attempt, a moved head retires the merge proposal, and the GitHub status and message of a
+  failed attempt show on the Watch card and in `list_work`.
 - The repo list from the chat: `add_repo` and `remove_repo` propose a card the same way, and
   the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
   the database is created; after that the table is the list. A worker reads the list when it

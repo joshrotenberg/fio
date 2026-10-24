@@ -10,6 +10,7 @@ import type {
   SetLabels,
 } from "./actions.ts";
 import type { GitHub } from "./github.ts";
+import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
 
 /**
@@ -77,11 +78,23 @@ export async function performWrite(
     }
     case "merge_pull_request": {
       const i = a.input as z.infer<typeof MergePull>;
-      const merged = await gh.request<{ merged: boolean; sha: string }>(
-        "PUT",
-        `/repos/${i.repo}/pulls/${i.number}/merge`,
-        { merge_method: i.method, ...(i.sha ? { sha: i.sha } : {}) },
-      );
+      // Read fresh: a PR that conflicts, is not computed yet, or moved never reaches the merge call.
+      const gate = await mergeGate(gh, i.repo, i.number, i.sha);
+      if (gate.kind === "moved")
+        throw new Error(`not merged: ${gate.reason} since the proposal; propose the merge again`);
+      if (gate.kind !== "ok")
+        throw new Error(
+          `not merged: ${gate.reason}${gate.kind === "conflict" ? "; resolve them first" : gate.kind === "wait" ? "; try again shortly" : ""}`,
+        );
+      const merged = await gh
+        .request<{ merged: boolean; sha: string }>(
+          "PUT",
+          `/repos/${i.repo}/pulls/${i.number}/merge`,
+          { merge_method: i.method, ...(i.sha ? { sha: i.sha } : {}) },
+        )
+        .catch((e: unknown) => {
+          throw new Error(`not merged: ${githubError(e).message}`);
+        });
       if (i.branch)
         await gh
           .request("DELETE", `/repos/${i.repo}/git/refs/heads/${encodeRef(i.branch)}`)

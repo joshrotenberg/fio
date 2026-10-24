@@ -14,6 +14,7 @@ import {
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { classify, type PullRow } from "./mergeable.ts";
 import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
@@ -310,14 +311,21 @@ export function writeTools(
       `Propose merging a pull request (squash by default) and deleting its branch. The proposal pins the current head; if the branch moves before confirmation, GitHub refuses the merge. ${AWAIT}`,
       MergePull.pick({ repo: true, number: true, method: true }),
       async (input) => {
-        const pr = await gh.rest<{
-          title: string;
-          state: string;
-          merged: boolean;
-          head: { sha: string; ref: string; repo: { full_name: string } | null };
-        }>(`/repos/${input.repo}/pulls/${input.number}`);
+        const pr = await gh.rest<
+          PullRow & {
+            title: string;
+            head: { sha: string; ref: string; repo: { full_name: string } | null };
+          }
+        >(`/repos/${input.repo}/pulls/${input.number}`);
         if (pr.merged || pr.state !== "open")
           throw new Error(`${input.repo}#${input.number} is ${pr.merged ? "merged" : pr.state}`);
+        // A merge GitHub would refuse is not proposed: conflicts go to a fix first, and an
+        // uncomputed state is read again in a moment.
+        const gate = classify(pr);
+        if (gate.kind !== "ok")
+          throw new Error(
+            `${input.repo}#${input.number} is not mergeable now: ${gate.reason}${gate.kind === "wait" ? "; ask again shortly" : ""}`,
+          );
         // Only a branch in the same repo is deleted after the merge; a fork's is not ours.
         const branch = pr.head.repo?.full_name === input.repo ? pr.head.ref : "";
         return propose(
@@ -360,7 +368,7 @@ export function watchTools(watch: Watch): Tool[] {
   return [
     tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
         [...watch.proposals(), ...watch.list(limit).filter((w) => w.status !== "proposed")].map(
@@ -374,6 +382,7 @@ export function watchTools(watch: Watch): Tool[] {
             rule: w.rule,
             reason: w.reason,
             job_id: w.job_id,
+            error: w.error,
           }),
         ),
     ),
