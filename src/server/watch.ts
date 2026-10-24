@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, RepoStatus } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
@@ -22,6 +23,7 @@ export const WORK_STATUSES = [
   "dismissed",
   "done",
   "failed",
+  "stale",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
@@ -36,6 +38,8 @@ export type Work = {
   sha: string;
   /** The harness this work wants, when the lifecycle fixes it (a review by the other one). */
   harness: Harness | null;
+  release?: Release;
+  release_check?: string;
   verdict: Decision["verdict"];
   rule: string;
   reason: string;
@@ -53,6 +57,8 @@ export type Candidate = {
   url: string;
   sha: string;
   harness: Harness | null;
+  release?: Release;
+  release_check?: string;
   decision: Decision;
 };
 
@@ -155,6 +161,12 @@ export function plan(
     reviewOf: (repo: string, n: number, sha: string) => Review | undefined;
     /** fio's own check of this head commit, when the repo has no CI. */
     checkOf: (repo: string, n: number, sha: string) => Check | undefined;
+    releaseCheckOf?: (
+      repo: string,
+      n: number,
+      sha: string,
+      base: string,
+    ) => { result: string; summary: string } | undefined;
     harnesses: Harness[];
     /** fio's own repo, owner/name; merges there that change its rules ask. */
     selfRepo?: string;
@@ -175,7 +187,56 @@ export function plan(
       self_repo: o.selfRepo,
       ...extra,
     });
-    for (const pull of repo.pulls) {
+    const releaseKey = (p: RepoStatus["pulls"][number]) => {
+      if (p.kind === "pull") return null;
+      const tool = p.release?.tool ?? releaseTool(p);
+      if (!tool) return null;
+      const r = p.release ?? parseRelease(p, tool);
+      return `${tool}|${tool === "release-plz" ? "" : p.branch}|${r.versions
+        .map((v) => v.package)
+        .sort()
+        .join(",")}`;
+    };
+    for (const original of repo.pulls) {
+      const key = releaseKey(original);
+      if (
+        key &&
+        repo.pulls.some(
+          (p) =>
+            p.number !== original.number &&
+            releaseKey(p) === key &&
+            (p.updated_at > original.updated_at ||
+              (p.updated_at === original.updated_at && p.number > original.number)),
+        )
+      )
+        continue;
+      const tool = original.kind === "pull" ? null : releaseTool(original);
+      const pull = original.release
+        ? original
+        : tool
+          ? { ...original, kind: "release" as const, release: parseRelease(original, tool) }
+          : original;
+      const release = pull.release
+        ? {
+            ...pull.release,
+            pending: repo.pulls
+              .filter(
+                (p) =>
+                  p.number !== pull.number &&
+                  p.kind !== "release" &&
+                  (p.kind === "pull" || !releaseTool(p)) &&
+                  !p.draft &&
+                  (p.review === "approved" ||
+                    o.reviewOf(full, p.number, p.head_sha)?.verdict === "approve") &&
+                  p.checks !== "failure" &&
+                  p.mergeable === "mergeable",
+              )
+              .map((p) => pendingRelease(p, pull.release as Release)),
+          }
+        : undefined;
+      const releaseCheck = release
+        ? o.releaseCheckOf?.(full, pull.number, pull.head_sha, release.base_sha ?? "")
+        : undefined;
       const add = (action: Action, harness: Harness | null = null) =>
         out.push({
           repo,
@@ -185,11 +246,23 @@ export function plan(
           url: pull.url,
           sha: pull.head_sha,
           harness,
+          release,
+          release_check: releaseCheck?.summary,
           decision: decide(action, ctx({ pull }, action, pull.number)),
         });
       // The lifecycle: conflicts and failing checks first (CI's or fio's own); with no CI, a
       // check job on the head; then a review of the head by the other harness; then changes
       // it asked for; then ready; then merge.
+      if (release) {
+        if (pull.mergeable === "conflicting") add("regenerate_release");
+        else if (pull.checks === "pending" || pull.commits === 0) continue;
+        else if (!releaseCheck) add("check_release");
+        else if (releaseCheck.result !== "pass" || pull.checks === "failure")
+          add("regenerate_release");
+        else if (pull.draft) add("ready_pr");
+        else add("merge_pr");
+        continue;
+      }
       const own = pull.checks === "none" ? o.checkOf(full, pull.number, pull.head_sha) : undefined;
       if (pull.mergeable === "conflicting") add("resolve_conflicts");
       else if (pull.checks === "failure" || own?.result === "fail") add("fix_checks");
@@ -239,7 +312,10 @@ export class Watch {
   private me: string;
   private deps: WatchDeps;
   /** Pull request branches by repo and number, from the last look, for the direct steps. */
-  private pulls = new Map<string, { branch: string; sha: string; draft: boolean }>();
+  private pulls = new Map<
+    string,
+    { branch: string; sha: string; draft: boolean; release?: Release }
+  >();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
 
   constructor(db: DatabaseSync, jobs: JobStore, me: string, deps: WatchDeps = {}) {
@@ -248,6 +324,14 @@ export class Watch {
     this.me = me;
     this.deps = deps;
     this.db.exec(SCHEMA);
+    const columns = this.db.prepare("PRAGMA table_info(work)").all() as { name: string }[];
+    if (!columns.some((c) => c.name === "release"))
+      this.db.exec("ALTER TABLE work ADD COLUMN release TEXT");
+    if (!columns.some((c) => c.name === "release_check"))
+      this.db.exec("ALTER TABLE work ADD COLUMN release_check TEXT");
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS release_checks (repo TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL, base TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, job_id TEXT NOT NULL, at INTEGER NOT NULL)`,
+    );
     this.jobs.events.on(
       "finished",
       (job: {
@@ -260,6 +344,7 @@ export class Watch {
         if (job.status === "done" && job.result) {
           this.recordReview(job.id, job.harness ?? "", job.result.done);
           this.recordCheck(job.id, job.result.done);
+          this.recordReleaseCheck(job.id, job.result.done);
         }
       },
     );
@@ -277,16 +362,23 @@ export class Watch {
       failedAttempts: (repo, action, n) => this.count(repo, action, n, "failed"),
       reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
       checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
+      releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
       harnesses: this.harnesses(),
       selfRepo: process.env.FIO_SELF_REPO || "joshrotenberg/fio",
     });
     this.last = { at: now, candidates, error: d.error };
+    this.pulls.clear();
     for (const r of d.repos)
       for (const p of r.pulls)
         this.pulls.set(`${r.owner}/${r.name}#${p.number}`, {
           branch: p.branch,
           sha: p.head_sha,
           draft: p.draft,
+          release:
+            p.release ??
+            (p.kind !== "pull" && releaseTool(p)
+              ? parseRelease(p, releaseTool(p) as string)
+              : undefined),
         });
     return candidates;
   }
@@ -313,8 +405,24 @@ export class Watch {
       ]),
     );
     for (const w of d.error ? [] : this.proposals()) {
-      if (live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
-      if (!seen.has(`${w.repo}#${w.number}`) && (await this.stillOpen(w))) continue;
+      const current = candidates.find(
+        (c) =>
+          `${c.repo.owner}/${c.repo.name}` === w.repo &&
+          c.action === w.action &&
+          c.number === w.number,
+      );
+      if (
+        live.has(`${w.repo}|${w.action}|${w.number}`) &&
+        (!w.release ||
+          (current?.sha === w.sha && JSON.stringify(current.release) === JSON.stringify(w.release)))
+      )
+        continue;
+      if (
+        !seen.has(`${w.repo}#${w.number}`) &&
+        (await this.stillOpen(w)) &&
+        !candidates.some((c) => c.release && `${c.repo.owner}/${c.repo.name}` === w.repo)
+      )
+        continue;
       this.db
         .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
         .run(now, w.id);
@@ -350,6 +458,8 @@ export class Watch {
         url: c.url,
         sha: c.sha,
         harness: c.harness,
+        release: c.release,
+        release_check: c.release_check,
         verdict: c.decision.verdict,
         rule: c.decision.rule,
         reason: c.decision.reason,
@@ -385,7 +495,7 @@ export class Watch {
    * The direct steps, no agent: mark ready or merge through the GitHub API (squash when the repo allows it), recorded
    * as an action with its result. Preconditions are re-checked against the last look.
    */
-  private async perform(w: Work): Promise<void> {
+  private async perform(w: Work, confirmed = false): Promise<void> {
     const gh = this.deps.github;
     const actions = this.deps.actions;
     const finish = (status: WorkStatus) =>
@@ -416,8 +526,43 @@ export class Watch {
         );
         return { ready: true };
       }
-      const review = this.reviewOf(w.repo, w.number, w.sha);
-      if (review?.verdict !== "approve") throw new Error("no approving review of this head");
+      if (w.release) {
+        if (!confirmed) throw new Error("release merges require confirmation");
+        const latest = await gh.dashboard([w.repo]);
+        const candidates = plan(
+          { repos: latest, error: null, fetched_at: Date.now() },
+          {
+            me: this.me,
+            activeJobs: () => 0,
+            failedAttempts: () => 0,
+            reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
+            checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
+            releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
+            harnesses: this.harnesses(),
+          },
+        );
+        const candidate = candidates.find((c) => c.number === w.number && c.action === "merge_pr");
+        const fresh = latest.flatMap((r) => r.pulls).find((p) => p.number === w.number);
+        if (
+          !candidate?.release ||
+          !fresh ||
+          candidate.decision.verdict !== "ask" ||
+          candidate.sha !== w.sha ||
+          JSON.stringify(candidate.release) !== JSON.stringify(w.release)
+        )
+          throw new Error(
+            "release changed or is no longer eligible; refresh and confirm the current card",
+          );
+        if (fresh.checks !== "success" && fresh.checks !== "none")
+          throw new Error("release checks are not passing");
+        if (fresh.mergeable !== "mergeable" || fresh.review === "changes_requested")
+          throw new Error("release is not mergeable");
+        if (candidate.release.pending.length)
+          throw new Error("approved PRs are pending; merge them first and regenerate the release");
+      } else {
+        const review = this.reviewOf(w.repo, w.number, w.sha);
+        if (review?.verdict !== "approve") throw new Error("no approving review of this head");
+      }
       const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
       await gh.request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.branch}`).catch(() => {});
       return { merged: merged.merged, sha: merged.sha, method: merged.method };
@@ -463,14 +608,58 @@ export class Watch {
     return c;
   }
 
+  releaseCheckOf(
+    repo: string,
+    n: number,
+    sha: string,
+    base: string,
+  ): { result: string; summary: string } | undefined {
+    return this.db
+      .prepare(
+        "SELECT result, summary FROM release_checks WHERE repo = ? AND number = ? AND sha = ? AND base = ? ORDER BY at DESC, rowid DESC LIMIT 1",
+      )
+      .get(repo, n, sha, base) as { result: string; summary: string } | undefined;
+  }
+  recordReleaseCheck(jobId: string, done: string) {
+    const row = this.db
+      .prepare("SELECT * FROM work WHERE job_id = ? AND action = 'check_release'")
+      .get(jobId);
+    if (!row) return;
+    const w = workRow(row);
+    const result = /^\s*RELEASE:[ \t]*pass[ \t]*(?:\r?\n|$)/i.test(done) ? "pass" : "fail";
+    this.db
+      .prepare(
+        "INSERT INTO release_checks (repo, number, sha, base, result, summary, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(w.repo, w.number, w.sha, w.release?.base_sha ?? "", result, done, jobId, Date.now());
+  }
+
   async approve(id: string): Promise<Work | undefined> {
     const w = this.get(id);
     if (w?.status !== "proposed") return w;
+    if (w.release && this.last) {
+      const current = this.last.candidates.find(
+        (c) =>
+          `${c.repo.owner}/${c.repo.name}` === w.repo &&
+          c.number === w.number &&
+          c.action === w.action,
+      );
+      if (
+        !current ||
+        current.sha !== w.sha ||
+        JSON.stringify(current.release) !== JSON.stringify(w.release)
+      ) {
+        this.db
+          .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
+          .run(Date.now(), id);
+        return this.get(id);
+      }
+    }
     if (DIRECT.includes(w.action)) {
       this.db
         .prepare("UPDATE work SET status = 'queued', updated_at = ? WHERE id = ?")
         .run(Date.now(), id);
-      await this.perform(w);
+      await this.perform(w, true);
       return this.get(id);
     }
     const job = this.enqueue(w);
@@ -490,7 +679,8 @@ export class Watch {
   }
 
   get(id: string): Work | undefined {
-    return this.db.prepare("SELECT * FROM work WHERE id = ?").get(id) as Work | undefined;
+    const row = this.db.prepare("SELECT * FROM work WHERE id = ?").get(id);
+    return row ? workRow(row) : undefined;
   }
 
   /**
@@ -513,7 +703,8 @@ export class Watch {
   proposals(): Work[] {
     return this.db
       .prepare("SELECT * FROM work WHERE status = 'proposed' ORDER BY updated_at DESC")
-      .all() as Work[];
+      .all()
+      .map(workRow);
   }
 
   /** The open proposal whose id starts with the prefix, among all of them. */
@@ -527,7 +718,8 @@ export class Watch {
       .prepare(
         `SELECT * FROM work ORDER BY CASE status WHEN 'proposed' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated_at DESC LIMIT ?`,
       )
-      .all(limit) as Work[];
+      .all(limit)
+      .map(workRow);
   }
 
   private activeJobs(repo: string): number {
@@ -652,8 +844,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, created_at, updated_at, release, release_check)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -671,6 +863,8 @@ export class Watch {
         w.job_id,
         w.created_at,
         w.updated_at,
+        w.release ? JSON.stringify(w.release) : null,
+        w.release_check ?? null,
       );
   }
 
@@ -688,4 +882,12 @@ export class Watch {
         .prepare("DELETE FROM checks WHERE repo = ? AND number = ? AND sha = ?")
         .run(w.repo, w.number, w.sha);
   }
+}
+
+function workRow(row: Record<string, unknown>): Work {
+  return {
+    ...row,
+    release: row.release ? JSON.parse(String(row.release)) : undefined,
+    release_check: row.release_check ?? undefined,
+  } as Work;
 }

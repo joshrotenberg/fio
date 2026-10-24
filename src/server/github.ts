@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckState, Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
+import { classifyRelease, enrichRelease, pendingReleases, releaseOverrides } from "./releases.ts";
 
 /** What the app needs from GitHub. Tests fake this; `GitHubApi` is the real one. */
 export interface GitHub {
@@ -44,7 +45,7 @@ fragment RepoFields on Repository {
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid mergeable reviewDecision additions deletions body
+      number title url isDraft updatedAt headRefName headRefOid baseRefOid mergeable reviewDecision additions deletions body
       author { login }
       labels(first: 10) { nodes { name } }
       files(first: 100) { nodes { path } }
@@ -77,6 +78,7 @@ type RepoNode = {
       updatedAt: string;
       headRefName: string;
       headRefOid: string;
+      baseRefOid?: string;
       mergeable: string;
       reviewDecision: string | null;
       additions: number;
@@ -106,6 +108,7 @@ type RepoNode = {
 
 export class GitHubApi implements GitHub {
   private token: string;
+  private releaseConfig = releaseOverrides();
   readonly configured: boolean;
 
   constructor(token: string) {
@@ -196,10 +199,26 @@ export class GitHubApi implements GitHub {
     const data = await this.graphql<Record<string, RepoNode | null>>(
       `${REPO_FIELDS}\nquery { ${parts.join("\n")} }`,
     );
-    return repos.flatMap((_full, i) => {
+    const statuses = repos.flatMap((_full, i) => {
       const node = data[`r${i}`];
       return node ? [toStatus(node)] : [];
     });
+    return Promise.all(
+      statuses.map(async (r) => {
+        const full = `${r.owner}/${r.name}`;
+        const pulls = await Promise.all(
+          r.pulls.map((p) =>
+            enrichRelease(
+              this,
+              full,
+              r.default_branch,
+              classifyRelease(p, this.releaseConfig[full]),
+            ),
+          ),
+        );
+        return pendingReleases({ ...r, pulls });
+      }),
+    );
   }
 }
 
@@ -227,9 +246,10 @@ function toStatus(n: RepoNode): RepoStatus {
       deletions: p.deletions,
       labels: p.labels.nodes.map((l) => l.name),
       files: (p.files?.nodes ?? []).map((f) => f.path),
-      body: (p.body ?? "").slice(0, 4000),
+      body: (p.body ?? "").slice(0, 60000),
       commits: p.commits.totalCount,
       head_sha: p.headRefOid,
+      base_sha: p.baseRefOid,
       updated_at: p.updatedAt,
     })),
     issues: n.openIssues.nodes.map((i) => ({
