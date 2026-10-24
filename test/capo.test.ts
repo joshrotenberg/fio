@@ -168,4 +168,28 @@ describe("runCapo", () => {
       { type: "text", text: "(the turn failed: no scripted turn left)" },
     ]);
   });
+
+  it("records a reply and shows the model the quoted text ahead of it", async () => {
+    const store = new Store(":memory:");
+    store.add("user", [{ type: "text", text: "what is open on fio?" }]);
+    const answer = store.add("assistant", [
+      { type: "text", text: "Three issues:\n#13 quoted\nreplies" },
+    ]);
+    const provider = new FakeProvider([[text("ok"), done()]]);
+    await runCapo(
+      { provider, tools: [], store, system: async () => "" },
+      { text: "start on the first one", reply_to: answer.id },
+      () => {},
+    );
+    const reply = store.list().at(-2);
+    expect(reply?.reply_to).toBe(answer.id);
+    // Stored as typed; the quote is added only for the model.
+    expect(reply?.parts).toEqual([{ type: "text", text: "start on the first one" }]);
+    expect(provider.requests[0]?.messages.at(-1)?.parts).toEqual([
+      {
+        type: "text",
+        text: '[Replying to your earlier message: "Three issues: #13 quoted replies"]\n\nstart on the first one',
+      },
+    ]);
+  });
 });
