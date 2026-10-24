@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
+import { nativeCallBudget } from "../src/server/agents/capo.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
@@ -207,5 +208,76 @@ describe("result cap", () => {
     expect(out.length).toBeLessThan(24_100);
     expect(out.endsWith("(truncated)")).toBe(true);
     expect(limitResult("short")).toBe("short");
+  });
+});
+
+describe("native call budget at the endpoint", () => {
+  it("refuses calls past the budget before they run", async () => {
+    const store = new Store(":memory:");
+    const jobs = new JobStore(store.db);
+    const github = new FakeGitHub([repo("fio")]);
+    const statuses: boolean[] = [];
+    const capo: Provider = {
+      id: "native",
+      model: "m",
+      capabilities: { tools: true, json: false },
+      async *stream(req) {
+        const base = req.bridge?.url.replace("http://capo", "");
+        for (let i = 0; i < nativeCallBudget() + 5; i++) {
+          const res = await (
+            await app.request(`${base}/tools/enqueue_job`, {
+              method: "POST",
+              headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+              body: JSON.stringify({
+                input: { project: "josh/fio", kind: "shell", input: { command: "true" } },
+              }),
+            })
+          ).json();
+          statuses.push(res.is_error);
+          yield {
+            type: "tool_done",
+            id: `t${i}`,
+            name: "enqueue_job",
+            input: {},
+            content: res.content,
+            is_error: res.is_error,
+          };
+        }
+        yield* [done()];
+      },
+      async json() {
+        throw new Error("no");
+      },
+    };
+    const app = createApp(store, {
+      token: "t",
+      selfUrl: "http://capo",
+      capo,
+      providers: [],
+      github,
+      dashboard: new DashboardCache(github, () => ["josh/fio"]),
+      repos: new RepoList(store.db, ["josh/fio"]),
+      jobs,
+      watch: new Watch(store.db, jobs, "josh"),
+      actions: new ActionStore(store.db),
+      records: new RecordStore(store.db),
+      summarizeEvery: 0,
+    });
+    await (
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "queue lots" }),
+      })
+    ).text();
+    const budget = nativeCallBudget();
+    expect(jobs.list().length).toBe(budget);
+    const executed = statuses.filter((e) => !e).length;
+    expect(executed).toBe(budget);
+    const recorded = store
+      .list()
+      .flatMap((m) => m.parts.filter((p) => p.type === "tool_call" && p.name === "enqueue_job"));
+    // Every executed call is in the transcript, plus the first refused one that ended the stream.
+    expect(recorded.length).toBe(budget + 1);
   });
 });

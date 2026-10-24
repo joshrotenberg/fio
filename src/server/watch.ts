@@ -298,8 +298,17 @@ export class Watch {
       candidates.map((c) => `${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`),
     );
     // A failed snapshot has no candidates because it has no data, not because the work is over.
+    // The dashboard lists only the most recent open items, so an item missing from it may
+    // still be open; those are looked up before a proposal is retired.
+    const seen = new Set(
+      d.repos.flatMap((r) => [
+        ...r.issues.map((i) => `${r.owner}/${r.name}#${i.number}`),
+        ...r.pulls.map((p) => `${r.owner}/${r.name}#${p.number}`),
+      ]),
+    );
     for (const w of d.error ? [] : this.proposals()) {
       if (live.has(`${w.repo}|${w.action}|${w.number}`)) continue;
+      if (!seen.has(`${w.repo}#${w.number}`) && (await this.stillOpen(w))) continue;
       this.db
         .prepare("UPDATE work SET status = 'stale', updated_at = ? WHERE id = ?")
         .run(now, w.id);
@@ -474,6 +483,22 @@ export class Watch {
 
   get(id: string): Work | undefined {
     return this.db.prepare("SELECT * FROM work WHERE id = ?").get(id) as Work | undefined;
+  }
+
+  /**
+   * Whether the issue or pull request behind a proposal is still open, by a direct lookup.
+   * Gone (404) or closed means no. Without a GitHub client the plan is the only evidence, so
+   * the answer is no; on any other failure the proposal is kept.
+   */
+  private async stillOpen(w: Work): Promise<boolean> {
+    const gh = this.deps.github;
+    if (!gh) return false;
+    try {
+      const item = await gh.rest<{ state?: string }>(`/repos/${w.repo}/issues/${w.number}`);
+      return item.state === "open";
+    } catch (e) {
+      return !(e instanceof Error && / 404 /.test(e.message));
+    }
   }
 
   /** Every open proposal, newest first, with no window. */

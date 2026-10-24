@@ -28,6 +28,9 @@ export type CapoDeps = {
 };
 
 const QUOTE_LIMIT = 300;
+export const DEFAULT_MAX_ROUNDS = 8;
+/** Native tool calls allowed per user message: each round may run several. */
+export const nativeCallBudget = (maxRounds = DEFAULT_MAX_ROUNDS) => maxRounds * 3;
 
 /**
  * The main agent. One user message in; the reply streams out as events while the store
@@ -80,7 +83,7 @@ async function turn(
   const tools = provider.capabilities.tools ? deps.tools : [];
   const byName = new Map(tools.map((t) => [t.spec.name, t]));
   const system = await deps.system(text);
-  const maxRounds = deps.maxRounds ?? 8;
+  const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
 
   for (let round = 0; ; round++) {
     const history: ProviderMessage[] = store
@@ -98,6 +101,8 @@ async function turn(
     const limit = new AbortController();
     const onAbort = () => limit.abort();
     signal?.addEventListener("abort", onAbort);
+    // Cancelled while the prompt was prepared: the event has already fired.
+    if (signal?.aborted) limit.abort();
     const timer = setTimeout(
       () => {
         limited = "ran past its time limit";
@@ -107,7 +112,7 @@ async function turn(
     );
     let limited = "";
     let nativeCalls = 0;
-    const maxNative = deps.maxNativeCalls ?? maxRounds * 3;
+    const maxNative = deps.maxNativeCalls ?? nativeCallBudget(maxRounds);
     try {
       for await (const ev of provider.stream({
         system,
@@ -123,11 +128,6 @@ async function turn(
           progress(roundText);
           emit(ev);
         } else if (ev.type === "tool_done") {
-          if (++nativeCalls > maxNative) {
-            limited = "used its tool-call budget";
-            limit.abort();
-            continue;
-          }
           // The transport ran it already: close the assistant message so far, record call and
           // result as the conversation would have them, and carry on in a fresh message.
           if (textBuf) parts.push({ type: "text", text: textBuf });
@@ -155,6 +155,11 @@ async function turn(
             is_error: ev.is_error,
             summary: ev.is_error ? ev.content : `${ev.content.length} chars`,
           });
+          // The bridge refuses calls past the budget; once one is reported, end the stream.
+          if (++nativeCalls > maxNative) {
+            limited = "used its tool-call budget";
+            limit.abort();
+          }
         } else if (ev.type === "tool_call") {
           if (textBuf) parts.push({ type: "text", text: textBuf });
           textBuf = "";

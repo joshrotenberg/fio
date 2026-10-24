@@ -227,8 +227,37 @@ describe("native tool budget", () => {
       () => {},
     );
     const results = store.list().flatMap((m) => m.parts.filter((p) => p.type === "tool_result"));
-    expect(results).toHaveLength(3);
+    // The call that went over is reported by the bridge as refused, and recorded as such.
+    expect(results).toHaveLength(4);
     expect(JSON.stringify(last.parts)).toContain("tool-call budget");
+  });
+
+  it("passes on a cancellation that happened while the prompt was prepared", async () => {
+    const store = new Store(":memory:");
+    const ctl = new AbortController();
+    let seen: boolean | undefined;
+    const provider = {
+      ...cycles(0),
+      async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
+        seen = req.signal?.aborted;
+        yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
+      },
+    };
+    await runCapo(
+      {
+        provider,
+        tools: [echo],
+        store,
+        system: async () => {
+          ctl.abort();
+          return "s";
+        },
+      },
+      "go",
+      () => {},
+      ctl.signal,
+    );
+    expect(seen).toBe(true);
   });
 
   it("stops a stream that runs past its deadline", async () => {

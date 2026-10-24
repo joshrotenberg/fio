@@ -524,6 +524,34 @@ describe("stale proposals", () => {
     expect(w.proposals()).toHaveLength(1);
   });
 
+  it("keeps a proposal whose issue is open but outside the dashboard window", async () => {
+    const db = new DatabaseSync(":memory:");
+    const issue = (n: number) => ({
+      number: n,
+      title: "feat: z",
+      url: "u",
+      author: "josh",
+      labels: ["p2"],
+      linked_prs: [],
+      updated_at: "",
+    });
+    const gh = new FakeGitHub([], {
+      "/repos/josh/fio/issues/1": { state: "open" },
+      "/repos/josh/fio/issues/2": { state: "closed" },
+    });
+    const w = new Watch(db, new JobStore(db), "josh", { github: gh });
+    await w.tick(dash([repo("fio", { issues: [issue(1), issue(2)] })]), 1000);
+    expect(w.proposals()).toHaveLength(2);
+    // Both left the window; only issue 2 is actually closed.
+    await w.tick(dash([repo("fio", { issues: [issue(3)] })]), 2000);
+    expect(
+      w
+        .proposals()
+        .map((p) => p.number)
+        .sort(),
+    ).toEqual([1, 3]);
+  });
+
   it("lists every open proposal and resolves prefixes beyond any window", () => {
     const db = new DatabaseSync(":memory:");
     const w = new Watch(db, new JobStore(db), "josh");

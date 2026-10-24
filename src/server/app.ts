@@ -14,7 +14,7 @@ import {
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
-import { runCapo } from "./agents/capo.ts";
+import { nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
@@ -81,7 +81,10 @@ function setAuthCookie(c: Context, token: string) {
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
   // Turns in progress, for a transport that runs this turn's tools natively through the bridge.
-  const turns = new Map<string, { tools: Tool[]; emit: (e: ChatEvent) => void }>();
+  const turns = new Map<
+    string,
+    { tools: Tool[]; emit: (e: ChatEvent) => void; calls: number; maxCalls: number }
+  >();
 
   const readTools = [
     ...githubTools(o.github, o.dashboard),
@@ -240,7 +243,8 @@ export function createApp(store: Store, o: AppOptions) {
         }),
       ];
       const turnId = randomUUID();
-      turns.set(turnId, { tools, emit });
+      const maxCalls = nativeCallBudget();
+      turns.set(turnId, { tools, emit, calls: 0, maxCalls });
       try {
         await runCapo(
           {
@@ -249,6 +253,7 @@ export function createApp(store: Store, o: AppOptions) {
             bridge: o.selfUrl
               ? { url: `${o.selfUrl}/api/turns/${turnId}`, token: o.token }
               : undefined,
+            maxNativeCalls: maxCalls,
             store,
             contextBudget,
             system: async (text) =>
@@ -373,6 +378,12 @@ export function createApp(store: Store, o: AppOptions) {
       .object({ input: z.record(z.string(), z.unknown()).default({}) })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
+    // Reserve the call before it runs, so a call past the budget has no side effects.
+    if (++t.calls > t.maxCalls)
+      return c.json({
+        content: "tool-call budget for this turn is used up; answer with what you have",
+        is_error: true,
+      });
     try {
       return c.json({ content: limitResult(await tool.run(body.data.input)), is_error: false });
     } catch (e) {
