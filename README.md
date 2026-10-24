@@ -33,7 +33,11 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   open a pull request, merge one. Each tool call only records a proposal and shows a card;
   Confirm runs the write and notes the result in the conversation, Dismiss records the
   decline. A merge proposal pins the head it was made against, so GitHub refuses it if the
-  branch moved.
+  branch moved. Merges read the PR's mergeability fresh first, in the chat and in the watch
+  loop: a PR that conflicts or that GitHub has not computed yet never reaches the merge call.
+  In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
+  attempt, a moved head retires the merge proposal, and the GitHub status and message of a
+  failed attempt show on the Watch card and in `list_work`.
 - The repo list from the chat: `add_repo` and `remove_repo` propose a card the same way, and
   the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
   the database is created; after that the table is the list. A worker reads the list when it
@@ -47,6 +51,9 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
   the conversation or reported by workers, grouped by status with links and check results.
+- Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
+  provider configuration and observed calls, and downloads of files under `data/outputs`.
+  Both panels fit the phone and desktop dashboard.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
@@ -154,6 +161,35 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
+On the Mac, install a launchd user agent from a persistent checkout with `npm install`
+already run. Use a clean `main` checkout for self-update, rather than a job worktree. Stop
+any worker started by hand first so it does not compete with the agent:
+
+```sh
+FIO_URL=https://<capo-url> bb worker install
+bb worker status
+tail -f ~/Library/Logs/fio-worker.log
+bb worker uninstall
+```
+
+Without bb, run `scripts/install-mac-worker.sh install|uninstall|status`. Installation writes
+`~/Library/LaunchAgents/com.joshrotenberg.fio-worker.plist` and starts it in the current
+user's login session, without sudo. It starts again at login after a reboot and restarts
+after any exit, including a self-update. The Mac must be awake and the user logged in;
+the worker reconnects when the capo sleeps or the network drops.
+
+The installer saves `FIO_URL` (default `http://localhost:8080`, or the bb target), `FIO_TOKEN`
+(otherwise read from this checkout's `fio.token`, then `FIO_DATA/fio.token`), and
+`FIO_WORKER_JOBS` (default 2). It also saves the installing shell's `PATH`, the resolved Node
+executable, and absolute `FIO_DATA` and `FIO_WORK_DIR` paths, so `gh`, `claude`, `codex`, and
+toolchains remain available outside the shell. Sign those tools in before installing. Both
+stdout and stderr append to `~/Library/Logs/fio-worker.log`; set `FIO_WORKER_LOG` at install
+time to choose another path. The plist is readable only by its owner because it contains the
+token. Re-run install to replace the configuration or refresh paths after changing Node;
+changes to shell variables or the token file do not alter an installed agent. Status shows
+the PID and last exit code without printing the token, and exits 1 when the agent is not
+loaded. Uninstall stops and removes the agent, keeping logs, clones, and caches.
+
 Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
 running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
 commit the worker started from, and the checkout is on `main` with no local changes and
@@ -197,6 +233,19 @@ the person's message is searched so related records land in the prompt. When the
 outgrows the context window, a summary of the earlier part is kept as a record and shown to
 the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
 messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+
+Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
+with their relative path, size, update time, and download link. `GET /api/outputs` returns
+`outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
+Downloads use the app's existing authentication and cannot follow symlinks or leave that
+directory. An absent directory is an empty list. The panel refreshes with the dashboard.
+
+Connectors reads `GET /api/status`. GitHub identity and scopes are cached for one minute;
+`?refresh=1` refreshes them. Scopes are shown as not reported when GitHub omits the OAuth
+scope header, including for fine-grained tokens. Provider `last_call_at`, `last_latency_ms`,
+and `last_error` describe the latest completed call made by this process, including streams
+and structured requests. A successful call clears its error. Observations reset on restart;
+configuration alone does not indicate reachability, and no model calls are made to probe it.
 
 ## Places
 

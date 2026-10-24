@@ -14,7 +14,7 @@ import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
 import { Watch } from "../src/server/watch.ts";
-import type { Build, Status } from "../src/shared/schema.ts";
+import { type Build, Status } from "../src/shared/schema.ts";
 import { deployKind, type Exec } from "../src/worker/kinds/deploy.ts";
 import type { KindContext } from "../src/worker/kinds/types.ts";
 import { done, FakeGitHub, FakeProvider, text } from "./fakes.ts";
@@ -120,6 +120,9 @@ describe("the build in the app", () => {
     const store = new Store(":memory:");
     const jobs = new JobStore(store.db);
     const github = new FakeGitHub([], { [COMPARE]: { ahead_by: 1 } });
+    Object.assign(github, {
+      identity: async () => ({ login: "josh", scopes: ["repo", "read:org"] }),
+    });
     const repos = new RepoList(store.db, ["josh/fio"]);
     const app = createApp(store, {
       token: "",
@@ -141,9 +144,15 @@ describe("the build in the app", () => {
     return { app, provider };
   }
 
-  it("returns it from /api/status", async () => {
+  it("returns build metadata alongside connector identity from /api/status", async () => {
     const { app } = setup();
-    const status = (await (await app.request("/api/status")).json()) as Status;
+    const status = Status.parse(await (await app.request("/api/status")).json());
+    expect(status.github).toEqual({
+      configured: true,
+      login: "josh",
+      scopes: ["repo", "read:org"],
+      error: null,
+    });
     expect(status.build).toMatchObject({ commit: SHA, pr: 56, started_at: 2_000, behind: 1 });
   });
 

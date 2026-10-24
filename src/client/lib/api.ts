@@ -1,5 +1,6 @@
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import type { Outputs } from "../../shared/outputs.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
 
 export class AuthError extends Error {}
@@ -44,6 +45,8 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    /** Why the last attempt did not land, with GitHub's status and message. */
+    error: string | null;
     updated_at: number;
   }[];
 };
@@ -85,7 +88,8 @@ export type RecordHit = {
 
 export const api = {
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
-  status: () => req<Status>("/api/status"),
+  status: (refresh = false) => req<Status>(`/api/status${refresh ? "?refresh=1" : ""}`),
+  outputs: () => req<Outputs>("/api/outputs"),
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),

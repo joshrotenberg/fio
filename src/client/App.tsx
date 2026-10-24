@@ -1,6 +1,7 @@
 import { ArrowLeft, MessageCircle, PanelRightClose } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Changes } from "../shared/changes.ts";
+import type { Outputs } from "../shared/outputs.ts";
 import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Home } from "./components/Home.tsx";
@@ -29,6 +30,7 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [changes, setChanges] = useState<Changes | null>(null);
+  const [outputs, setOutputs] = useState<Outputs | null>(null);
   const [jobs, setJobs] = useState<JobsView | null>(null);
   const [watch, setWatch] = useState<WatchView | null>(null);
   const [actions, setActions] = useState<ActionView[]>([]);
@@ -76,19 +78,24 @@ export function App() {
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true);
     try {
-      const [s, d, j, w, a, c] = await Promise.all([
-        api.status(),
+      const [s, d, j, w, a, c, files] = await Promise.all([
+        api.status(refresh),
         api.repos(refresh),
         api.jobs(),
         api.watch(),
         api.actions(),
         api.changes(refresh),
+        api.outputs().catch((e) => {
+          if (e instanceof AuthError) throw e;
+          return { outputs: [], error: e instanceof Error ? e.message : String(e) };
+        }),
       ]);
       setStatus(s);
       setDashboard(d);
       setJobs(j);
       setWatch(w);
       setChanges(c);
+      setOutputs(files);
       const seen = new Set(a.actions.map((x) => x.id));
       setActions([...a.actions, ...a.open.filter((x) => !seen.has(x.id))]);
     } catch (e) {
@@ -160,6 +167,7 @@ export function App() {
             status={status}
             dashboard={dashboard}
             changes={changes}
+            outputs={outputs}
             jobs={jobs}
             watch={watch}
             actions={actions}

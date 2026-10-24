@@ -387,8 +387,8 @@ describe("Providers registry", () => {
     });
     expect(providers.info).toEqual(
       expect.arrayContaining([
-        { id: "openai", model: "gpt-5", configured: true },
-        { id: "local", model: "qwen3", configured: true },
+        expect.objectContaining({ id: "openai", model: "gpt-5", configured: true }),
+        expect.objectContaining({ id: "local", model: "qwen3", configured: true }),
       ]),
     );
     expect(providers.capo({ FIO_CAPO_PROVIDER: "local" })).toMatchObject({
@@ -397,7 +397,7 @@ describe("Providers registry", () => {
     });
     expect(providers.capo({ FIO_CAPO_PROVIDER: "openai" }).id).toBe("openai");
     const other = providers.withModel("openai", "gpt-other");
-    expect(other).toBeInstanceOf(OpenAICompatibleProvider);
+    expect(other.capabilities).toEqual({ tools: true, json: true });
     expect(other).toMatchObject({ id: "openai", model: "gpt-other" });
   });
 
