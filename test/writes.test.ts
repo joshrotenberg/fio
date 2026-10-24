@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalCard } from "../src/client/components/Chat.tsx";
+import { WriteCard } from "../src/client/components/Home.tsx";
 import type { Action } from "../src/server/actions.ts";
 import { GitHubApi } from "../src/server/github.ts";
 import { encodeRef, performWrite } from "../src/server/writes.ts";
@@ -47,5 +48,41 @@ describe("ProposalCard", () => {
     expect(a).toContain("draft PR");
     expect(b).toContain("feat/b into release");
     expect(b).toContain("ready PR");
+  });
+});
+
+describe("dashboard WriteCard", () => {
+  const base = {
+    id: "1",
+    kind: "comment_on_issue",
+    summary: "Comment on josh/fio#3",
+    input: { repo: "josh/fio", number: 3, body: "Looks good to merge." },
+    status: "proposed",
+    result: null,
+    error: null,
+    created_at: Date.now(),
+    resolved_at: null,
+  };
+
+  it("shows the body that would be published, with Confirm", () => {
+    const html = renderToStaticMarkup(createElement(WriteCard, { action: base }));
+    expect(html).toContain("Looks good to merge.");
+    expect(html).toContain("Confirm");
+  });
+
+  it("keeps a failed write visible with its error and no buttons", () => {
+    const html = renderToStaticMarkup(
+      createElement(WriteCard, {
+        action: {
+          ...base,
+          status: "failed",
+          error: "403 permission denied",
+          resolved_at: Date.now(),
+        },
+      }),
+    );
+    expect(html).toContain("write failed");
+    expect(html).toContain("403 permission denied");
+    expect(html).not.toContain("Confirm");
   });
 });

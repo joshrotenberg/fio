@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { Job } from "../../shared/jobs.ts";
 import type { Dashboard, Status } from "../../shared/schema.ts";
 import { type ActionView, api, type JobsView, type WatchView } from "../lib/api.ts";
+import { proposalBody } from "./Chat.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
 
 /**
@@ -262,6 +263,55 @@ const ACTION_VERB: Record<string, string> = {
   merge_pr: "Merge",
 };
 
+/** A write waiting for confirmation, or one that failed when it ran, with what it would say. */
+export function WriteCard({
+  action: a,
+  busy = false,
+  run = async () => {},
+}: {
+  action: ActionView;
+  busy?: boolean;
+  run?: (key: string, f: () => Promise<unknown>) => Promise<void>;
+}) {
+  const repo = String(a.input.repo ?? "fio");
+  const failed = a.status === "failed";
+  const body = proposalBody(a.input);
+  return (
+    <Item
+      repo={repo}
+      icon={
+        failed ? (
+          <AlertTriangle size={14} className="text-bad" />
+        ) : (
+          <CircleDot size={14} className="text-brand" />
+        )
+      }
+      title={a.summary}
+      detail={
+        failed
+          ? `write failed, ${relativeTime(a.resolved_at ?? a.created_at)}: ${a.error ?? "unknown error"}`
+          : `write waiting for confirmation, ${relativeTime(a.created_at)}`
+      }
+    >
+      {body && <p className="basis-full whitespace-pre-wrap text-xs text-muted">{body}</p>}
+      {!failed && (
+        <>
+          <Button
+            primary
+            disabled={busy}
+            onClick={() => void run(a.id, () => api.action(a.id, "confirm"))}
+          >
+            Confirm
+          </Button>
+          <Button disabled={busy} onClick={() => void run(a.id, () => api.action(a.id, "dismiss"))}>
+            Dismiss
+          </Button>
+        </>
+      )}
+    </Item>
+  );
+}
+
 type Need = {
   key: string;
   repo: string;
@@ -297,35 +347,16 @@ function NeedsYou({
     }
   };
   const all: Need[] = [];
-  for (const a of actions.filter((x) => x.status === "proposed")) {
+  const recentFailed = (x: ActionView) =>
+    x.status === "failed" && (x.resolved_at ?? x.created_at) > Date.now() - DAY;
+  for (const a of actions.filter((x) => x.status === "proposed" || recentFailed(x))) {
     const repo = String(a.input.repo ?? "fio");
     all.push({
       key: a.id,
       repo,
-      at: a.created_at,
+      at: a.resolved_at ?? a.created_at,
       kind: "writes",
-      node: (
-        <Item
-          repo={repo}
-          icon={<CircleDot size={14} className="text-brand" />}
-          title={a.summary}
-          detail={`write waiting for confirmation, ${relativeTime(a.created_at)}`}
-        >
-          <Button
-            primary
-            disabled={busy === a.id}
-            onClick={() => void run(a.id, () => api.action(a.id, "confirm"))}
-          >
-            Confirm
-          </Button>
-          <Button
-            disabled={busy === a.id}
-            onClick={() => void run(a.id, () => api.action(a.id, "dismiss"))}
-          >
-            Dismiss
-          </Button>
-        </Item>
-      ),
+      node: <WriteCard action={a} busy={busy === a.id} run={run} />,
     });
   }
   for (const j of jobs?.jobs ?? []) {

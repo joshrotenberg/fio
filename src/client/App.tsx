@@ -38,6 +38,8 @@ export function App() {
     } catch {}
     return window.matchMedia("(min-width: 1280px)").matches;
   });
+  // Bumped after a write is resolved from the dashboard, so the chat reloads its cards and messages.
+  const [chatSync, setChatSync] = useState(0);
   const [prefill, setPrefill] = useState<{ text: string } | undefined>();
   // "Since you were here": the previous visit, read once; this visit is saved on leaving.
   const [lastVisit] = useState(() => {
@@ -140,7 +142,10 @@ export function App() {
             watch={watch}
             actions={actions}
             lastVisit={lastVisit}
-            onChange={() => void load()}
+            onChange={() => {
+              void load();
+              setChatSync((k) => k + 1);
+            }}
             onRefresh={() => void load(true)}
             refreshing={refreshing}
             onDiscuss={discuss}
@@ -177,7 +182,12 @@ export function App() {
             <PanelRightClose size={18} />
           </button>
         </header>
-        <Chat onTurnEnd={() => void load()} prefill={prefill} />
+        <Chat
+          onTurnEnd={() => void load()}
+          prefill={prefill}
+          visible={chatOpen}
+          syncKey={chatSync}
+        />
       </aside>
     </div>
   );
