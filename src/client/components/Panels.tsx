@@ -6,24 +6,10 @@ import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
-/** The status column: facts about where things stand, modeled on the Claude Code sidebar. */
-export function Panels({
-  status,
-  dashboard,
-  jobs,
-  watch,
-  onRefresh,
-  refreshing,
-}: {
-  status: Status | null;
-  dashboard: Dashboard | null;
-  jobs: JobsView | null;
-  watch: WatchView | null;
-  onRefresh: () => void;
-  refreshing: boolean;
-}) {
+/** Facts about the running environment and conversation. */
+export function EnvironmentPanels({ status }: { status: Status | null }) {
   return (
-    <div className="flex flex-col gap-3 p-3">
+    <>
       <Panel title="Environment">
         {status ? (
           <Rows
@@ -65,6 +51,28 @@ export function Panels({
           <Muted>Loading</Muted>
         )}
       </Panel>
+    </>
+  );
+}
+
+/** Repository activity and worker results, modeled on the Claude Code sidebar. */
+export function ActivityPanels({
+  status,
+  dashboard,
+  jobs,
+  watch,
+  onRefresh,
+  refreshing,
+}: {
+  status: Status | null;
+  dashboard: Dashboard | null;
+  jobs: JobsView | null;
+  watch: WatchView | null;
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
+  return (
+    <>
       <Panel
         title="Repos"
         action={
@@ -98,7 +106,7 @@ export function Panels({
           <Muted>Loading</Muted>
         )}
       </Panel>
-    </div>
+    </>
   );
 }
 
