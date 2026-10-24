@@ -238,7 +238,7 @@ describe("native call budget at the endpoint", () => {
             type: "tool_done",
             id: `t${i}`,
             name: "enqueue_job",
-            input: {},
+            input: { project: "josh/fio", kind: "shell", input: { command: "true" } },
             content: res.content,
             is_error: res.is_error,
           };
@@ -279,5 +279,86 @@ describe("native call budget at the endpoint", () => {
       .flatMap((m) => m.parts.filter((p) => p.type === "tool_call" && p.name === "enqueue_job"));
     // Every executed call is in the transcript, plus the first refused one that ended the stream.
     expect(recorded.length).toBe(budget + 1);
+  });
+});
+
+const mkApp = (capo: Provider) => {
+  const store = new Store(":memory:");
+  const jobs = new JobStore(store.db);
+  const github = new FakeGitHub([repo("fio")]);
+  const app = createApp(store, {
+    token: "t",
+    selfUrl: "http://capo",
+    capo,
+    providers: [],
+    github,
+    dashboard: new DashboardCache(github, () => ["josh/fio"]),
+    repos: new RepoList(store.db, ["josh/fio"]),
+    jobs,
+    watch: new Watch(store.db, jobs, "josh"),
+    actions: new ActionStore(store.db),
+    records: new RecordStore(store.db),
+    summarizeEvery: 0,
+  });
+  return { app, store, jobs };
+};
+
+describe("executed calls survive transport failure", () => {
+  it("records a call the endpoint ran when the stream fails before reporting it", async () => {
+    const ref: { app?: ReturnType<typeof createApp> } = {};
+    const capo: Provider = {
+      id: "native",
+      model: "m",
+      capabilities: { tools: true, json: false },
+      async *stream(req) {
+        const base = req.bridge?.url.replace("http://capo", "");
+        await ref.app?.request(`${base}/tools/enqueue_job`, {
+          method: "POST",
+          headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            input: { project: "josh/fio", kind: "shell", input: { command: "true" } },
+          }),
+        });
+        yield { type: "text", text: "working" };
+        throw new ProviderError("native", "claude exited");
+      },
+      async json() {
+        throw new Error("no");
+      },
+    };
+    const { app, store, jobs } = mkApp(capo);
+    ref.app = app;
+    await (
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "queue one" }),
+      })
+    ).text();
+    expect(jobs.list().length).toBe(1);
+    const parts = store.list().flatMap((m) => m.parts);
+    expect(parts.filter((p) => p.type === "tool_call" && p.name === "enqueue_job").length).toBe(1);
+    expect(parts.filter((p) => p.type === "tool_result" && p.name === "enqueue_job").length).toBe(
+      1,
+    );
+  });
+});
+
+describe("cancellation before the process starts", () => {
+  it("does not spawn claude when the signal is already aborted", async () => {
+    const p = new ClaudeCodeProvider({ command: "fio-no-such-binary" });
+    const ctl = new AbortController();
+    ctl.abort();
+    const events: StreamEvent["type"][] = [];
+    // A spawn would fail with a ProviderError; an aborted signal ends the stream quietly.
+    for await (const ev of p.stream({
+      system: "s",
+      messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
+      tools: [{ name: "t", description: "d", input_schema: { type: "object" } }],
+      bridge: { url: "http://x", token: "t" },
+      signal: ctl.signal,
+    }))
+      events.push(ev.type);
+    expect(events).toEqual(["done"]);
   });
 });

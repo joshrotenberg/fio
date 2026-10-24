@@ -14,7 +14,7 @@ import {
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
-import { nativeCallBudget, runCapo } from "./agents/capo.ts";
+import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
@@ -83,7 +83,13 @@ export function createApp(store: Store, o: AppOptions) {
   // Turns in progress, for a transport that runs this turn's tools natively through the bridge.
   const turns = new Map<
     string,
-    { tools: Tool[]; emit: (e: ChatEvent) => void; calls: number; maxCalls: number }
+    {
+      tools: Tool[];
+      emit: (e: ChatEvent) => void;
+      calls: number;
+      maxCalls: number;
+      executed: ExecutedCall[];
+    }
   >();
 
   const readTools = [
@@ -244,7 +250,8 @@ export function createApp(store: Store, o: AppOptions) {
       ];
       const turnId = randomUUID();
       const maxCalls = nativeCallBudget();
-      turns.set(turnId, { tools, emit, calls: 0, maxCalls });
+      const executed: ExecutedCall[] = [];
+      turns.set(turnId, { tools, emit, calls: 0, maxCalls, executed });
       try {
         await runCapo(
           {
@@ -254,6 +261,7 @@ export function createApp(store: Store, o: AppOptions) {
               ? { url: `${o.selfUrl}/api/turns/${turnId}`, token: o.token }
               : undefined,
             maxNativeCalls: maxCalls,
+            executed,
             store,
             contextBudget,
             system: async (text) =>
@@ -384,11 +392,17 @@ export function createApp(store: Store, o: AppOptions) {
         content: "tool-call budget for this turn is used up; answer with what you have",
         is_error: true,
       });
+    // The ledger keeps what ran, so the capo records it even if the stream never reports it.
+    let content: string;
+    let is_error = false;
     try {
-      return c.json({ content: limitResult(await tool.run(body.data.input)), is_error: false });
+      content = limitResult(await tool.run(body.data.input));
     } catch (e) {
-      return c.json({ content: e instanceof Error ? e.message : String(e), is_error: true });
+      content = e instanceof Error ? e.message : String(e);
+      is_error = true;
     }
+    t.executed.push({ name: tool.spec.name, input: body.data.input, content, is_error });
+    return c.json({ content, is_error });
   });
 
   app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));

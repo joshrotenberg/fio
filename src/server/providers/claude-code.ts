@@ -70,6 +70,11 @@ export class ClaudeCodeProvider implements Provider {
       yield* this.toolTurn(req, req.tools);
       return;
     }
+    // Cancelled before the process starts: the abort event has already fired.
+    if (req.signal?.aborted) {
+      yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
+      return;
+    }
     const prompt = renderConversation(req.messages);
     const native = Boolean(req.tools?.length && req.bridge);
     const args = [

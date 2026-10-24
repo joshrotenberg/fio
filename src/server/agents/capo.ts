@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   type ChatEvent,
   type ChatRequest,
@@ -25,6 +27,20 @@ export type CapoDeps = {
   maxNativeCalls?: number;
   /** Milliseconds one model call may run before it is stopped. Default ten minutes. */
   streamTimeoutMs?: number;
+  /**
+   * Calls the bridge endpoint has run for this turn, appended as they finish. The capo records
+   * each one, matching the transport's own report of it, so an executed call is never lost
+   * when the stream fails or is stopped before the report arrives.
+   */
+  executed?: ExecutedCall[];
+};
+
+export type ExecutedCall = {
+  name: string;
+  input: Record<string, unknown>;
+  content: string;
+  is_error: boolean;
+  recorded?: boolean;
 };
 
 const QUOTE_LIMIT = 300;
@@ -83,6 +99,7 @@ async function turn(
   const tools = provider.capabilities.tools ? deps.tools : [];
   const byName = new Map(tools.map((t) => [t.spec.name, t]));
   const system = await deps.system(text);
+  if (signal?.aborted) throw new Error("aborted");
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
 
   for (let round = 0; ; round++) {
@@ -112,6 +129,33 @@ async function turn(
     );
     let limited = "";
     let nativeCalls = 0;
+    // Close the assistant message so far, then record a call and its result as the
+    // conversation would have them, and carry on in a fresh message.
+    const recordNative = (
+      id: string,
+      name: string,
+      input: Record<string, unknown>,
+      content: string,
+      is_error: boolean,
+    ) => {
+      if (textBuf) parts.push({ type: "text", text: textBuf });
+      textBuf = "";
+      parts.push({ type: "tool_call", id, name, input });
+      emit({ type: "tool_call", id, name, input });
+      const partial = store.add("assistant", parts.splice(0), {
+        provider: provider.id,
+        model: provider.model,
+      });
+      emit({ type: "assistant", message: partial });
+      store.add("user", [{ type: "tool_result", call_id: id, name, content, is_error }]);
+      emit({
+        type: "tool_result",
+        call_id: id,
+        name,
+        is_error,
+        summary: is_error ? content : `${content.length} chars`,
+      });
+    };
     const maxNative = deps.maxNativeCalls ?? nativeCallBudget(maxRounds);
     try {
       for await (const ev of provider.stream({
@@ -128,33 +172,13 @@ async function turn(
           progress(roundText);
           emit(ev);
         } else if (ev.type === "tool_done") {
-          // The transport ran it already: close the assistant message so far, record call and
-          // result as the conversation would have them, and carry on in a fresh message.
-          if (textBuf) parts.push({ type: "text", text: textBuf });
-          textBuf = "";
-          parts.push({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-          emit({ type: "tool_call", id: ev.id, name: ev.name, input: ev.input });
-          const partial = store.add("assistant", parts.splice(0), {
-            provider: provider.id,
-            model: provider.model,
-          });
-          emit({ type: "assistant", message: partial });
-          store.add("user", [
-            {
-              type: "tool_result",
-              call_id: ev.id,
-              name: ev.name,
-              content: ev.content,
-              is_error: ev.is_error,
-            },
-          ]);
-          emit({
-            type: "tool_result",
-            call_id: ev.id,
-            name: ev.name,
-            is_error: ev.is_error,
-            summary: ev.is_error ? ev.content : `${ev.content.length} chars`,
-          });
+          // The transport ran it already: record call and result, unless the ledger did.
+          const key = JSON.stringify(ev.input);
+          const seen = deps.executed?.find(
+            (x) => !x.recorded && x.name === ev.name && JSON.stringify(x.input) === key,
+          );
+          if (seen) seen.recorded = true;
+          recordNative(ev.id, ev.name, ev.input, ev.content, ev.is_error);
           // The bridge refuses calls past the budget; once one is reported, end the stream.
           if (++nativeCalls > maxNative) {
             limited = "used its tool-call budget";
@@ -171,6 +195,12 @@ async function turn(
         }
       }
     } finally {
+      // Calls that ran but were never reported by the stream (it failed, or was stopped).
+      for (const x of deps.executed ?? []) {
+        if (x.recorded) continue;
+        x.recorded = true;
+        recordNative(`cc-${randomUUID().slice(0, 8)}`, x.name, x.input, x.content, x.is_error);
+      }
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
     }

@@ -232,14 +232,14 @@ describe("native tool budget", () => {
     expect(JSON.stringify(last.parts)).toContain("tool-call budget");
   });
 
-  it("passes on a cancellation that happened while the prompt was prepared", async () => {
+  it("does not start the provider after a cancellation while the prompt was prepared", async () => {
     const store = new Store(":memory:");
     const ctl = new AbortController();
-    let seen: boolean | undefined;
+    let started = false;
     const provider = {
       ...cycles(0),
-      async *stream(req: StreamRequest): AsyncIterable<StreamEvent> {
-        seen = req.signal?.aborted;
+      async *stream(_req: StreamRequest): AsyncIterable<StreamEvent> {
+        started = true;
         yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
       },
     };
@@ -257,7 +257,7 @@ describe("native tool budget", () => {
       () => {},
       ctl.signal,
     );
-    expect(seen).toBe(true);
+    expect(started).toBe(false);
   });
 
   it("stops a stream that runs past its deadline", async () => {
