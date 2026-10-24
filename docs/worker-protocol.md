@@ -24,22 +24,24 @@ worker; workers pull.
 }
 ```
 
-- The capo records the declaration (this is the heartbeat), picks the oldest queued job whose
-  `kind` the worker lists and whose `needs` the declaration satisfies, marks it running for
+- The capo records the declaration (this is the worker heartbeat), picks the oldest queued
+  job whose `kind` the worker lists and whose `needs` the declaration satisfies, marks it running for
   this worker, and returns `{"job": ...}`. With nothing to give it holds the request open up
   to `wait_ms` and returns `{"job": null}`.
-- `place` is `local` or `sprite`. A `sprite` worker leaves a job a live `local` worker could
-  run until the job has waited past the capo's patience window; jobs with `needs.isolation`
-  go only to `sprite` workers.
+- `place` is `local` or `sprite`. A `sprite` worker leaves a job a live `local` worker with
+  a free slot (`running < max_jobs`) could run until the job has waited past the capo's
+  patience window. That local worker must list the job's kind and satisfy its needs; jobs
+  with `needs.isolation` go only to `sprite` workers.
 - `credentials`, `repos` and `tools` are matched by name against the job's `needs`. A worker
   listing `mise` in `tools` is treated as able to install any tool.
 - A worker at capacity still claims with `wait_ms: 0` so its row stays fresh; a worker not
-  heard from for 90 seconds is not live, and its running jobs are requeued after 120 seconds
-  without a heartbeat.
+  heard from for 90 seconds is not live. Claims refresh worker liveness, not the heartbeats
+  of its running jobs.
 
 ## Events
 
-`POST /api/jobs/{job id}/events` with `{"events": [...]}`, each event one of:
+`POST /api/jobs/{job id}/events` with `{"events": [...]}`, at most 500 events per batch,
+each event one of:
 
 ```json
 { "type": "status",   "text": "claude in /path (--model opus --effort high)", "data": {} }
@@ -48,12 +50,19 @@ worker; workers pull.
 { "type": "usage",    "text": "", "data": { "provider": "codex", "model": "default", "input_tokens": 1, "output_tokens": 1 } }
 ```
 
-An empty batch is a heartbeat for a quiet job. Events show in the Jobs panel and are kept.
+Claiming a job sets its initial heartbeat. Each events post refreshes that job's heartbeat;
+an empty batch is enough for a quiet job. Post events for each running job before 120 seconds
+pass without one (the default timeout), or it can be requeued even while the worker keeps
+claiming. The reference worker sends a heartbeat every 30 seconds. Requeueing happens lazily
+when any worker claims, so another worker can then claim and run the job. Events show in the
+Jobs panel and are kept.
 
 ## Finish
 
 `POST /api/jobs/{job id}/finish` with either `{"error": "what went wrong"}` or
-`{"result": report}`, where the report is the same shape for every kind:
+`{"result": report}`. The `error` string must be non-empty. Finish returns 409 if the job
+is no longer `running`, including when it has been cancelled or requeued. The report is the
+same shape for every kind:
 
 ```json
 {
@@ -75,8 +84,10 @@ An empty batch is a heartbeat for a quiet job. Events show in the Jobs panel and
 }
 ```
 
-`attention` kinds are `question`, `approval`, `choice` and `discuss`. Two conventions ride on
-`done`: a review job puts `VERDICT: approve` or `VERDICT: changes` on its first line, and a
+Each `attention` item requires an `id`, which should be unique within the job because
+`POST /api/jobs/{job id}/answer` matches items by it. `attention` kinds are `question`,
+`approval`, `choice` and `discuss`. Two conventions ride on `done`: a review job puts
+`VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
 
 ## What the capo expects of a worker
