@@ -13,7 +13,11 @@ export interface GitHub {
   post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T>;
   /** Any other write (PUT, PATCH, DELETE). Only called after a confirmed or decided action. */
   request<T = unknown>(method: string, path: string, body?: Record<string, unknown>): Promise<T>;
-  graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T>;
+  graphql<T>(
+    query: string,
+    variables?: Record<string, unknown>,
+    options?: { allowNotFound?: boolean },
+  ): Promise<T>;
 }
 
 export class GitHubError extends Error {}
@@ -149,15 +153,29 @@ export class GitHubApi implements GitHub {
     return (await res.json()) as T;
   }
 
-  async graphql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+  async graphql<T>(
+    query: string,
+    variables: Record<string, unknown> = {},
+    options: { allowNotFound?: boolean } = {},
+  ): Promise<T> {
     const res = await fetch("https://api.github.com/graphql", {
       method: "POST",
       headers: { ...this.headers(), "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
     });
     if (!res.ok) throw new GitHubError(`GitHub GraphQL ${res.status}`);
-    const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
-    if (body.errors?.length) throw new GitHubError(body.errors.map((e) => e.message).join("; "));
+    const body = (await res.json()) as {
+      data?: T;
+      errors?: { message: string; type?: string; path?: (string | number)[] }[];
+    };
+    // Opt-in for reference batches: GitHub returns null at a NOT_FOUND path while
+    // keeping unrelated aliases usable. Other callers and errors remain strict.
+    if (
+      body.errors?.length &&
+      !(options.allowNotFound && body.errors.every((e) => e.type === "NOT_FOUND" && e.path?.length))
+    ) {
+      throw new GitHubError(body.errors.map((e) => e.message).join("; "));
+    }
     if (!body.data) throw new GitHubError("GitHub GraphQL returned no data");
     return body.data;
   }
@@ -245,7 +263,7 @@ function reviewOf(s: string | null): PullSummary["review"] {
   }
 }
 
-function checkState(s: string | undefined): CheckState {
+export function checkState(s: string | undefined): CheckState {
   switch (s) {
     case "SUCCESS":
       return "success";

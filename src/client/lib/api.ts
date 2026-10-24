@@ -1,3 +1,4 @@
+import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
 
@@ -88,6 +89,7 @@ export const api = {
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
+  changes: (refresh = false) => req<Changes>(`/api/changes${refresh ? "?refresh=1" : ""}`),
   jobs: () =>
     req<{
       jobs: Job[];

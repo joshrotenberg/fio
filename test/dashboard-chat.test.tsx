@@ -105,6 +105,8 @@ beforeEach(() => {
       if (path === "/api/repos") return Response.json(dashboard);
       if (path.startsWith("/api/jobs")) return Response.json(jobs);
       if (path === "/api/watch") return Response.json(watch);
+      if (path.startsWith("/api/changes"))
+        return Response.json({ changes: [], fetched_at: Date.now() });
       if (path === "/api/actions") return Response.json({ actions, open: [] });
       if (path.startsWith("/api/messages")) return Response.json({ messages });
       throw new Error(`Unexpected request: ${path}`);

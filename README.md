@@ -39,14 +39,26 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   the database is created; after that the table is the list. A worker reads the list when it
   starts, so a running worker picks up an added repo on its next restart.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
-  counts, last push) from the GitHub GraphQL API.
+  counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
+  the conversation or reported by workers, grouped by status with links and check results.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
-  desktops put Environment and Context on the left, and Repos, Records, Watch, and Jobs on
-  the right. Each desktop sidebar scrolls independently of the chat.
+  desktops put Environment and Context on the left, and Repos, Records, Changes, Watch, and
+  Jobs on the right. Each desktop sidebar scrolls independently of the chat.
 
 The rest is in the issues.
+
+Changes recognizes GitHub PR and commit URLs, `owner/name#123` PR references, and
+`owner/name@abcdef1` commit references. Number references that resolve to issues are excluded.
+PR numbers must be between 1 and 2147483647, GitHub's GraphQL integer limit.
+It also captures PR-specific tool calls and worker reports, including PR and commit artifacts.
+References persist in SQLite, including after a PR is merged or closed; existing messages and
+reports are indexed on startup. The panel polls with the other panels, shares a one-minute
+GitHub cache, and has a refresh button. If GitHub is unavailable, it keeps the stored state and
+shows the refresh error. `GET /api/changes` returns `changes`, `fetched_at`, and `error`;
+`?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output, including reviews, and
+`human` for conversation references.
 
 ## Stack
 

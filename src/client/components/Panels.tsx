@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import type { Change, Changes } from "../../shared/changes.ts";
 import type { Dashboard, ItemContext, RepoStatus, Status } from "../../shared/schema.ts";
 import type { JobsView, WatchView } from "../lib/api.ts";
 import { pullContext, repoContext } from "../lib/discussion.ts";
@@ -61,6 +62,7 @@ export function EnvironmentPanels({ status }: { status: Status | null }) {
 export function ActivityPanels({
   status,
   dashboard,
+  changes,
   jobs,
   watch,
   onRefresh,
@@ -68,6 +70,7 @@ export function ActivityPanels({
 }: {
   status: Status | null;
   dashboard: Dashboard | null;
+  changes: Changes | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   onRefresh: () => void;
@@ -93,6 +96,22 @@ export function ActivityPanels({
       <Panel title="Records">
         {status ? <RecordsPanel total={status.records} /> : <Muted>Loading</Muted>}
       </Panel>
+      <Panel
+        title="Changes"
+        action={
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={refreshing}
+            aria-label="Refresh changes"
+            className="rounded p-1 text-muted hover:text-ink"
+          >
+            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
+          </button>
+        }
+      >
+        {changes ? <ChangesPanel view={changes} /> : <Muted>Loading</Muted>}
+      </Panel>
       <Panel title="Watch">
         {watch ? <WatchPanel view={watch} onChange={onRefresh} /> : <Muted>Loading</Muted>}
       </Panel>
@@ -109,6 +128,59 @@ export function ActivityPanels({
         )}
       </Panel>
     </>
+  );
+}
+
+export function ChangesPanel({ view }: { view: Changes }) {
+  const groups: [Change["state"], string][] = [
+    ["draft", "Draft"],
+    ["open", "Open"],
+    ["merged", "Merged"],
+    ["closed", "Closed"],
+    ["committed", "Commits"],
+    ["unknown", "Awaiting GitHub"],
+  ];
+  return (
+    <div className="flex flex-col gap-2">
+      {view.error && <p className="text-xs text-wait">Refresh unavailable: {view.error}</p>}
+      {!view.changes.length && <Muted>No changes referenced yet</Muted>}
+      {groups.map(([state, label]) => {
+        const changes = view.changes.filter((c) => c.state === state);
+        if (!changes.length) return null;
+        return (
+          <div key={state} className="flex flex-col gap-1">
+            <h3 className="text-xs font-medium text-muted">
+              {label} · {changes.length}
+            </h3>
+            {changes.map((c) => (
+              <a
+                key={`${c.repo}/${c.kind}/${c.ref}`}
+                href={c.url}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-start gap-2 text-xs hover:underline"
+              >
+                <span className="pt-1">
+                  <CheckDot state={c.state === "unknown" ? "unknown" : c.checks} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{c.title}</span>
+                  <span className="block truncate text-muted">
+                    {c.repo}
+                    {c.kind === "pull" ? `#${c.number}` : `@${c.ref.slice(0, 7)}`} · {c.created_by}
+                  </span>
+                  <span className="text-muted">
+                    {c.state === "unknown" ? "checks unknown" : CHECK_LABELS[c.checks]}
+                    {c.updated_at && ` · ${relativeTime(Date.parse(c.updated_at))}`}
+                  </span>
+                </span>
+              </a>
+            ))}
+          </div>
+        );
+      })}
+      <p className="text-xs text-muted">Fetched {relativeTime(view.fetched_at)}</p>
+    </div>
   );
 }
 
@@ -193,14 +265,23 @@ function Repo({
   );
 }
 
-function CheckDot({ state }: { state: RepoStatus["pulls"][number]["checks"] }) {
-  const color = { success: "bg-ok", failure: "bg-bad", pending: "bg-wait", none: "bg-line" }[state];
-  const label = {
-    success: "checks passed",
-    failure: "checks failed",
-    pending: "checks running",
-    none: "no checks",
+const CHECK_LABELS = {
+  success: "checks passed",
+  failure: "checks failed",
+  pending: "checks running",
+  none: "no checks",
+  unknown: "checks unknown",
+};
+
+function CheckDot({ state }: { state: RepoStatus["pulls"][number]["checks"] | "unknown" }) {
+  const color = {
+    success: "bg-ok",
+    failure: "bg-bad",
+    pending: "bg-wait",
+    none: "bg-line",
+    unknown: "bg-line",
   }[state];
+  const label = CHECK_LABELS[state];
   return (
     <span
       role="img"

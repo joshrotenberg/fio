@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
@@ -17,6 +18,7 @@ import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels
 export function Home({
   status,
   dashboard,
+  changes,
   jobs,
   watch,
   actions,
@@ -28,6 +30,7 @@ export function Home({
 }: {
   status: Status | null;
   dashboard: Dashboard | null;
+  changes: Changes | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   actions: ActionView[];
@@ -97,6 +100,7 @@ export function Home({
           <ActivityPanels
             status={status}
             dashboard={dashboard}
+            changes={changes}
             jobs={jobs}
             watch={watch}
             onRefresh={onRefresh}
