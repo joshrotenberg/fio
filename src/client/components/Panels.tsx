@@ -1,7 +1,9 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import type { Dashboard, RepoStatus, Status } from "../../shared/schema.ts";
+import type { Dashboard, ItemContext, RepoStatus, Status } from "../../shared/schema.ts";
 import type { JobsView, WatchView } from "../lib/api.ts";
+import { pullContext, repoContext } from "../lib/discussion.ts";
+import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
@@ -110,60 +112,77 @@ export function ActivityPanels({
   );
 }
 
-export function Repos({ dashboard }: { dashboard: Dashboard }) {
+export function Repos({
+  dashboard,
+  onDiscuss,
+}: {
+  dashboard: Dashboard;
+  onDiscuss?: (context: ItemContext) => void;
+}) {
   if (dashboard.error && !dashboard.repos.length) return <Muted>{dashboard.error}</Muted>;
   return (
     <div className="flex flex-col gap-2">
       {dashboard.error && <p className="text-xs text-wait">Stale: {dashboard.error}</p>}
       {dashboard.repos.map((r) => (
-        <Repo key={`${r.owner}/${r.name}`} repo={r} />
+        <Repo key={`${r.owner}/${r.name}`} repo={r} onDiscuss={onDiscuss} />
       ))}
       <p className="text-xs text-muted">Fetched {relativeTime(dashboard.fetched_at)}</p>
     </div>
   );
 }
 
-function Repo({ repo }: { repo: RepoStatus }) {
+function Repo({
+  repo,
+  onDiscuss,
+}: {
+  repo: RepoStatus;
+  onDiscuss?: (context: ItemContext) => void;
+}) {
   const [open, setOpen] = useState(true);
+  const icon = open ? <ChevronDown size={14} /> : <ChevronRight size={14} />;
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-1 text-left text-sm"
-      >
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <a
-          href={repo.url}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="font-medium hover:underline"
-        >
+      <div className="flex w-full items-center gap-1 text-left text-sm">
+        {onDiscuss && <ChatAbout onClick={() => onDiscuss(repoContext(repo))}>{icon}</ChatAbout>}
+        <a href={repo.url} target="_blank" rel="noreferrer" className="font-medium hover:underline">
           {repo.name}
         </a>
-        <span className="ml-auto text-xs text-muted">
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-label={`Toggle ${repo.name} details`}
+          aria-expanded={open}
+          className="ml-auto flex items-center gap-1 rounded-md text-xs text-muted hover:text-ink"
+        >
+          {!onDiscuss && icon}
           {repo.pulls.length} PR{repo.pulls.length === 1 ? "" : "s"} · {repo.open_issues} issue
           {repo.open_issues === 1 ? "" : "s"}
-        </span>
-      </button>
+        </button>
+      </div>
       {open && (
         <div className="ml-4 flex flex-col gap-1 py-1">
           {repo.pulls.length === 0 && <Muted>No open pull requests</Muted>}
           {repo.pulls.map((p) => (
-            <a
-              key={p.number}
-              href={p.url}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2 text-xs hover:underline"
-            >
-              <CheckDot state={p.checks} />
-              <span className="truncate">
-                #{p.number} {p.title}
-              </span>
+            <div key={p.number} className="flex items-center gap-2 text-xs">
+              {onDiscuss ? (
+                <ChatAbout onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}>
+                  <CheckDot state={p.checks} />
+                </ChatAbout>
+              ) : (
+                <CheckDot state={p.checks} />
+              )}
+              <a
+                href={p.url}
+                target="_blank"
+                rel="noreferrer"
+                className="min-w-0 truncate hover:underline"
+              >
+                <span className="truncate">
+                  #{p.number} {p.title}
+                </span>
+              </a>
               {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
-            </a>
+            </div>
           ))}
           <span className="text-xs text-muted">
             {repo.default_branch} · pushed {relativeTime(Date.parse(repo.pushed_at))}

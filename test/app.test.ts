@@ -135,6 +135,37 @@ describe("replies", () => {
     const bad = await app.request("/api/chat", post({ text: "about that", reply_to: 999 }));
     expect(bad.status).toBe(400);
   });
+
+  it("persists dashboard context, streams it, and gives it to the capo and records index", async () => {
+    const { app, capo, store, records } = build();
+    const context = {
+      title: "josh/fio#7: feat: thing",
+      text: "Repo: josh/fio\nKind: pull request\nChecks failed\n<https://github.com/josh/fio/pull/7>",
+    };
+    const events = await sse(
+      await app.request("/api/chat", post({ text: "What are our options?", context })),
+    );
+    expect(events[0]?.data).toMatchObject({ message: { context } });
+    const list = await (await app.request("/api/messages")).json();
+    expect(list.messages[0].context).toEqual(context);
+    const prompt = JSON.stringify(capo.requests[0]?.messages);
+    expect(prompt).toContain(context.title);
+    expect(prompt).toContain("Checks failed");
+    expect(prompt).toContain("https://github.com/josh/fio/pull/7");
+    expect(records.search("failed")[0]?.text).toContain(context.title);
+    expect(store.get(1)?.parts).toEqual([{ type: "text", text: "What are our options?" }]);
+  });
+
+  it("rejects malformed or oversized dashboard snapshots before starting a turn", async () => {
+    const { app, store } = build();
+    for (const context of [
+      { title: "", text: "item" },
+      { title: "item", text: "x".repeat(12001) },
+    ]) {
+      expect((await app.request("/api/chat", post({ text: "discuss", context }))).status).toBe(400);
+    }
+    expect(store.count()).toBe(0);
+  });
 });
 
 describe("jobs endpoints", () => {

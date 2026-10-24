@@ -1,9 +1,11 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { Job } from "../../shared/jobs.ts";
-import type { Dashboard, Status } from "../../shared/schema.ts";
+import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
+import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
 import { proposalBody } from "./Chat.tsx";
+import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
 
 /**
@@ -33,8 +35,8 @@ export function Home({
   onChange: () => void;
   onRefresh: () => void;
   refreshing: boolean;
-  /** Open the chat with a message ready to send. */
-  onDiscuss: (text: string) => void;
+  /** Open the chat and start a turn with this item snapshot. */
+  onDiscuss: (context: ItemContext) => void;
 }) {
   const [filter, setFilter] = useStored<Filter>("fio.filter", {
     repo: "all",
@@ -56,12 +58,19 @@ export function Home({
         onDiscuss={onDiscuss}
       />
       {(filter.kind === "all" || filter.kind === "flight") && (
-        <InFlight dashboard={dashboard} jobs={jobs} watch={watch} shown={shown} />
+        <InFlight
+          dashboard={dashboard}
+          jobs={jobs}
+          watch={watch}
+          shown={shown}
+          onDiscuss={onDiscuss}
+        />
       )}
       {filter.kind === "all" && (
         <Section title="Repos">
           {dashboard ? (
             <Repos
+              onDiscuss={onDiscuss}
               dashboard={{
                 ...dashboard,
                 repos: dashboard.repos.filter((r) => shown(`${r.owner}/${r.name}`)),
@@ -73,7 +82,14 @@ export function Home({
         </Section>
       )}
       {(filter.kind === "all" || filter.kind === "lately") && (
-        <Lately jobs={jobs} actions={actions} since={lastVisit} shown={shown} sort={filter.sort} />
+        <Lately
+          jobs={jobs}
+          actions={actions}
+          since={lastVisit}
+          shown={shown}
+          sort={filter.sort}
+          onDiscuss={onDiscuss}
+        />
       )}
       {filter.kind === "all" && (
         <Details>
@@ -269,8 +285,10 @@ export function WriteCard({
   busy = false,
   error,
   run = async () => {},
+  onDiscuss,
 }: {
   action: ActionView;
+  onDiscuss?: (context: ItemContext) => void;
   busy?: boolean;
   /** Why the last confirm or dismiss request did not go through; the buttons stay for a retry. */
   error?: string;
@@ -282,6 +300,7 @@ export function WriteCard({
   return (
     <Item
       repo={repo}
+      onDiscuss={onDiscuss ? () => onDiscuss(actionContext(a)) : undefined}
       icon={
         failed ? (
           <AlertTriangle size={14} className="text-bad" />
@@ -342,7 +361,7 @@ function NeedsYou({
   actions: ActionView[];
   filter: Filter;
   onChange: () => void;
-  onDiscuss: (text: string) => void;
+  onDiscuss: (context: ItemContext) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -369,7 +388,15 @@ function NeedsYou({
       repo,
       at: a.resolved_at ?? a.created_at,
       kind: "writes",
-      node: <WriteCard action={a} busy={busy === a.id} error={errors[a.id]} run={run} />,
+      node: (
+        <WriteCard
+          action={a}
+          busy={busy === a.id}
+          error={errors[a.id]}
+          run={run}
+          onDiscuss={onDiscuss}
+        />
+      ),
     });
   }
   // Unanswered questions are loaded apart from the bounded job history so none age out of view.
@@ -397,20 +424,11 @@ function NeedsYou({
         node: (
           <Item
             repo={j.project}
+            onDiscuss={() => onDiscuss(jobContext(j))}
             icon={<AlertTriangle size={14} className="text-bad" />}
             title={`${j.kind} failed`}
             detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${relativeTime(j.finished_at ?? j.created_at)})`}
-          >
-            <Button
-              onClick={() =>
-                onDiscuss(
-                  `Job ${j.id.slice(0, 8)} (${j.kind} on ${j.project}) failed: ${firstLine(j.error)}. What happened, and what should we do?`,
-                )
-              }
-            >
-              Discuss
-            </Button>
-          </Item>
+          />
         ),
       });
     }
@@ -424,6 +442,7 @@ function NeedsYou({
       node: (
         <Item
           repo={w.repo}
+          onDiscuss={() => onDiscuss(proposalContext(w))}
           icon={<CircleDot size={14} className="text-accent" />}
           title={
             <>
@@ -479,27 +498,6 @@ function NeedsYou({
   );
 }
 
-/** The chat message for discussing an attention item: names the job, repo, report, and item. */
-export function discussText(job: Job, item: { id: string; text: string }): string {
-  const r = job.result;
-  const report = r
-    ? [
-        r.done && `Done: ${r.done}`,
-        r.next && `Next: ${r.next}`,
-        r.blockers && `Blockers: ${r.blockers}`,
-      ]
-        .filter(Boolean)
-        .join("\n")
-    : "";
-  return [
-    `Job ${job.id.slice(0, 8)} (${job.kind} on ${job.project}) raised attention item ${item.id}: ${item.text}`,
-    report && `Its report:\n${report}`,
-    "What should we do?",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-}
-
 function AttentionRow({
   job,
   item,
@@ -509,7 +507,7 @@ function AttentionRow({
   job: Job;
   item: NonNullable<Job["result"]>["attention"][number];
   onChange: () => void;
-  onDiscuss: (text: string) => void;
+  onDiscuss: (context: ItemContext) => void;
 }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -535,6 +533,7 @@ function AttentionRow({
   return (
     <Item
       repo={job.project}
+      onDiscuss={() => onDiscuss(jobContext(job, item))}
       icon={<MessageCircle size={14} className="text-brand" />}
       title={item.text}
       detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
@@ -566,7 +565,7 @@ function AttentionRow({
         </p>
       )}
       {item.kind === "discuss" && (
-        <Button onClick={() => onDiscuss(discussText(job, item))}>Discuss</Button>
+        <Button onClick={() => onDiscuss(jobContext(job, item))}>Discuss</Button>
       )}
     </Item>
   );
@@ -597,11 +596,13 @@ function InFlight({
   jobs,
   watch,
   shown,
+  onDiscuss,
 }: {
   dashboard: Dashboard | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   shown: (repo: string) => boolean;
+  onDiscuss: (context: ItemContext) => void;
 }) {
   const active = (jobs?.jobs ?? []).filter((j) => j.status === "running" || j.status === "queued");
   const pulls = (dashboard?.repos ?? [])
@@ -632,9 +633,11 @@ function InFlight({
         const [label, kind] = step(repo, pull.number);
         return (
           <div key={`${repo}#${pull.number}`} className="flex items-center gap-2 text-sm">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${kind === "now" ? "animate-pulse bg-wait" : kind === "you" ? "bg-brand" : kind === "next" ? "bg-accent" : "bg-line"}`}
-            />
+            <ChatAbout onClick={() => onDiscuss(pullContext(repo, pull, label))}>
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${kind === "now" ? "animate-pulse bg-wait" : kind === "you" ? "bg-brand" : kind === "next" ? "bg-accent" : "bg-line"}`}
+              />
+            </ChatAbout>
             <RepoTag repo={repo} />
             <a
               href={pull.url}
@@ -654,9 +657,11 @@ function InFlight({
       })}
       {otherJobs.map((j) => (
         <div key={j.id} className="flex items-center gap-2 text-sm">
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${j.status === "running" ? "animate-pulse bg-wait" : "bg-line"}`}
-          />
+          <ChatAbout onClick={() => onDiscuss(jobContext(j))}>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${j.status === "running" ? "animate-pulse bg-wait" : "bg-line"}`}
+            />
+          </ChatAbout>
           <RepoTag repo={j.project} />
           <span className="min-w-0 truncate">
             <span className="font-mono text-xs">{j.harness ?? j.kind}</span> {jobLabel(j)}
@@ -676,12 +681,14 @@ function Lately({
   actions,
   since: lastVisit,
   shown,
+  onDiscuss,
   sort,
 }: {
   jobs: JobsView | null;
   actions: ActionView[];
   since: number;
   shown: (repo: string) => boolean;
+  onDiscuss: (context: ItemContext) => void;
   sort: Sort;
 }) {
   // A visit under an hour ago (a reload) would show nothing; show the last day then.
@@ -701,6 +708,7 @@ function Lately({
             ) : (
               <Check size={14} className="shrink-0 text-ok" />
             ),
+          context: actionContext(a),
           text: a.summary.replace(/ [\w.-]+\/[\w.-]+#/, " #"),
         })),
       ...(jobs?.jobs ?? [])
@@ -710,6 +718,7 @@ function Lately({
           repo: j.project,
           at: j.finished_at ?? j.created_at,
           icon: <Check size={14} className="shrink-0 text-muted" />,
+          context: jobContext(j),
           text: `${j.harness ?? j.kind}: ${firstLine(j.result?.done ?? "")}`,
         })),
     ].filter((r) => shown(r.repo)),
@@ -720,7 +729,7 @@ function Lately({
       {rows.length === 0 && <Muted>Nothing new.</Muted>}
       {rows.map((r) => (
         <div key={r.key} className="flex items-center gap-2 text-sm">
-          {r.icon}
+          <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
           <RepoTag repo={r.repo} />
           <span className="min-w-0 truncate">{r.text}</span>
           <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
@@ -772,17 +781,23 @@ function Item({
   title,
   detail,
   children,
+  onDiscuss,
 }: {
   repo: string;
   icon: ReactNode;
   title: ReactNode;
   detail: string;
   children?: ReactNode;
+  onDiscuss?: () => void;
 }) {
   return (
     <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-card px-3 py-2">
       <div className="flex items-start gap-2 text-sm">
-        <span className="mt-0.5 shrink-0">{icon}</span>
+        {onDiscuss ? (
+          <ChatAbout onClick={onDiscuss}>{icon}</ChatAbout>
+        ) : (
+          <span className="mt-0.5 shrink-0">{icon}</span>
+        )}
         <RepoTag repo={repo} />
         <span className="min-w-0">{title}</span>
       </div>

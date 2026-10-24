@@ -1,6 +1,6 @@
 import { ArrowLeft, MessageCircle, PanelRightClose } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import type { Dashboard, Status } from "../shared/schema.ts";
+import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Home } from "./components/Home.tsx";
 import type { ActionView, JobsView, WatchView } from "./lib/api.ts";
@@ -40,7 +40,7 @@ export function App() {
   });
   // Bumped after a write is resolved from the dashboard, so the chat reloads its cards and messages.
   const [chatSync, setChatSync] = useState(0);
-  const [prefill, setPrefill] = useState<{ text: string } | undefined>();
+  const [discussions, setDiscussions] = useState<ItemContext[]>([]);
   // "Since you were here": the previous visit, read once; this visit is saved on leaving.
   const [lastVisit] = useState(() => {
     try {
@@ -65,8 +65,8 @@ export function App() {
       localStorage.setItem("fio.chat", open ? "open" : "closed");
     } catch {}
   };
-  const discuss = (text: string) => {
-    setPrefill({ text });
+  const discuss = (context: ItemContext) => {
+    setDiscussions((items) => [...items, context]);
     toggleChat(true);
   };
 
@@ -185,7 +185,8 @@ export function App() {
         </header>
         <Chat
           onTurnEnd={() => void load()}
-          prefill={prefill}
+          discussion={discussions[0]}
+          onDiscussed={() => setDiscussions((items) => items.slice(1))}
           visible={chatOpen}
           syncKey={chatSync}
         />

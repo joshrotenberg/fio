@@ -40,6 +40,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   starts, so a running worker picks up an added repo on its next restart.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API.
+- Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
+  quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
   desktops put Environment and Context on the left, and Repos, Records, Watch, and Jobs on
   the right. Each desktop sidebar scrolls independently of the chat.
