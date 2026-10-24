@@ -1,5 +1,6 @@
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import type { Release } from "../../shared/releases.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
 
 export class AuthError extends Error {}
@@ -44,6 +45,8 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    release?: Release;
+    release_check?: string;
     updated_at: number;
   }[];
 };

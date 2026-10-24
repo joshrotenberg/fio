@@ -263,6 +263,11 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/changes", async (c) => {
     captureMessages();
+    const snapshot = await o.dashboard.get();
+    for (const repo of snapshot.repos)
+      for (const p of repo.pulls)
+        if (p.release)
+          changes.track(`${repo.owner}/${repo.name}`, "pull", String(p.number), "human");
     return c.json(await changesCache.get(c.req.query("refresh") === "1"));
   });
 

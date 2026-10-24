@@ -9,6 +9,7 @@ import { foldFailures, jobKey, writeKey } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { ReleaseDetails } from "./ReleaseDetails.tsx";
 
 /**
  * The home screen: what needs the person, what is moving, the repos, what changed lately,
@@ -70,6 +71,48 @@ export function Home({
           onDiscuss={onDiscuss}
         />
       )}
+      {(filter.kind === "all" || filter.kind === "releases") && (
+        <Section title="Releases">
+          {(dashboard?.repos ?? [])
+            .filter((r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release))
+            .map((r) => (
+              <div key={`${r.owner}/${r.name}`} className="space-y-2">
+                <h3 className="text-sm font-medium">
+                  {r.owner}/{r.name}
+                </h3>
+                {r.pulls
+                  .filter((p) => p.release)
+                  .map((p) => (
+                    <Item
+                      key={p.number}
+                      repo={`${r.owner}/${r.name}`}
+                      icon={<GitMerge size={14} />}
+                      title={
+                        <a
+                          href={p.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:underline"
+                        >
+                          #{p.number} {p.title}
+                        </a>
+                      }
+                      detail={`checks ${p.checks}, ${p.mergeable}`}
+                      onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
+                    >
+                      {p.release && (
+                        <ReleaseDetails release={p.release} repo={`${r.owner}/${r.name}`} />
+                      )}
+                    </Item>
+                  ))}
+              </div>
+            ))}
+          {dashboard &&
+            !dashboard.repos.some(
+              (r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release),
+            ) && <Muted>No pending releases.</Muted>}
+        </Section>
+      )}
       {filter.kind === "all" && (
         <Section title="Repos">
           {dashboard ? (
@@ -122,6 +165,7 @@ const KINDS = [
   ["failures", "Failures"],
   ["proposals", "Proposals"],
   ["flight", "In flight"],
+  ["releases", "Releases"],
   ["lately", "Lately"],
 ] as const;
 type Kind = (typeof KINDS)[number][0];
@@ -275,6 +319,8 @@ function HealthLine({
 
 const ACTION_VERB: Record<string, string> = {
   implement_issue: "Implement",
+  check_release: "Check release",
+  regenerate_release: "Regenerate release",
   review_pr: "Review",
   address_review: "Address the review on",
   fix_checks: "Fix checks on",
@@ -351,7 +397,7 @@ type Need = {
   key: string;
   repo: string;
   at: number;
-  kind: Exclude<Kind, "all" | "flight" | "lately">;
+  kind: Exclude<Kind, "all" | "flight" | "lately" | "releases">;
   node: ReactNode;
 };
 
@@ -491,6 +537,9 @@ function NeedsYou({
           }
           detail={`asks because ${w.reason}`}
         >
+          {w.release && (
+            <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
+          )}
           {errors[w.id] && (
             <p role="alert" className="basis-full text-xs text-bad">
               Request failed: {errors[w.id]}
@@ -498,7 +547,9 @@ function NeedsYou({
           )}
           <Button
             primary
-            disabled={busy === w.id}
+            disabled={
+              busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
+            }
             onClick={() => void run(w.id, () => api.work(w.id, "approve"))}
           >
             Go
@@ -521,7 +572,7 @@ function NeedsYou({
     ),
     filter.sort,
   );
-  if (filter.kind === "flight" || filter.kind === "lately") return null;
+  if (["flight", "lately", "releases"].includes(filter.kind)) return null;
   return (
     <Section title="Needs you" count={visible.length}>
       {visible.length === 0 && (
@@ -643,7 +694,7 @@ function InFlight({
   const active = (jobs?.jobs ?? []).filter((j) => j.status === "running" || j.status === "queued");
   const pulls = (dashboard?.repos ?? [])
     .flatMap((r) => r.pulls.map((p) => ({ repo: `${r.owner}/${r.name}`, pull: p })))
-    .filter((p) => shown(p.repo));
+    .filter((p) => shown(p.repo) && !p.pull.release);
   const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
     const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
     if (job) {
