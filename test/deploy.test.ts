@@ -103,7 +103,8 @@ describe("worker restart record", () => {
       error: "npm ci: boom",
     });
     expect((await post({ project: "joshrotenberg/fio" })).status).toBe(400);
-    const [failed, ok] = jobs.list({ project: "joshrotenberg/fio" });
+    const ok = jobs.list({ status: "done" })[0];
+    const failed = jobs.list({ status: "failed" })[0];
     expect(ok).toMatchObject({ kind: "restart", status: "done", worker: "mac", place: "local" });
     expect(ok?.result?.done).toBe("Worker mac updated from aaaaaaa to bbbbbbb and restarted.");
     expect(failed).toMatchObject({ kind: "restart", status: "failed" });
