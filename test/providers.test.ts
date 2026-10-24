@@ -1,3 +1,6 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitHubApi } from "../src/server/github.ts";
 import { renderDashboard } from "../src/server/prompts.ts";
@@ -166,9 +169,15 @@ describe("ClaudeCodeProvider with tools", () => {
 
   it("asks for a structured turn and yields text, tool calls, and a tool_calls stop", async () => {
     const calls: string[][] = [];
+    let system = "";
+    let stdin = "";
+    let systemPath = "";
     const p = new ClaudeCodeProvider({
-      exec: async (args) => {
+      exec: async (args, _cwd, _signal, input) => {
         calls.push(args);
+        systemPath = args[args.indexOf("--system-prompt-file") + 1] ?? "";
+        system = readFileSync(systemPath, "utf8");
+        stdin = input ?? "";
         return claudeJson({
           text: "Looking.",
           tool_calls: [{ name: "echo", input: { what: "hi" } }],
@@ -190,9 +199,13 @@ describe("ClaudeCodeProvider with tools", () => {
       usage: { input_tokens: 5, output_tokens: 2 },
     });
     const args = calls[0] ?? [];
-    expect(args[args.indexOf("--system-prompt") + 1]).toContain("- echo: Echoes");
+    // Neither the system prompt nor the conversation rides on the command line (E2BIG).
+    expect(system).toContain("- echo: Echoes");
+    expect(stdin).toBe("User: go\n\nfio:");
+    expect(args.join(" ")).not.toContain("User: go");
+    expect(args).not.toContain("--system-prompt");
+    expect(existsSync(systemPath)).toBe(false);
     expect(args[args.indexOf("--json-schema") + 1]).toContain("tool_calls");
-    expect(args[1]).toBe("User: go\n\nfio:");
   });
 
   it("ends the turn when no calls come back", async () => {
@@ -214,5 +227,45 @@ describe("ClaudeCodeProvider with tools", () => {
 
   it("renders the tool catalog with schemas", () => {
     expect(renderTools(tools)).toContain('input schema: {"type":"object"');
+  });
+});
+
+describe("claude -p stream with a long conversation", () => {
+  it("sends the conversation on stdin and the system prompt in a file, past the argv limit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-fake-claude-"));
+    const seen = join(dir, "seen.json");
+    const fake = join(dir, "claude");
+    writeFileSync(
+      fake,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+let input = "";
+process.stdin.on("data", (d) => (input += d));
+process.stdin.on("end", () => {
+  const file = args[args.indexOf("--system-prompt-file") + 1];
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, input: input.length, system: fs.readFileSync(file, "utf8").length, file }));
+  const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+  out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "ok" } } });
+  out({ type: "result", usage: { input_tokens: 1, output_tokens: 1 } });
+});
+`,
+    );
+    chmodSync(fake, 0o755);
+    const big = "x".repeat(300_000);
+    const p = new ClaudeCodeProvider({ command: fake });
+    const events = [];
+    for await (const e of p.stream({
+      system: `sys ${big}`,
+      messages: [{ role: "user", parts: [{ type: "text", text: big }] }],
+    }))
+      events.push(e);
+    expect(events.map((e) => e.type)).toEqual(["text", "done"]);
+    const s = JSON.parse(readFileSync(seen, "utf8"));
+    expect(s.input).toBeGreaterThan(300_000);
+    expect(s.system).toBeGreaterThan(300_000);
+    expect(s.args.join(" ").length).toBeLessThan(1000);
+    expect(existsSync(s.file)).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
