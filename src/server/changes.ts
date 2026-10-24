@@ -18,6 +18,12 @@ CREATE TABLE IF NOT EXISTS changes (
   created_by TEXT NOT NULL,
   PRIMARY KEY (repo, kind, ref)
 );
+CREATE TABLE IF NOT EXISTS change_exclusions (
+  repo TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  PRIMARY KEY (repo, kind, ref)
+);
 `;
 
 /** References are local facts. Only the refresh asks GitHub for their current state. */
@@ -35,11 +41,18 @@ export class ChangeStore {
     if (kind === "pull" ? !/^[1-9]\d*$/.test(ref) : !/^[a-f0-9]{7,40}$/i.test(ref)) return;
     repo = repo.toLowerCase();
     ref = ref.toLowerCase();
+    if (
+      this.db
+        .prepare("SELECT 1 FROM change_exclusions WHERE repo = ? AND kind = ? AND ref = ?")
+        .get(repo, kind, ref)
+    )
+      return;
     if (kind === "commit") {
-      const existing = this.list().find(
-        (c) =>
-          c.repo === repo && c.kind === kind && (c.ref.startsWith(ref) || ref.startsWith(c.ref)),
-      );
+      const existing = this.db
+        .prepare(
+          "SELECT ref FROM changes WHERE repo = ? AND kind = 'commit' AND (ref LIKE ? OR ? LIKE ref || '%') LIMIT 1",
+        )
+        .get(repo, `${ref}%`, ref) as { ref: string } | undefined;
       if (existing) ref = existing.ref;
     }
     const result = this.db
@@ -126,7 +139,10 @@ export class ChangeStore {
       );
   }
 
-  remove(change: Change) {
+  exclude(change: Change) {
+    this.db
+      .prepare("INSERT OR IGNORE INTO change_exclusions (repo, kind, ref) VALUES (?, ?, ?)")
+      .run(change.repo, change.kind, change.ref);
     this.db
       .prepare("DELETE FROM changes WHERE repo = ? AND kind = ? AND ref = ?")
       .run(change.repo, change.kind, change.ref);
@@ -215,6 +231,8 @@ export class ChangesCache {
         });
         const data = await this.gh.graphql<Record<string, { item: Node | null } | null>>(
           `query { ${fields.join("\n")} }`,
+          {},
+          { allowNotFound: true },
         );
         for (const [i, change] of batch.entries()) {
           const node = data[`r${i}`]?.item;
@@ -222,7 +240,7 @@ export class ChangesCache {
             error = "Some changes could not be refreshed; stored state is shown";
           } else if (node.__typename === "Issue") {
             // owner/name#N can refer to an issue. It does not belong in Changes.
-            this.store.remove(change);
+            this.store.exclude(change);
           } else if (node.__typename === "PullRequest") {
             this.store.save({
               ...change,

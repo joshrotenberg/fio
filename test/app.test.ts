@@ -462,6 +462,24 @@ describe("changes endpoints", () => {
     expect(view.changes.map((c: { number: number }) => c.number)).toEqual([5, 6]);
   });
 
+  it("skips malformed stored reports without blocking startup or valid backfill", async () => {
+    const store = new Store(":memory:");
+    const jobs = new JobStore(store.db);
+    for (const result of [
+      "not JSON",
+      '{"artifacts":null}',
+      JSON.stringify(JobResult.parse({ done: "josh/fio#5" })),
+    ]) {
+      const job = jobs.enqueue({ kind: "shell", project: "josh/fio", input: {}, needs: {} });
+      store.db.prepare("UPDATE jobs SET result = ? WHERE id = ?").run(result, job.id);
+    }
+    const { app, github } = build({ store });
+    vi.spyOn(github, "graphql").mockResolvedValue({ r0: { item: pr() } });
+    const view = await (await app.request("/api/changes")).json();
+    expect(view.changes).toHaveLength(1);
+    expect(view.changes[0].number).toBe(5);
+  });
+
   it("tracks PRs and commits from a finished worker report and backfills reports on restart", async () => {
     const { app, jobs, github, store } = build();
     const job = jobs.enqueue({ kind: "shell", project: "josh/fio", input: {}, needs: {} });

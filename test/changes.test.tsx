@@ -30,7 +30,10 @@ const pullNode = (state = "OPEN", isDraft = false, checks: string | null = "SUCC
   commits: { nodes: [{ commit: { statusCheckRollup: checks ? { state: checks } : null } }] },
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("change references", () => {
   it("persists unique references with their origin across reopening the database", () => {
@@ -106,7 +109,7 @@ describe("changes refresh", () => {
   );
 
   it("refreshes commits and excludes shorthand references that resolve to issues", async () => {
-    const { store, graphql, cache } = build();
+    const { db, store, graphql, cache } = build();
     store.capture("josh/fio#5 and https://github.com/josh/fio/commit/abcdef1");
     graphql.mockImplementation(async <T,>() => {
       const data = Object.fromEntries(
@@ -137,6 +140,14 @@ describe("changes refresh", () => {
       checks: "pending",
     });
     expect(graphql.mock.calls[0]?.[0]).toContain('object(expression: "abcdef1")');
+    const revision = store.revision;
+    const reopened = new ChangeStore(db.db);
+    reopened.capture("josh/fio#5", "fio");
+    store.capture("josh/fio#5", "fio");
+    expect(store.revision).toBe(revision);
+    expect(reopened.list()).toHaveLength(1);
+    await cache.get();
+    expect(graphql).toHaveBeenCalledTimes(1);
   });
 
   it("shares concurrent refreshes, honors the TTL, and refreshes newly mentioned PRs", async () => {
@@ -170,6 +181,74 @@ describe("changes refresh", () => {
     expect((await cache.get(true)).changes).toEqual(initial.changes);
     graphql.mockResolvedValue({ r0: { item: pullNode("MERGED") } });
     expect((await cache.get(true)).changes[0]?.state).toBe("merged");
+  });
+
+  it("refreshes valid references despite missing PRs and repositories, then retries missing ones", async () => {
+    const { store } = build();
+    store.capture("josh/fio#5 josh/fio#999999 owner/name@abcdef1");
+    const fetch = vi.fn().mockResolvedValue(
+      Response.json({
+        data: { r0: { item: pullNode() }, r1: { item: null }, r2: null },
+        errors: [
+          { type: "NOT_FOUND", path: ["r1", "item"], message: "Missing PR" },
+          { type: "NOT_FOUND", path: ["r2"], message: "Missing repository" },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const cache = new ChangesCache(store, new GitHubApi("test-token"));
+    const result = await cache.get();
+    expect(result.error).toContain("Some changes could not be refreshed");
+    expect(result.changes.find((c) => c.ref === "5")?.state).toBe("open");
+    expect(result.changes.filter((c) => c.state === "unknown")).toHaveLength(2);
+    await cache.get();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // Aliases are rebuilt in stored order on every refresh.
+    fetch.mockImplementation(async () =>
+      Response.json({
+        data: Object.fromEntries(
+          store.list().map((c, i) => [
+            `r${i}`,
+            {
+              item:
+                c.kind === "pull"
+                  ? pullNode("MERGED")
+                  : {
+                      __typename: "Commit",
+                      messageHeadline: "fix: recovered",
+                      url: c.url,
+                      committedDate: "2026-10-23T10:00:00Z",
+                      statusCheckRollup: null,
+                    },
+            },
+          ]),
+        ),
+      }),
+    );
+    const recovered = await cache.get(true);
+    expect(recovered.error).toBeNull();
+    expect(recovered.changes.some((c) => c.state === "unknown")).toBe(false);
+  });
+
+  it("keeps GraphQL errors strict unless all are scoped NOT_FOUND errors and data exists", async () => {
+    const api = new GitHubApi("test-token");
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const missing = { message: "Missing PR", type: "NOT_FOUND", path: ["r0", "item"] };
+    fetch.mockImplementation(async () => Response.json({ data: { r0: null }, errors: [missing] }));
+    await expect(api.graphql("query {} ")).rejects.toThrow("Missing PR");
+    await expect(api.graphql("query {}", {}, { allowNotFound: true })).resolves.toEqual({
+      r0: null,
+    });
+    for (const errors of [
+      [missing, { message: "Rate limited", type: "RATE_LIMITED" }],
+      [{ message: "Unscoped error", type: "NOT_FOUND" }],
+    ]) {
+      fetch.mockResolvedValue(Response.json({ data: { r0: null }, errors }));
+      await expect(api.graphql("query {}", {}, { allowNotFound: true })).rejects.toThrow();
+    }
+    fetch.mockResolvedValue(Response.json({ errors: [missing] }));
+    await expect(api.graphql("query {}", {}, { allowNotFound: true })).rejects.toThrow("no data");
   });
 
   it("serves unrefreshed references when GitHub is not configured", async () => {

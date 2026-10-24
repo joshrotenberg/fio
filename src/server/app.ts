@@ -85,7 +85,14 @@ export function createApp(store: Store, o: AppOptions) {
     project: string;
     result: string;
   }[]) {
-    changes.report(row.project, JobResult.parse(JSON.parse(row.result)));
+    let raw: unknown;
+    try {
+      raw = JSON.parse(row.result);
+    } catch {
+      continue;
+    }
+    const result = JobResult.safeParse(raw);
+    if (result.success) changes.report(row.project, result.data);
   }
   const readTools = [
     ...githubTools(o.github, o.dashboard),
