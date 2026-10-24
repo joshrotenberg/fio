@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Job } from "../../shared/jobs.ts";
 import type { Dashboard, Status } from "../../shared/schema.ts";
 import { type ActionView, api, type JobsView, type WatchView } from "../lib/api.ts";
@@ -8,7 +8,8 @@ import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels
 /**
  * The home screen: what needs the person, what is moving, the repos, what changed lately,
  * and the details underneath. fio does most of the work; this is where you watch it and
- * step in.
+ * step in. A filter bar narrows everything to one repo or one kind of item, and every row
+ * that mixes repos carries the repo's tag.
  */
 export function Home({
   status,
@@ -34,35 +35,183 @@ export function Home({
   /** Open the chat with a message ready to send. */
   onDiscuss: (text: string) => void;
 }) {
+  const [filter, setFilter] = useStored<Filter>("fio.filter", {
+    repo: "all",
+    kind: "all",
+    sort: "newest",
+  });
+  const repos = (dashboard?.repos ?? []).map((r) => `${r.owner}/${r.name}`);
+  const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
       <HealthLine status={status} jobs={jobs} watch={watch} />
+      <FilterBar repos={repos} filter={filter} onChange={setFilter} />
       <NeedsYou
         jobs={jobs}
         watch={watch}
         actions={actions}
+        filter={filter}
         onChange={onChange}
         onDiscuss={onDiscuss}
       />
-      <InFlight dashboard={dashboard} jobs={jobs} watch={watch} />
-      <Section title="Repos">
-        {dashboard ? <Repos dashboard={dashboard} /> : <Muted>Loading</Muted>}
-      </Section>
-      <Lately jobs={jobs} actions={actions} since={lastVisit} />
-      <Details>
-        <EnvironmentPanels status={status} />
-        <ActivityPanels
-          status={status}
-          dashboard={dashboard}
-          jobs={jobs}
-          watch={watch}
-          onRefresh={onRefresh}
-          refreshing={refreshing}
-        />
-      </Details>
+      {(filter.kind === "all" || filter.kind === "flight") && (
+        <InFlight dashboard={dashboard} jobs={jobs} watch={watch} shown={shown} />
+      )}
+      {filter.kind === "all" && (
+        <Section title="Repos">
+          {dashboard ? (
+            <Repos
+              dashboard={{
+                ...dashboard,
+                repos: dashboard.repos.filter((r) => shown(`${r.owner}/${r.name}`)),
+              }}
+            />
+          ) : (
+            <Muted>Loading</Muted>
+          )}
+        </Section>
+      )}
+      {(filter.kind === "all" || filter.kind === "lately") && (
+        <Lately jobs={jobs} actions={actions} since={lastVisit} shown={shown} sort={filter.sort} />
+      )}
+      {filter.kind === "all" && (
+        <Details>
+          <EnvironmentPanels status={status} />
+          <ActivityPanels
+            status={status}
+            dashboard={dashboard}
+            jobs={jobs}
+            watch={watch}
+            onRefresh={onRefresh}
+            refreshing={refreshing}
+          />
+        </Details>
+      )}
     </div>
   );
 }
+
+// --- filtering and sorting -------------------------------------------------------------
+
+const KINDS = [
+  ["all", "Everything"],
+  ["writes", "Writes"],
+  ["questions", "Questions"],
+  ["failures", "Failures"],
+  ["proposals", "Proposals"],
+  ["flight", "In flight"],
+  ["lately", "Lately"],
+] as const;
+type Kind = (typeof KINDS)[number][0];
+type Sort = "newest" | "oldest" | "repo";
+type Filter = { repo: string; kind: Kind; sort: Sort };
+
+function FilterBar({
+  repos,
+  filter,
+  onChange,
+}: {
+  repos: string[];
+  filter: Filter;
+  onChange: (f: Filter) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-1.5">
+        <Chip on={filter.repo === "all"} onClick={() => onChange({ ...filter, repo: "all" })}>
+          All repos
+        </Chip>
+        {repos.map((r) => (
+          <Chip key={r} on={filter.repo === r} onClick={() => onChange({ ...filter, repo: r })}>
+            <RepoTag repo={r} bare />
+          </Chip>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {KINDS.map(([k, label]) => (
+          <Chip key={k} on={filter.kind === k} onClick={() => onChange({ ...filter, kind: k })}>
+            {label}
+          </Chip>
+        ))}
+        <select
+          value={filter.sort}
+          onChange={(e) => onChange({ ...filter, sort: e.target.value as Sort })}
+          aria-label="Sort"
+          className="ml-auto rounded-full border border-line bg-paper px-2 py-1 text-xs"
+        >
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="repo">By repo</option>
+        </select>
+      </div>
+    </div>
+  );
+}
+
+function Chip({
+  on,
+  onClick,
+  children,
+}: {
+  on: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-full px-2.5 py-0.5 text-xs ${on ? "bg-accent text-white" : "border border-line bg-paper text-muted hover:text-ink"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A repo's short name in a color derived from its full name, so mixed lists group by eye. */
+export function RepoTag({ repo, bare }: { repo: string; bare?: boolean }) {
+  let h = 0;
+  for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const name = repo.split("/")[1] ?? repo;
+  if (bare) return <span style={{ color: `hsl(${h} 65% 55%)` }}>{name}</span>;
+  return (
+    <span
+      title={repo}
+      className="inline-block shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5"
+      style={{ color: `hsl(${h} 65% 55%)`, backgroundColor: `hsl(${h} 65% 55% / 0.14)` }}
+    >
+      {name}
+    </span>
+  );
+}
+
+function sortRows<T extends { repo: string; at: number }>(rows: T[], sort: Sort): T[] {
+  const out = [...rows];
+  if (sort === "oldest") out.sort((a, b) => a.at - b.at);
+  else if (sort === "repo") out.sort((a, b) => a.repo.localeCompare(b.repo) || b.at - a.at);
+  else out.sort((a, b) => b.at - a.at);
+  return out;
+}
+
+/** State kept per device, with a fallback when storage is not available. */
+function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  }, [key, value]);
+  return [value, setValue];
+}
+
+// --- sections ---------------------------------------------------------------------------
 
 const DAY = 24 * 3600_000;
 
@@ -113,17 +262,27 @@ const ACTION_VERB: Record<string, string> = {
   merge_pr: "Merge",
 };
 
-/** Everything waiting on the person, answerable in place. */
+type Need = {
+  key: string;
+  repo: string;
+  at: number;
+  kind: Exclude<Kind, "all" | "flight" | "lately">;
+  node: ReactNode;
+};
+
+/** Everything waiting on the person, answerable in place, filtered and sorted. */
 function NeedsYou({
   jobs,
   watch,
   actions,
+  filter,
   onChange,
   onDiscuss,
 }: {
   jobs: JobsView | null;
   watch: WatchView | null;
   actions: ActionView[];
+  filter: Filter;
   onChange: () => void;
   onDiscuss: (text: string) => void;
 }) {
@@ -137,22 +296,17 @@ function NeedsYou({
       setBusy(null);
     }
   };
-  const proposals = (watch?.work ?? []).filter((w) => w.status === "proposed");
-  const cards = actions.filter((a) => a.status === "proposed");
-  const attention = (jobs?.jobs ?? []).flatMap((j) =>
-    (j.result?.attention ?? []).filter((a) => a.answer === null).map((a) => ({ job: j, item: a })),
-  );
-  const failed = (jobs?.jobs ?? []).filter(
-    (j) => j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY,
-  );
-  const count = proposals.length + cards.length + attention.length + failed.length;
-
-  return (
-    <Section title="Needs you" count={count}>
-      {count === 0 && <Muted>Nothing. fio is handling it.</Muted>}
-      {cards.map((a) => (
+  const all: Need[] = [];
+  for (const a of actions.filter((x) => x.status === "proposed")) {
+    const repo = String(a.input.repo ?? "fio");
+    all.push({
+      key: a.id,
+      repo,
+      at: a.created_at,
+      kind: "writes",
+      node: (
         <Item
-          key={a.id}
+          repo={repo}
           icon={<CircleDot size={14} className="text-brand" />}
           title={a.summary}
           detail={`write waiting for confirmation, ${relativeTime(a.created_at)}`}
@@ -171,43 +325,61 @@ function NeedsYou({
             Dismiss
           </Button>
         </Item>
-      ))}
-      {attention.map(({ job, item }) => (
-        <AttentionRow
-          key={`${job.id}-${item.id}`}
-          job={job}
-          item={item}
-          onChange={onChange}
-          onDiscuss={onDiscuss}
-        />
-      ))}
-      {failed.map((j) => (
-        <Item
-          key={j.id}
-          icon={<AlertTriangle size={14} className="text-bad" />}
-          title={`${j.kind} on ${j.project} failed`}
-          detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${relativeTime(j.finished_at ?? j.created_at)})`}
-        >
-          <Button
-            onClick={() =>
-              onDiscuss(
-                `Job ${j.id.slice(0, 8)} (${j.kind} on ${j.project}) failed: ${firstLine(j.error)}. What happened, and what should we do?`,
-              )
-            }
+      ),
+    });
+  }
+  for (const j of jobs?.jobs ?? []) {
+    for (const item of (j.result?.attention ?? []).filter((x) => x.answer === null)) {
+      all.push({
+        key: `${j.id}-${item.id}`,
+        repo: j.project,
+        at: j.finished_at ?? j.created_at,
+        kind: "questions",
+        node: <AttentionRow job={j} item={item} onChange={onChange} onDiscuss={onDiscuss} />,
+      });
+    }
+    if (j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY) {
+      all.push({
+        key: j.id,
+        repo: j.project,
+        at: j.finished_at ?? j.created_at,
+        kind: "failures",
+        node: (
+          <Item
+            repo={j.project}
+            icon={<AlertTriangle size={14} className="text-bad" />}
+            title={`${j.kind} failed`}
+            detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${relativeTime(j.finished_at ?? j.created_at)})`}
           >
-            Discuss
-          </Button>
-        </Item>
-      ))}
-      {proposals.map((w) => (
+            <Button
+              onClick={() =>
+                onDiscuss(
+                  `Job ${j.id.slice(0, 8)} (${j.kind} on ${j.project}) failed: ${firstLine(j.error)}. What happened, and what should we do?`,
+                )
+              }
+            >
+              Discuss
+            </Button>
+          </Item>
+        ),
+      });
+    }
+  }
+  for (const w of (watch?.work ?? []).filter((x) => x.status === "proposed")) {
+    all.push({
+      key: w.id,
+      repo: w.repo,
+      at: w.updated_at,
+      kind: "proposals",
+      node: (
         <Item
-          key={w.id}
+          repo={w.repo}
           icon={<CircleDot size={14} className="text-accent" />}
           title={
             <>
               {ACTION_VERB[w.action] ?? w.action}{" "}
               <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
-                {w.repo.split("/")[1]}#{w.number}
+                #{w.number}
               </a>{" "}
               <span className="text-muted">{w.title}</span>
             </>
@@ -228,6 +400,25 @@ function NeedsYou({
             Not now
           </Button>
         </Item>
+      ),
+    });
+  }
+  const visible = sortRows(
+    all.filter(
+      (n) =>
+        (filter.repo === "all" || n.repo === filter.repo) &&
+        (filter.kind === "all" || filter.kind === n.kind),
+    ),
+    filter.sort,
+  );
+  if (filter.kind === "flight" || filter.kind === "lately") return null;
+  return (
+    <Section title="Needs you" count={visible.length}>
+      {visible.length === 0 && (
+        <Muted>{all.length ? "Nothing matches the filter." : "Nothing. fio is handling it."}</Muted>
+      )}
+      {visible.map((n) => (
+        <div key={n.key}>{n.node}</div>
       ))}
     </Section>
   );
@@ -256,9 +447,10 @@ function AttentionRow({
       : [];
   return (
     <Item
+      repo={job.project}
       icon={<MessageCircle size={14} className="text-brand" />}
       title={item.text}
-      detail={`${item.kind} from ${job.kind} on ${job.project}, ${relativeTime(job.finished_at ?? job.created_at)}`}
+      detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
     >
       {options.map((o) => (
         <Button key={o} onClick={() => void answer(o)}>
@@ -310,18 +502,23 @@ function InFlight({
   dashboard,
   jobs,
   watch,
+  shown,
 }: {
   dashboard: Dashboard | null;
   jobs: JobsView | null;
   watch: WatchView | null;
+  shown: (repo: string) => boolean;
 }) {
   const active = (jobs?.jobs ?? []).filter((j) => j.status === "running" || j.status === "queued");
-  const pulls = (dashboard?.repos ?? []).flatMap((r) =>
-    r.pulls.map((p) => ({ repo: `${r.owner}/${r.name}`, pull: p })),
-  );
+  const pulls = (dashboard?.repos ?? [])
+    .flatMap((r) => r.pulls.map((p) => ({ repo: `${r.owner}/${r.name}`, pull: p })))
+    .filter((p) => shown(p.repo));
   const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
     const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
-    if (job) return [STEP_NOW[String(job.input.action)] ?? job.kind, "now"];
+    if (job) {
+      const verb = STEP_NOW[String(job.input.action)] ?? job.kind;
+      return job.status === "running" ? [verb, "now"] : [`queued: ${verb}`, "next"];
+    }
     const c = watch?.last?.candidates.find(
       (x) => x.repo === repo && x.number === number && x.action !== "implement_issue",
     );
@@ -331,7 +528,9 @@ function InFlight({
     return [STEP_NEXT[c.action] ?? c.action, "next"];
   };
   const pullJobs = new Set(pulls.map((p) => `${p.repo}#${p.pull.number}`));
-  const otherJobs = active.filter((j) => !pullJobs.has(`${j.project}#${Number(j.input.number)}`));
+  const otherJobs = active.filter(
+    (j) => shown(j.project) && !pullJobs.has(`${j.project}#${Number(j.input.number)}`),
+  );
   return (
     <Section title="In flight" count={pulls.length + otherJobs.length}>
       {pulls.length + otherJobs.length === 0 && <Muted>Nothing open.</Muted>}
@@ -342,16 +541,14 @@ function InFlight({
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${kind === "now" ? "animate-pulse bg-wait" : kind === "you" ? "bg-brand" : kind === "next" ? "bg-accent" : "bg-line"}`}
             />
+            <RepoTag repo={repo} />
             <a
               href={pull.url}
               target="_blank"
               rel="noreferrer"
               className="min-w-0 truncate hover:underline"
             >
-              <span className="text-muted">
-                {repo.split("/")[1]}#{pull.number}
-              </span>{" "}
-              {pull.title}
+              <span className="text-muted">#{pull.number}</span> {pull.title}
             </a>
             <span
               className={`ml-auto shrink-0 text-xs ${kind === "you" ? "text-brand" : "text-muted"}`}
@@ -366,9 +563,9 @@ function InFlight({
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${j.status === "running" ? "animate-pulse bg-wait" : "bg-line"}`}
           />
+          <RepoTag repo={j.project} />
           <span className="min-w-0 truncate">
-            <span className="font-mono text-xs">{j.harness ?? j.kind}</span>{" "}
-            <span className="text-muted">{j.project}</span> {jobLabel(j)}
+            <span className="font-mono text-xs">{j.harness ?? j.kind}</span> {jobLabel(j)}
           </span>
           <span className="ml-auto shrink-0 text-xs text-muted">
             {j.status} {relativeTime(j.claimed_at ?? j.created_at)}
@@ -384,49 +581,55 @@ function Lately({
   jobs,
   actions,
   since: lastVisit,
+  shown,
+  sort,
 }: {
   jobs: JobsView | null;
   actions: ActionView[];
   since: number;
+  shown: (repo: string) => boolean;
+  sort: Sort;
 }) {
   // A visit under an hour ago (a reload) would show nothing; show the last day then.
   const recent = Date.now() - lastVisit < 3600_000;
   const since = recent ? Date.now() - DAY : lastVisit;
-  const writes = actions.filter((a) => a.status === "done" && (a.resolved_at ?? 0) > since);
-  const finished = (jobs?.jobs ?? []).filter(
-    (j) => j.status === "done" && (j.finished_at ?? 0) > since,
+  const rows = sortRows(
+    [
+      ...actions
+        .filter((a) => a.status === "done" && (a.resolved_at ?? 0) > since)
+        .map((a) => ({
+          key: a.id,
+          repo: String(a.input.repo ?? "fio"),
+          at: a.resolved_at ?? a.created_at,
+          icon:
+            a.kind === "merge_pr" ? (
+              <GitMerge size={14} className="shrink-0 text-ok" />
+            ) : (
+              <Check size={14} className="shrink-0 text-ok" />
+            ),
+          text: a.summary.replace(/ [\w.-]+\/[\w.-]+#/, " #"),
+        })),
+      ...(jobs?.jobs ?? [])
+        .filter((j) => j.status === "done" && (j.finished_at ?? 0) > since)
+        .map((j) => ({
+          key: j.id,
+          repo: j.project,
+          at: j.finished_at ?? j.created_at,
+          icon: <Check size={14} className="shrink-0 text-muted" />,
+          text: `${j.harness ?? j.kind}: ${firstLine(j.result?.done ?? "")}`,
+        })),
+    ].filter((r) => shown(r.repo)),
+    sort,
   );
   return (
-    <Section
-      title={recent ? "Last day" : "Since you were here"}
-      count={writes.length + finished.length}
-    >
-      {writes.length + finished.length === 0 && (
-        <Muted>Nothing new since {relativeTime(since)}.</Muted>
-      )}
-      {writes.map((a) => (
-        <div key={a.id} className="flex items-center gap-2 text-sm">
-          {a.kind === "merge_pr" ? (
-            <GitMerge size={14} className="shrink-0 text-ok" />
-          ) : (
-            <Check size={14} className="shrink-0 text-ok" />
-          )}
-          <span className="min-w-0 truncate">{a.summary}</span>
-          <span className="ml-auto shrink-0 text-xs text-muted">
-            {relativeTime(a.resolved_at ?? a.created_at)}
-          </span>
-        </div>
-      ))}
-      {finished.map((j) => (
-        <div key={j.id} className="flex items-center gap-2 text-sm">
-          <Check size={14} className="shrink-0 text-muted" />
-          <span className="min-w-0 truncate">
-            <span className="font-mono text-xs">{j.harness ?? j.kind}</span>{" "}
-            <span className="text-muted">{j.project}</span> {firstLine(j.result?.done ?? "")}
-          </span>
-          <span className="ml-auto shrink-0 text-xs text-muted">
-            {relativeTime(j.finished_at ?? j.created_at)}
-          </span>
+    <Section title={recent ? "Last day" : "Since you were here"} count={rows.length}>
+      {rows.length === 0 && <Muted>Nothing new.</Muted>}
+      {rows.map((r) => (
+        <div key={r.key} className="flex items-center gap-2 text-sm">
+          {r.icon}
+          <RepoTag repo={r.repo} />
+          <span className="min-w-0 truncate">{r.text}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
         </div>
       ))}
     </Section>
@@ -470,11 +673,13 @@ function Section({
 }
 
 function Item({
+  repo,
   icon,
   title,
   detail,
   children,
 }: {
+  repo: string;
   icon: ReactNode;
   title: ReactNode;
   detail: string;
@@ -484,6 +689,7 @@ function Item({
     <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-card px-3 py-2">
       <div className="flex items-start gap-2 text-sm">
         <span className="mt-0.5 shrink-0">{icon}</span>
+        <RepoTag repo={repo} />
         <span className="min-w-0">{title}</span>
       </div>
       <p className="pl-6 text-xs text-muted">{detail}</p>
