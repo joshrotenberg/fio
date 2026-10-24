@@ -120,6 +120,8 @@ export const Status = z.object({
   context_tokens: z.number().int(),
   /** Messages covered by the running summary (0 when none yet). */
   summarized: z.number().int().default(0),
+  /** The chat turn in progress, if any; a client can attach to it with GET /api/chat/stream. */
+  turn: z.object({ id: z.string(), started_at: z.number().int() }).nullable().default(null),
   records: z.number().int().default(0),
   github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
 });
