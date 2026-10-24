@@ -15,7 +15,16 @@ describe("merge branch deletion", () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(String(url));
-      return new Response("{}", { status: 200 });
+      const pull = {
+        state: "open",
+        merged: false,
+        mergeable: true,
+        mergeable_state: "clean",
+        head: { sha: "h" },
+      };
+      return new Response(JSON.stringify(String(url).endsWith("/pulls/7") ? pull : {}), {
+        status: 200,
+      });
     });
     const gh = new GitHubApi("t");
     const action = {

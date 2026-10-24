@@ -45,6 +45,8 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    /** Why the last attempt did not land, with GitHub's status and message. */
+    error: string | null;
     updated_at: number;
   }[];
 };

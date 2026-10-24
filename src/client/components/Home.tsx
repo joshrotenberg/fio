@@ -493,7 +493,7 @@ function NeedsYou({
               <span className="text-muted">{w.title}</span>
             </>
           }
-          detail={`asks because ${w.reason}`}
+          detail={`asks because ${w.reason}${w.error ? `; last attempt: ${w.error}` : ""}`}
         >
           {errors[w.id] && (
             <p role="alert" className="basis-full text-xs text-bad">

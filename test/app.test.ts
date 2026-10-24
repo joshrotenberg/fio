@@ -501,6 +501,8 @@ describe("GitHub writes behind confirmation", () => {
     title: "feat: thing 7",
     state: "open",
     merged: false,
+    mergeable: true,
+    mergeable_state: "clean",
     head: { sha: "head7", ref: "feat/thing-7", repo: { full_name: "josh/fio" } },
   };
   const gh = () =>
@@ -654,24 +656,94 @@ describe("GitHub writes behind confirmation", () => {
     expect(store.list().length).toBe(before + 1);
   });
 
+  it("uses an allowed method after confirming a mergeable pull request", async () => {
+    const github = gh();
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const { app, actions } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "head7", method: "squash" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "done",
+      result: { merged: true, method: "rebase" },
+    });
+    expect(github.requests).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "head7" },
+      },
+    ]);
+  });
+
   it("records a failed write and says so in the conversation", async () => {
     const github = gh();
     github.request = async () => {
-      throw new Error("GitHub 409 for PUT: head moved");
+      throw new Error(
+        'GitHub 405 for PUT /repos/josh/fio/pulls/7/merge: {"message":"Pull Request is not mergeable"}',
+      );
     };
     const { app, actions, store } = build({ github });
     const a = actions.propose(
       "merge_pull_request",
-      { repo: "josh/fio", number: 7, sha: "old" },
+      { repo: "josh/fio", number: 7, sha: "head7" },
       "Merge josh/fio#7",
     );
     expect(await confirm(app, a.id)).toMatchObject({
       status: "failed",
-      error: "GitHub 409 for PUT: head moved",
+      error: "not merged: 405 Pull Request is not mergeable",
     });
     expect(store.list().at(-1)?.parts[0]).toMatchObject({
-      text: "Merge josh/fio#7: failed (GitHub 409 for PUT: head moved)",
+      text: "Merge josh/fio#7: failed (not merged: 405 Pull Request is not mergeable)",
     });
+  });
+
+  it("never calls merge on a conflicting, uncomputed, or moved pull request", async () => {
+    const cases = [
+      [
+        { mergeable: false, mergeable_state: "dirty" },
+        "head7",
+        "merge conflicts; resolve them first",
+      ],
+      [
+        { mergeable: null, mergeable_state: "unknown" },
+        "head7",
+        "GitHub has not computed mergeability yet; try again shortly",
+      ],
+      [{}, "old", "head moved from old to head7 since the proposal; propose the merge again"],
+    ] as const;
+    for (const [state, sha, error] of cases) {
+      const github = new FakeGitHub([repo("fio")], {
+        "/repos/josh/fio/pulls/7": { ...openPull, ...state },
+      });
+      const { app, actions } = build({ github });
+      const a = actions.propose("merge_pull_request", { repo: "josh/fio", number: 7, sha }, "m");
+      expect(await confirm(app, a.id)).toMatchObject({
+        status: "failed",
+        error: `not merged: ${error}`,
+      });
+      expect(github.requests).toEqual([]);
+    }
+  });
+
+  it("does not propose merging a pull request GitHub reports as conflicting", async () => {
+    const provider = new FakeProvider([
+      [call("c1", "merge_pull_request", { repo: "josh/fio", number: 7 }), done("tool_calls")],
+      [text("It conflicts."), done()],
+    ]);
+    const github = new FakeGitHub([repo("fio")], {
+      "/repos/josh/fio/pulls/7": { ...openPull, mergeable: false, mergeable_state: "dirty" },
+    });
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "merge #7" })));
+    expect(events.find((e) => e.event === "tool_result")?.data).toMatchObject({ is_error: true });
+    expect(actions.list()).toEqual([]);
   });
 
   it("does not propose merging a pull request that is already merged", async () => {
