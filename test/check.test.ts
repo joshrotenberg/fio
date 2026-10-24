@@ -74,5 +74,9 @@ describe("check kind", () => {
     await expect(
       check.run({ repo: "x/y", branch: "main", sha: "deadbeef", command: "true" }, ctx),
     ).rejects.toThrow("could not check out");
+    // Killed by a signal: an error, not a verdict.
+    await expect(
+      check.run({ repo: "x/y", branch: "main", sha, command: "kill -9 $$" }, ctx),
+    ).rejects.toThrow("checks did not finish");
   });
 });

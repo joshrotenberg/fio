@@ -620,5 +620,14 @@ export class Watch {
     this.db
       .prepare("UPDATE work SET status = ?, updated_at = ? WHERE job_id = ? AND status = 'queued'")
       .run(status, Date.now(), jobId);
+    // A fix of failing checks, done or not, invalidates fio's own verdict on that head: the
+    // next tick checks again rather than queuing another fix on a stale result.
+    const w = this.db
+      .prepare("SELECT repo, number, sha FROM work WHERE job_id = ? AND action = 'fix_checks'")
+      .get(jobId) as { repo: string; number: number; sha: string } | undefined;
+    if (w)
+      this.db
+        .prepare("DELETE FROM checks WHERE repo = ? AND number = ? AND sha = ?")
+        .run(w.repo, w.number, w.sha);
   }
 }

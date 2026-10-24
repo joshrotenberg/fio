@@ -461,6 +461,15 @@ describe("checks and direct steps", () => {
     });
     const [fix] = await w.tick(dash([repo("fio", { pulls: [pr] })]), 2000);
     expect(fix).toMatchObject({ action: "fix_checks", status: "queued" });
+    // The fix job finds nothing to fix and pushes nothing: the stale fail is dropped and the
+    // next tick checks the same head again instead of fixing it forever.
+    jobs.claim("mac", claim);
+    jobs.finish(fix?.job_id ?? "", {
+      result: JobResult.parse({ done: "No failing checks found." }),
+    });
+    expect(w.checkOf("josh/fio", 8, "sha8")).toBeUndefined();
+    const [again] = await w.tick(dash([repo("fio", { pulls: [pr] })]), 3000);
+    expect(again).toMatchObject({ action: "check_pr", status: "queued" });
 
     // A merge decided on one head is refused when the PR has moved on.
     const w2 = new Watch(new DatabaseSync(":memory:"), jobs, "josh", { github, actions });
