@@ -10,6 +10,7 @@ import type {
   SetLabels,
 } from "./actions.ts";
 import { type GitHub, mergePull } from "./github.ts";
+import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
 
 /**
@@ -77,11 +78,21 @@ export async function performWrite(
     }
     case "merge_pull_request": {
       const i = a.input as z.infer<typeof MergePull>;
+      // Read fresh: a PR that conflicts, is not computed yet, or moved never reaches the merge call.
+      const gate = await mergeGate(gh, i.repo, i.number, i.sha);
+      if (gate.kind === "moved")
+        throw new Error(`not merged: ${gate.reason} since the proposal; propose the merge again`);
+      if (gate.kind !== "ok")
+        throw new Error(
+          `not merged: ${gate.reason}${gate.kind === "conflict" ? "; resolve them first" : gate.kind === "wait" ? "; try again shortly" : ""}`,
+        );
       const merged = await mergePull(gh, {
         repo: i.repo,
         number: i.number,
         sha: i.sha || undefined,
         prefer: i.method,
+      }).catch((e: unknown) => {
+        throw new Error(`not merged: ${githubError(e).message}`);
       });
       if (i.branch)
         await gh

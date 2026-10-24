@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
@@ -11,7 +14,13 @@ import { JobResult } from "../src/shared/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
 function build(
-  o: { token?: string; provider?: FakeProvider; github?: FakeGitHub; store?: Store } = {},
+  o: {
+    token?: string;
+    provider?: FakeProvider;
+    github?: FakeGitHub;
+    store?: Store;
+    outputsDir?: string;
+  } = {},
 ) {
   const store = o.store ?? new Store(":memory:");
   const github = o.github ?? new FakeGitHub([repo("fio"), repo("parole")]);
@@ -19,7 +28,9 @@ function build(
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
   const actions = new ActionStore(store.db);
-  const records = new RecordStore(store.db);
+  const records = new RecordStore(store.db, {
+    notesDir: o.outputsDir ? join(o.outputsDir, "notes") : undefined,
+  });
   const repos = new RepoList(store.db, ["josh/fio", "josh/parole"]);
   const app = createApp(store, {
     token: o.token ?? "",
@@ -27,6 +38,7 @@ function build(
     watch,
     actions,
     records,
+    outputsDir: o.outputsDir,
     summarizeEvery: 0,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
@@ -49,6 +61,102 @@ async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
 }
 
 describe("app", () => {
+  it("lists write_note files and downloads bytes behind authentication", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-outputs-"));
+    const provider = new FakeProvider([
+      [
+        call("note", "write_note", { title: "Design notes", text: "A saved decision." }),
+        done("tool_calls"),
+      ],
+      [text("Saved."), done()],
+    ]);
+    const { app, store } = build({ token: "secret", provider, outputsDir: join(dir, "outputs") });
+    try {
+      const auth = { Authorization: "Bearer secret" };
+      expect((await app.request("/api/outputs")).status).toBe(401);
+      expect((await app.request("/api/outputs/download?path=notes/test.md")).status).toBe(401);
+      expect(await (await app.request("/api/outputs", { headers: auth })).json()).toEqual({
+        outputs: [],
+        error: null,
+      });
+      await sse(
+        await app.request("/api/chat", {
+          method: "POST",
+          headers: { ...auth, "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "Keep these notes" }),
+        }),
+      );
+      mkdirSync(join(dir, "outputs", "drafts"));
+      writeFileSync(join(dir, "outputs", "drafts", "résumé #1.txt"), "Draft text");
+      writeFileSync(join(dir, "secret"), "private");
+      symlinkSync(join(dir, "secret"), join(dir, "outputs", "secret-link"));
+      symlinkSync(dir, join(dir, "outputs", "dir-link"));
+      const listing = await (await app.request("/api/outputs", { headers: auth })).json();
+      expect(listing.error).toBeNull();
+      expect(listing.outputs).toHaveLength(2);
+      const note = listing.outputs.find((f: { path: string }) => f.path.startsWith("notes/"));
+      const file = await app.request(note.download_url, { headers: auth });
+      expect(file.status).toBe(200);
+      expect(file.headers.get("content-type")).toBe("application/octet-stream");
+      expect(file.headers.get("content-disposition")).toContain("attachment;");
+      expect(file.headers.get("cache-control")).toBe("no-store");
+      expect(await file.text()).toContain("A saved decision.");
+      const draft = listing.outputs.find((f: { path: string }) => f.path.startsWith("drafts/"));
+      const download = await app.request(draft.download_url, { headers: auth });
+      expect(download.headers.get("content-disposition")).toContain("r%C3%A9sum%C3%A9%20%231.txt");
+      expect(await download.text()).toBe("Draft text");
+      for (const path of [
+        "../secret",
+        "/secret",
+        "drafts/../../secret",
+        "secret-link",
+        "dir-link/secret",
+        "notes",
+        "missing",
+        "notes\\secret",
+        "a\u0000b",
+      ]) {
+        expect(
+          (
+            await app.request(`/api/outputs/download?path=${encodeURIComponent(path)}`, {
+              headers: auth,
+            })
+          ).status,
+        ).toBe(404);
+      }
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caches connector identity, reports failures, and retries on refresh", async () => {
+    const { app, github } = build();
+    const identity = vi.fn().mockResolvedValue({ login: "josh", scopes: ["repo", "read:org"] });
+    Object.assign(github, { identity });
+    const read = async (refresh = false) =>
+      (await app.request(`/api/status${refresh ? "?refresh=1" : ""}`)).json();
+    expect((await read()).github).toEqual({
+      configured: true,
+      login: "josh",
+      scopes: ["repo", "read:org"],
+      error: null,
+    });
+    await read();
+    expect(identity).toHaveBeenCalledTimes(1);
+    identity.mockRejectedValueOnce(new Error("GitHub 401 for /user"));
+    expect((await read(true)).github).toMatchObject({
+      login: "josh",
+      error: "GitHub 401 for /user",
+    });
+    identity.mockResolvedValueOnce({ login: "new-login", scopes: null });
+    expect((await read(true)).github).toMatchObject({
+      login: "new-login",
+      scopes: null,
+      error: null,
+    });
+  });
+
   it("requires the token when one is set, by query, cookie, or bearer", async () => {
     const { app } = build({ token: "secret" });
     expect((await app.request("/api/status")).status).toBe(401);
@@ -393,6 +501,8 @@ describe("GitHub writes behind confirmation", () => {
     title: "feat: thing 7",
     state: "open",
     merged: false,
+    mergeable: true,
+    mergeable_state: "clean",
     head: { sha: "head7", ref: "feat/thing-7", repo: { full_name: "josh/fio" } },
   };
   const gh = () =>
@@ -546,24 +656,94 @@ describe("GitHub writes behind confirmation", () => {
     expect(store.list().length).toBe(before + 1);
   });
 
+  it("uses an allowed method after confirming a mergeable pull request", async () => {
+    const github = gh();
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const { app, actions } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "head7", method: "squash" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "done",
+      result: { merged: true, method: "rebase" },
+    });
+    expect(github.requests).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "head7" },
+      },
+    ]);
+  });
+
   it("records a failed write and says so in the conversation", async () => {
     const github = gh();
     github.request = async () => {
-      throw new Error("GitHub 409 for PUT: head moved");
+      throw new Error(
+        'GitHub 405 for PUT /repos/josh/fio/pulls/7/merge: {"message":"Pull Request is not mergeable"}',
+      );
     };
     const { app, actions, store } = build({ github });
     const a = actions.propose(
       "merge_pull_request",
-      { repo: "josh/fio", number: 7, sha: "old" },
+      { repo: "josh/fio", number: 7, sha: "head7" },
       "Merge josh/fio#7",
     );
     expect(await confirm(app, a.id)).toMatchObject({
       status: "failed",
-      error: "GitHub 409 for PUT: head moved",
+      error: "not merged: 405 Pull Request is not mergeable",
     });
     expect(store.list().at(-1)?.parts[0]).toMatchObject({
-      text: "Merge josh/fio#7: failed (GitHub 409 for PUT: head moved)",
+      text: "Merge josh/fio#7: failed (not merged: 405 Pull Request is not mergeable)",
     });
+  });
+
+  it("never calls merge on a conflicting, uncomputed, or moved pull request", async () => {
+    const cases = [
+      [
+        { mergeable: false, mergeable_state: "dirty" },
+        "head7",
+        "merge conflicts; resolve them first",
+      ],
+      [
+        { mergeable: null, mergeable_state: "unknown" },
+        "head7",
+        "GitHub has not computed mergeability yet; try again shortly",
+      ],
+      [{}, "old", "head moved from old to head7 since the proposal; propose the merge again"],
+    ] as const;
+    for (const [state, sha, error] of cases) {
+      const github = new FakeGitHub([repo("fio")], {
+        "/repos/josh/fio/pulls/7": { ...openPull, ...state },
+      });
+      const { app, actions } = build({ github });
+      const a = actions.propose("merge_pull_request", { repo: "josh/fio", number: 7, sha }, "m");
+      expect(await confirm(app, a.id)).toMatchObject({
+        status: "failed",
+        error: `not merged: ${error}`,
+      });
+      expect(github.requests).toEqual([]);
+    }
+  });
+
+  it("does not propose merging a pull request GitHub reports as conflicting", async () => {
+    const provider = new FakeProvider([
+      [call("c1", "merge_pull_request", { repo: "josh/fio", number: 7 }), done("tool_calls")],
+      [text("It conflicts."), done()],
+    ]);
+    const github = new FakeGitHub([repo("fio")], {
+      "/repos/josh/fio/pulls/7": { ...openPull, mergeable: false, mergeable_state: "dirty" },
+    });
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "merge #7" })));
+    expect(events.find((e) => e.event === "tool_result")?.data).toMatchObject({ is_error: true });
+    expect(actions.list()).toEqual([]);
   });
 
   it("does not propose merging a pull request that is already merged", async () => {

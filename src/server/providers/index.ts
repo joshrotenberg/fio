@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ProviderInfo } from "../../shared/schema.ts";
 import { AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from "./anthropic.ts";
 import { ClaudeCodeProvider } from "./claude-code.ts";
+import { observedProvider } from "./observed.ts";
 import {
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENAI_URL,
@@ -10,7 +12,7 @@ import {
 } from "./openai.ts";
 import type { Provider } from "./types.ts";
 
-export type ProviderInfo = { id: string; model: string; configured: boolean };
+export type { ProviderInfo } from "../../shared/schema.ts";
 
 /**
  * Every provider fio knows, built from the environment and the data dir. The capo uses one
@@ -61,6 +63,13 @@ export class Providers {
     const localReady = Boolean(local.baseUrl && local.model);
     if (localReady) this.addCompatible(local);
     this.info.push({ id: "local", model: local.model, configured: localReady });
+    for (const info of this.info) {
+      info.last_call_at = null;
+      info.last_latency_ms = null;
+      info.last_error = null;
+      const provider = this.all.get(info.id);
+      if (provider) this.all.set(info.id, observedProvider(provider, info));
+    }
   }
 
   private addCompatible(o: OpenAICompatibleOptions) {
@@ -78,10 +87,13 @@ export class Providers {
     const base = this.all.get(id);
     if (!base) throw new Error(`provider ${id} is not configured`);
     if (base.model === model) return base;
-    if (id === "anthropic") return new AnthropicProvider({ apiKey: this.apiKey, model });
-    if (id === "claude-code") return new ClaudeCodeProvider({ model });
+    const info = this.info.find((i) => i.id === id);
+    if (!info) throw new Error(`provider ${id} has no configuration`);
+    const observe = (p: Provider) => observedProvider(p, info);
+    if (id === "anthropic") return observe(new AnthropicProvider({ apiKey: this.apiKey, model }));
+    if (id === "claude-code") return observe(new ClaudeCodeProvider({ model }));
     const compatible = this.compatible.get(id);
-    if (compatible) return new OpenAICompatibleProvider({ ...compatible, model });
+    if (compatible) return observe(new OpenAICompatibleProvider({ ...compatible, model }));
     return base;
   }
 

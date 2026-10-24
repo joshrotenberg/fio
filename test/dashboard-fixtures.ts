@@ -98,6 +98,7 @@ export const watch: WatchView = {
       reason: "needs a decision",
       status: "proposed",
       job_id: null,
+      error: null,
       updated_at: now,
     },
   ],

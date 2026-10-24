@@ -127,10 +127,28 @@ export const Dashboard = z.object({
 });
 export type Dashboard = z.infer<typeof Dashboard>;
 
-/** What the environment panel and the header show. */
+export const ProviderInfo = z.object({
+  id: z.string(),
+  model: z.string(),
+  configured: z.boolean(),
+  /** Observed calls only; configuration does not imply reachability. */
+  last_call_at: z.number().int().nullable().optional(),
+  last_latency_ms: z.number().int().nullable().optional(),
+  last_error: z.string().nullable().optional(),
+});
+export type ProviderInfo = z.infer<typeof ProviderInfo>;
+
+export const GitHubIdentity = z.object({
+  login: z.string().nullable(),
+  /** null when GitHub does not report OAuth scopes, including fine-grained tokens. */
+  scopes: z.array(z.string()).nullable(),
+});
+export type GitHubIdentity = z.infer<typeof GitHubIdentity>;
+
+/** What the panels and the header show. */
 export const Status = z.object({
   capo: z.object({ provider: z.string(), model: z.string(), tools: z.boolean() }),
-  providers: z.array(z.object({ id: z.string(), model: z.string(), configured: z.boolean() })),
+  providers: z.array(ProviderInfo),
   repos: z.array(z.string()),
   messages: z.number().int(),
   context_tokens: z.number().int(),
@@ -139,7 +157,11 @@ export const Status = z.object({
   /** The chat turn in progress, if any; a client can attach to it with GET /api/chat/stream. */
   turn: z.object({ id: z.string(), started_at: z.number().int() }).nullable().default(null),
   records: z.number().int().default(0),
-  github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
+  github: GitHubIdentity.extend({
+    configured: z.boolean(),
+    scopes: z.array(z.string()).nullable().optional(),
+    error: z.string().nullable().optional(),
+  }),
 });
 export type Status = z.infer<typeof Status>;
 

@@ -529,6 +529,7 @@ describe("release display and persistence", () => {
               reason: "publishes",
               status: "proposed",
               job_id: null,
+              error: null,
               updated_at: 1,
               release: p.release,
               release_check: passed().summary,

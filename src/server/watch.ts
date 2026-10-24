@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
-import type { Dashboard, RepoStatus } from "../shared/schema.ts";
+import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
 import { type GitHub, mergePull } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
 
@@ -45,6 +46,8 @@ export type Work = {
   reason: string;
   status: WorkStatus;
   job_id: string | null;
+  /** Why the last attempt did not land: GitHub's status and message, and what fio did next. */
+  error: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -125,6 +128,7 @@ CREATE TABLE IF NOT EXISTS work (
   reason TEXT NOT NULL,
   status TEXT NOT NULL,
   job_id TEXT,
+  error TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -306,16 +310,23 @@ export type WatchDeps = {
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
 
+/** Per-tick limits: acts queued and implement_issue proposals made, by repo. */
+type Limits = { active: Map<string, number>; proposed: Map<string, number> };
+const newLimits = (): Limits => ({ active: new Map(), proposed: new Map() });
+
+const selfRepo = () => process.env.FIO_SELF_REPO || "joshrotenberg/fio";
+
+const AGAIN = "; a merge is proposed again on the new head after checks and review";
+const moved = (from: string, to: string) =>
+  `head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)}${AGAIN}`;
+
 export class Watch {
   private db: DatabaseSync;
   private jobs: JobStore;
   private me: string;
   private deps: WatchDeps;
-  /** Pull request branches by repo and number, from the last look, for the direct steps. */
-  private pulls = new Map<
-    string,
-    { branch: string; sha: string; draft: boolean; release?: Release }
-  >();
+  /** Pull requests by repo and number, from the last look, for the direct steps. */
+  private pulls = new Map<string, { repo: RepoStatus; pull: PullSummary }>();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
 
   constructor(db: DatabaseSync, jobs: JobStore, me: string, deps: WatchDeps = {}) {
@@ -324,10 +335,12 @@ export class Watch {
     this.me = me;
     this.deps = deps;
     this.db.exec(SCHEMA);
-    const columns = this.db.prepare("PRAGMA table_info(work)").all() as { name: string }[];
-    if (!columns.some((c) => c.name === "release"))
+    const cols = this.db.prepare("PRAGMA table_info(work)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "error"))
+      this.db.exec("ALTER TABLE work ADD COLUMN error TEXT");
+    if (!cols.some((c) => c.name === "release"))
       this.db.exec("ALTER TABLE work ADD COLUMN release TEXT");
-    if (!columns.some((c) => c.name === "release_check"))
+    if (!cols.some((c) => c.name === "release_check"))
       this.db.exec("ALTER TABLE work ADD COLUMN release_check TEXT");
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS release_checks (repo TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL, base TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, job_id TEXT NOT NULL, at INTEGER NOT NULL)`,
@@ -364,22 +377,13 @@ export class Watch {
       checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
       releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
       harnesses: this.harnesses(),
-      selfRepo: process.env.FIO_SELF_REPO || "joshrotenberg/fio",
+      selfRepo: selfRepo(),
     });
     this.last = { at: now, candidates, error: d.error };
     this.pulls.clear();
     for (const r of d.repos)
       for (const p of r.pulls)
-        this.pulls.set(`${r.owner}/${r.name}#${p.number}`, {
-          branch: p.branch,
-          sha: p.head_sha,
-          draft: p.draft,
-          release:
-            p.release ??
-            (p.kind !== "pull" && releaseTool(p)
-              ? parseRelease(p, releaseTool(p) as string)
-              : undefined),
-        });
+        this.pulls.set(`${r.owner}/${r.name}#${p.number}`, { repo: r, pull: p });
     return candidates;
   }
 
@@ -392,8 +396,8 @@ export class Watch {
     const candidates = this.preview(d, now);
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
-    const live = new Set(
-      candidates.map((c) => `${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`),
+    const live = new Map(
+      candidates.map((c) => [`${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`, c.sha]),
     );
     // A failed snapshot has no candidates because it has no data, not because the work is over.
     // The dashboard lists only the most recent open items, so an item missing from it may
@@ -405,19 +409,28 @@ export class Watch {
       ]),
     );
     for (const w of d.error ? [] : this.proposals()) {
-      const current = candidates.find(
-        (c) =>
-          `${c.repo.owner}/${c.repo.name}` === w.repo &&
-          c.action === w.action &&
-          c.number === w.number,
-      );
-      if (
-        live.has(`${w.repo}|${w.action}|${w.number}`) &&
-        (!w.release ||
-          (current?.sha === w.sha && JSON.stringify(current.release) === JSON.stringify(w.release)))
-      )
-        continue;
-      if (
+      const sha = live.get(`${w.repo}|${w.action}|${w.number}`);
+      if (sha !== undefined) {
+        if (w.release) {
+          // A release card is pinned to the head and contents it was decided on.
+          const current = candidates.find(
+            (c) =>
+              `${c.repo.owner}/${c.repo.name}` === w.repo &&
+              c.action === w.action &&
+              c.number === w.number,
+          );
+          if (
+            current?.sha === w.sha &&
+            JSON.stringify(current.release) === JSON.stringify(w.release)
+          )
+            continue;
+        } else {
+          // A merge is pinned to the head it was decided on; a new head is planned afresh.
+          if (w.action !== "merge_pr" || !w.sha || sha === w.sha) continue;
+          touched.push(this.retire(w.id, moved(w.sha, sha), now));
+          continue;
+        }
+      } else if (
         !seen.has(`${w.repo}#${w.number}`) &&
         (await this.stillOpen(w)) &&
         !candidates.some((c) => c.release && `${c.repo.owner}/${c.repo.name}` === w.repo)
@@ -428,101 +441,208 @@ export class Watch {
         .run(now, w.id);
       touched.push(this.get(w.id) ?? w);
     }
-    const active = new Map<string, number>();
-    const proposed = new Map<string, number>();
-    for (const c of candidates) {
-      const repo = `${c.repo.owner}/${c.repo.name}`;
-      const open = this.open(repo, c.action, c.number);
-      if (open) continue;
-      if (c.decision.verdict === "act") {
-        const n = active.get(repo) ?? this.activeJobs(repo);
-        if (n >= 1) continue;
-        active.set(repo, n + 1);
-      }
-      if (c.decision.verdict === "ask") {
-        const dismissed = c.release
-          ? this.db
-              .prepare(
-                "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND sha = ? AND status = 'dismissed' AND updated_at >= ?",
-              )
-              .all(repo, c.action, c.number, c.sha, now - DISMISS_HOLD_MS)
-              .map(workRow)
-              .some((w) => w.release?.base_sha === c.release?.base_sha)
-          : this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0;
-        if (dismissed) continue;
-        // The cap is for the backlog; PR lifecycle asks are bounded by open PRs and always recorded.
-        if (c.action === "implement_issue") {
-          const n =
-            proposed.get(repo) ?? this.count(repo, "implement_issue", undefined, "proposed");
-          if (n >= MAX_PROPOSALS_PER_REPO) continue;
-          proposed.set(repo, n + 1);
-        }
-      }
-      const w: Work = {
-        id: randomUUID(),
-        repo,
-        action: c.action,
-        number: c.number,
-        title: c.title,
-        url: c.url,
-        sha: c.sha,
-        harness: c.harness,
-        release: c.release,
-        release_check: c.release_check,
-        verdict: c.decision.verdict,
-        rule: c.decision.rule,
-        reason: c.decision.reason,
-        status:
-          c.decision.verdict === "act"
-            ? "queued"
-            : c.decision.verdict === "ask"
-              ? "proposed"
-              : "skipped",
-        job_id: null,
-        created_at: now,
-        updated_at: now,
-      };
-      if (
-        w.status === "skipped" &&
-        this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
-      )
-        continue;
-      if (w.status === "queued" && DIRECT.includes(w.action)) {
-        this.insert(w);
-        await this.perform(w);
-        touched.push(this.get(w.id) ?? w);
-        continue;
-      }
-      if (w.status === "queued") w.job_id = this.enqueue(w).id;
-      this.insert(w);
-      touched.push(w);
-    }
+    const limits = newLimits();
+    for (const c of candidates) touched.push(...(await this.consider(c, now, limits)));
     return touched;
   }
 
+  /** One candidate through the rules: queued, performed, proposed, noted as skipped, or left for later. */
+  private async consider(c: Candidate, now: number, limits: Limits): Promise<Work[]> {
+    const repo = `${c.repo.owner}/${c.repo.name}`;
+    if (this.open(repo, c.action, c.number)) return [];
+    let decision = c.decision;
+    // Mergeability is read fresh before a merge is proposed or run: the dashboard's can be old.
+    if (c.action === "merge_pr" && !c.release && decision.verdict !== "skip" && this.deps.github) {
+      const gate = await this.gate(repo, c.number, c.sha);
+      // Not computed yet asks again next tick; a moved head is planned again on the next look.
+      if (gate.kind === "wait" || gate.kind === "moved") return [];
+      if (gate.kind === "conflict")
+        return this.routeConflict(
+          { repo, number: c.number, sha: c.sha, title: c.title, url: c.url },
+          gate.reason,
+          now,
+          limits,
+        );
+      if (gate.kind === "refused")
+        decision = { verdict: "skip", rule: "mergeable", reason: gate.reason };
+    }
+    if (decision.verdict === "act") {
+      const n = limits.active.get(repo) ?? this.activeJobs(repo);
+      if (n >= 1) return [];
+      // A direct step finishes within the tick and holds no job, so it leaves the slot free.
+      limits.active.set(repo, DIRECT.includes(c.action) ? n : n + 1);
+    }
+    if (decision.verdict === "ask") {
+      const dismissed = c.release
+        ? this.db
+            .prepare(
+              "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND sha = ? AND status = 'dismissed' AND updated_at >= ?",
+            )
+            .all(repo, c.action, c.number, c.sha, now - DISMISS_HOLD_MS)
+            .map(workRow)
+            .some((w) => w.release?.base_sha === c.release?.base_sha)
+        : this.count(repo, c.action, c.number, "dismissed", now - DISMISS_HOLD_MS) > 0;
+      if (dismissed) return [];
+      // The cap is for the backlog; PR lifecycle asks are bounded by open PRs and always recorded.
+      if (c.action === "implement_issue") {
+        const n =
+          limits.proposed.get(repo) ?? this.count(repo, "implement_issue", undefined, "proposed");
+        if (n >= MAX_PROPOSALS_PER_REPO) return [];
+        limits.proposed.set(repo, n + 1);
+      }
+    }
+    const w: Work = {
+      id: randomUUID(),
+      repo,
+      action: c.action,
+      number: c.number,
+      title: c.title,
+      url: c.url,
+      sha: c.sha,
+      harness: c.harness,
+      release: c.release,
+      release_check: c.release_check,
+      verdict: decision.verdict,
+      rule: decision.rule,
+      reason: decision.reason,
+      status:
+        decision.verdict === "act" ? "queued" : decision.verdict === "ask" ? "proposed" : "skipped",
+      job_id: null,
+      error: null,
+      created_at: now,
+      updated_at: now,
+    };
+    if (
+      w.status === "skipped" &&
+      this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
+    )
+      return [];
+    if (w.status === "queued" && DIRECT.includes(w.action)) {
+      this.insert(w);
+      const more = await this.perform(w, limits);
+      return [this.get(w.id) ?? w, ...more];
+    }
+    if (w.status === "queued") w.job_id = this.enqueue(w).id;
+    this.insert(w);
+    return [w];
+  }
+
+  /** The live mergeability of a PR; a failed read waits for the next tick rather than failing. */
+  private async gate(repo: string, n: number, sha: string): Promise<Gate> {
+    const gh = this.deps.github;
+    if (!gh) return { kind: "wait", reason: "no GitHub client" };
+    return mergeGate(gh, repo, n, sha).catch((e: unknown) => ({
+      kind: "wait" as const,
+      reason: githubError(e).message,
+    }));
+  }
+
   /**
-   * The direct steps, no agent: mark ready or merge through the GitHub API (squash when the repo allows it), recorded
-   * as an action with its result. Preconditions are re-checked against the last look.
+   * A merge that hit conflicts is not a failed attempt: it is retired with the reason, and the
+   * PR goes to resolve_conflicts through the same rules as any other candidate. Once that
+   * pushes, the new head is checked and reviewed before a merge is proposed again.
    */
-  private async perform(w: Work, confirmed = false): Promise<void> {
+  private async routeConflict(
+    merge: Pick<Work, "repo" | "number" | "sha" | "title" | "url"> & { id?: string },
+    reason: string,
+    now: number,
+    limits: Limits,
+  ): Promise<Work[]> {
+    const pr = this.pulls.get(`${merge.repo}#${merge.number}`);
+    const existing = this.open(merge.repo, "resolve_conflicts", merge.number);
+    let fix: Work[] = [];
+    if (pr && !existing) {
+      const pull = { ...pr.pull, mergeable: "conflicting" as const };
+      fix = await this.consider(
+        {
+          repo: pr.repo,
+          action: "resolve_conflicts",
+          number: merge.number,
+          title: pull.title,
+          url: pull.url,
+          sha: pull.head_sha,
+          harness: null,
+          decision: decide("resolve_conflicts", {
+            me: this.me,
+            repo: pr.repo,
+            pull,
+            active_jobs: this.activeJobs(merge.repo),
+            failed_attempts: this.count(merge.repo, "resolve_conflicts", merge.number, "failed"),
+            self_repo: selfRepo(),
+          }),
+        },
+        now,
+        limits,
+      );
+    }
+    const routed = fix.find((f) => f.action === "resolve_conflicts") ?? existing;
+    const note = `${reason}, ${routed ? `resolve_conflicts ${routed.status}` : "resolve_conflicts not queued yet"}`;
+    if (merge.id) return [this.retire(merge.id, note, now), ...fix];
+    // A merge that was only a candidate is noted once, when its fix is recorded; until then
+    // the next tick tries again.
+    if (!fix.length) return [];
+    const w: Work = {
+      id: randomUUID(),
+      repo: merge.repo,
+      action: "merge_pr",
+      number: merge.number,
+      title: merge.title,
+      url: merge.url,
+      sha: merge.sha,
+      harness: null,
+      verdict: "skip",
+      rule: "mergeable",
+      reason,
+      status: "stale",
+      job_id: null,
+      error: note,
+      created_at: now,
+      updated_at: now,
+    };
+    this.insert(w);
+    return [w, ...fix];
+  }
+
+  /** Retire work that no longer applies, keeping why on the row. */
+  private retire(id: string, error: string, now = Date.now()): Work {
+    this.db
+      .prepare("UPDATE work SET status = 'stale', error = ?, updated_at = ? WHERE id = ?")
+      .run(error, now, id);
+    return this.get(id) as Work;
+  }
+
+  /**
+   * The direct steps, no agent: mark ready or merge through the GitHub API using an allowed
+   * method, recorded as an action with its result. A merge's error is kept on the row; a
+   * conflict or a moved head retires it instead of counting as a failed attempt.
+   */
+  private async perform(w: Work, limits?: Limits, confirmed = false): Promise<Work[]> {
     const gh = this.deps.github;
     const actions = this.deps.actions;
-    const finish = (status: WorkStatus) =>
+    const finish = (status: WorkStatus, error: string | null = null) =>
       this.db
-        .prepare("UPDATE work SET status = ?, updated_at = ? WHERE id = ?")
-        .run(status, Date.now(), w.id);
+        .prepare("UPDATE work SET status = ?, error = ?, updated_at = ? WHERE id = ?")
+        .run(status, error, Date.now(), w.id);
     if (!gh || !actions) {
       finish("proposed");
-      return;
+      return [];
     }
     const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    if (w.action === "merge_pr" && !w.release && pr?.pull.head_sha !== w.sha) {
+      this.retire(
+        w.id,
+        pr ? moved(w.sha, pr.pull.head_sha) : "the pull request is not in the last look",
+      );
+      return [];
+    }
     const a = actions.propose(
       w.action as "ready_pr" | "merge_pr",
       { repo: w.repo, number: w.number, sha: w.sha },
       `${w.action === "merge_pr" ? "Merge" : "Mark ready"} ${w.repo}#${w.number}: ${w.title}`,
     );
     const done = await actions.confirm(a.id, async () => {
-      if (!pr || pr.sha !== w.sha) throw new Error("the pull request moved since the last look");
+      if (!pr || pr.pull.head_sha !== w.sha)
+        throw new Error("the pull request moved since the last look");
       if (w.release) {
         if (w.action === "merge_pr" && !confirmed)
           throw new Error("release merges require confirmation");
@@ -575,17 +695,31 @@ export class Watch {
         if (review?.verdict !== "approve") throw new Error("no approving review of this head");
       }
       const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
-      await gh.request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.branch}`).catch(() => {});
+      await gh
+        .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
+        .catch(() => {});
       return { merged: merged.merged, sha: merged.sha, method: merged.method };
     });
-    finish(done?.status === "done" ? "done" : "failed");
-    if (w.action === "merge_pr" && done?.status === "done" && done.result?.merged)
-      this.deps.afterMerge?.({
-        repo: w.repo,
-        number: w.number,
-        sha: String(done.result.sha ?? ""),
-        release: w.release,
-      });
+    if (done?.status === "done") {
+      finish("done");
+      if (w.action === "merge_pr" && done.result?.merged)
+        this.deps.afterMerge?.({
+          repo: w.repo,
+          number: w.number,
+          sha: String(done.result.sha ?? ""),
+          release: w.release,
+        });
+      return [];
+    }
+    const e = githubError(done?.error ?? "unknown error");
+    if (w.action === "merge_pr" && !w.release && isConflict(e))
+      return (await this.routeConflict(w, e.message, Date.now(), limits ?? newLimits())).slice(1);
+    if (w.action === "merge_pr" && isMoved(e)) {
+      this.retire(w.id, `${e.message}${AGAIN}`);
+      return [];
+    }
+    finish("failed", e.message);
+    return [];
   }
 
   checkOf(repo: string, n: number, sha: string): Check | undefined {
@@ -632,6 +766,7 @@ export class Watch {
       )
       .get(repo, n, sha, base) as { result: string; summary: string } | undefined;
   }
+
   recordReleaseCheck(jobId: string, done: string) {
     const row = this.db
       .prepare("SELECT * FROM work WHERE job_id = ? AND action = 'check_release'")
@@ -667,11 +802,27 @@ export class Watch {
         return this.get(id);
       }
     }
+    if (w.action === "merge_pr" && !w.release && this.deps.github && this.deps.actions) {
+      const gate = await this.gate(w.repo, w.number, w.sha);
+      if (gate.kind === "wait") {
+        // Still a proposal: Go again once GitHub has an answer.
+        this.db
+          .prepare("UPDATE work SET error = ?, updated_at = ? WHERE id = ?")
+          .run(`not merged: ${gate.reason}`, Date.now(), id);
+        return this.get(id);
+      }
+      if (gate.kind === "moved") return this.retire(id, `${gate.reason}${AGAIN}`);
+      if (gate.kind === "refused") return this.retire(id, `not merged: ${gate.reason}`);
+      if (gate.kind === "conflict") {
+        await this.routeConflict(w, gate.reason, Date.now(), newLimits());
+        return this.get(id);
+      }
+    }
     if (DIRECT.includes(w.action)) {
       this.db
         .prepare("UPDATE work SET status = 'queued', updated_at = ? WHERE id = ?")
         .run(Date.now(), id);
-      await this.perform(w, true);
+      await this.perform(w, newLimits(), true);
       return this.get(id);
     }
     const job = this.enqueue(w);
@@ -755,7 +906,7 @@ export class Watch {
         kind: "check",
         input: {
           repo: w.repo,
-          branch: pr?.branch ?? "",
+          branch: pr?.pull.branch ?? "",
           sha: w.sha,
           action: w.action,
           number: w.number,
@@ -856,8 +1007,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, created_at, updated_at, release, release_check)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -873,6 +1024,7 @@ export class Watch {
         w.reason,
         w.status,
         w.job_id,
+        w.error,
         w.created_at,
         w.updated_at,
         w.release ? JSON.stringify(w.release) : null,

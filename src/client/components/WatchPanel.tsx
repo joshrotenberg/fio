@@ -46,6 +46,7 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
+          {w.error && <p className="text-bad">last attempt: {w.error}</p>}
           <div className="mt-1 flex gap-1">
             <button
               type="button"
@@ -69,18 +70,21 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
         </div>
       ))}
       {rest.map((w) => (
-        <div key={w.id} className="flex items-center gap-2">
-          <span className="w-16 shrink-0 text-muted">{w.status}</span>
-          <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
-          <a
-            href={w.url}
-            target="_blank"
-            rel="noreferrer"
-            className="truncate hover:underline"
-            title={w.reason}
-          >
-            {w.repo.split("/")[1]}#{w.number} {w.title}
-          </a>
+        <div key={w.id}>
+          <div className="flex items-center gap-2">
+            <span className="w-16 shrink-0 text-muted">{w.status}</span>
+            <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
+            <a
+              href={w.url}
+              target="_blank"
+              rel="noreferrer"
+              className="truncate hover:underline"
+              title={w.reason}
+            >
+              {w.repo.split("/")[1]}#{w.number} {w.title}
+            </a>
+          </div>
+          {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}
         </div>
       ))}
       {view.work.length === 0 && view.last && view.last.candidates.length > 0 && (

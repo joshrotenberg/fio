@@ -23,6 +23,7 @@ import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { OutputFiles } from "./outputs.ts";
 import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
@@ -59,6 +60,7 @@ export type AppOptions = {
   watch: Watch;
   actions: ActionStore;
   records: RecordStore;
+  outputsDir?: string;
   sprites?: Sprites;
   publications?: Publications;
   /** Estimated tokens of history sent to the capo; the summary covers what falls outside. */
@@ -92,6 +94,7 @@ export function createApp(store: Store, o: AppOptions) {
     new Publications(store.db, o.github, (text) => {
       store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
     });
+  const outputs = new OutputFiles(o.outputsDir);
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
   let lastChangeMessage = 0;
@@ -209,7 +212,30 @@ export function createApp(store: Store, o: AppOptions) {
       watch: o.watch,
     });
   const staleMs = o.staleMs ?? 120_000;
-  let login: string | null | undefined;
+  let githubIdentity: Status["github"] = {
+    configured: o.github.configured,
+    login: null,
+    scopes: null,
+    error: null,
+  };
+  let identityExpires = 0;
+  let identityPending: Promise<void> | undefined;
+  const refreshIdentity = () => {
+    identityPending ??= (async () => {
+      try {
+        const identity = o.github.identity
+          ? await o.github.identity()
+          : { login: await o.github.login(), scopes: null };
+        githubIdentity = { configured: o.github.configured, ...identity, error: null };
+      } catch (e) {
+        githubIdentity = { ...githubIdentity, error: e instanceof Error ? e.message : String(e) };
+      } finally {
+        identityExpires = Date.now() + 60_000;
+        identityPending = undefined;
+      }
+    })();
+    return identityPending;
+  };
 
   // ?k=TOKEN on any URL sets the cookie, so one link signs a device in.
   app.use("*", async (c, next) => {
@@ -240,7 +266,7 @@ export function createApp(store: Store, o: AppOptions) {
   });
 
   app.get("/api/status", async (c) => {
-    if (login === undefined) login = await o.github.login().catch(() => null);
+    if (Date.now() >= identityExpires || c.req.query("refresh") === "1") await refreshIdentity();
     const status: Status = {
       capo: { provider: o.capo.id, model: o.capo.model, tools: o.capo.capabilities.tools },
       providers: o.providers,
@@ -250,7 +276,7 @@ export function createApp(store: Store, o: AppOptions) {
       summarized: currentSummary(o.records)?.upTo ?? 0,
       turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
       records: o.records.count(),
-      github: { configured: o.github.configured, login },
+      github: githubIdentity,
     };
     return c.json(status);
   });
@@ -282,6 +308,27 @@ export function createApp(store: Store, o: AppOptions) {
         .map((c) => publications.track(c.repo, c.number as number, c.release)),
     );
     return c.json(result);
+  });
+
+  app.get("/api/outputs", async (c) => {
+    try {
+      return c.json({ outputs: await outputs.list(), error: null });
+    } catch (e) {
+      return c.json({ outputs: [], error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.get("/api/outputs/download", async (c) => {
+    const path = c.req.query("path") ?? "";
+    const content = await outputs.read(path);
+    if (content === null) return c.json({ error: "not found" }, 404);
+    c.header("Content-Type", "application/octet-stream");
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="output"; filename*=UTF-8''${encodeURIComponent(path.split("/").at(-1) ?? "output").replace(/'/g, "%27")}`,
+    );
+    c.header("X-Content-Type-Options", "nosniff");
+    return c.body(new Uint8Array(content));
   });
 
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.

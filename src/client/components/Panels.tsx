@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Change, Changes } from "../../shared/changes.ts";
+import type { Outputs } from "../../shared/outputs.ts";
 import type { Dashboard, ItemContext, RepoStatus, Status } from "../../shared/schema.ts";
 import type { JobsView, WatchView } from "../lib/api.ts";
 import { pullContext, repoContext } from "../lib/discussion.ts";
@@ -30,6 +31,9 @@ export function EnvironmentPanels({ status }: { status: Status | null }) {
         ) : (
           <Muted>Loading</Muted>
         )}
+      </Panel>
+      <Panel title="Connectors">
+        {status ? <ConnectorsPanel status={status} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel title="Context">
         {status ? (
@@ -64,6 +68,7 @@ export function ActivityPanels({
   status,
   dashboard,
   changes,
+  outputs,
   jobs,
   watch,
   onRefresh,
@@ -72,6 +77,7 @@ export function ActivityPanels({
   status: Status | null;
   dashboard: Dashboard | null;
   changes: Changes | null;
+  outputs?: Outputs | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   onRefresh: () => void;
@@ -96,6 +102,9 @@ export function ActivityPanels({
       </Panel>
       <Panel title="Records">
         {status ? <RecordsPanel total={status.records} /> : <Muted>Loading</Muted>}
+      </Panel>
+      <Panel title="Outputs">
+        {outputs ? <OutputsPanel view={outputs} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel
         title="Changes"
@@ -129,6 +138,65 @@ export function ActivityPanels({
         )}
       </Panel>
     </>
+  );
+}
+
+export function ConnectorsPanel({ status }: { status: Status }) {
+  const github = status.github;
+  return (
+    <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
+      <div>
+        <h3 className="font-medium">GitHub</h3>
+        <p>{github.configured ? "Token configured" : "Not configured"}</p>
+        <p className="text-muted">Login: {github.login ?? "unknown"}</p>
+        <p className="text-muted">
+          Scopes:{" "}
+          {github.scopes == null ? "not reported" : github.scopes.join(", ") || "none reported"}
+        </p>
+        {github.error && <p className="text-bad">Last error: {github.error}</p>}
+      </div>
+      {status.providers.map((p) => (
+        <div key={p.id}>
+          <h3 className="font-medium">{p.id}</h3>
+          <p>
+            {p.configured ? "Configured" : "Not configured"}
+            {p.model ? ` / ${p.model}` : ""}
+          </p>
+          <p className="text-muted">
+            Last call: {p.last_call_at == null ? "none observed" : relativeTime(p.last_call_at)}
+          </p>
+          <p className="text-muted">
+            Last latency: {p.last_latency_ms == null ? "not measured" : `${p.last_latency_ms} ms`}
+          </p>
+          <p className={p.last_error ? "text-bad" : "text-muted"}>
+            Last error: {p.last_error ?? "none recorded"}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function OutputsPanel({ view }: { view: Outputs }) {
+  return (
+    <div className="space-y-2 text-sm">
+      {view.error && <p className="text-bad [overflow-wrap:anywhere]">{view.error}</p>}
+      {!view.outputs.length && !view.error && <Muted>No outputs yet</Muted>}
+      {view.outputs.map((file) => (
+        <div key={file.path} className="min-w-0">
+          <a
+            href={file.download_url}
+            download
+            className="text-brand hover:underline [overflow-wrap:anywhere]"
+          >
+            {file.path}
+          </a>
+          <p className="text-xs text-muted">
+            {file.bytes.toLocaleString()} bytes · {relativeTime(file.updated_at)}
+          </p>
+        </div>
+      ))}
+    </div>
   );
 }
 
