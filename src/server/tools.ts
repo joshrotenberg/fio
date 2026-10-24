@@ -8,6 +8,7 @@ import {
   FileIssue,
   MergePull,
   OpenPull,
+  RepoRef,
   SetLabels,
 } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
@@ -16,6 +17,7 @@ import type { JobStore } from "./jobs.ts";
 import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
+import type { RepoList } from "./repos.ts";
 import type { Watch } from "./watch.ts";
 
 /** A tool the capo can call: a provider-neutral spec plus the function behind it. */
@@ -227,12 +229,14 @@ export function jobTools(jobs: JobStore): Tool[] {
 
 /**
  * Write tools. Each one records a proposal and tells the model so; the person confirms in the
- * chat and only then does anything reach GitHub. `gh` is used for reads only, to pin what a
- * proposal is about. `onProposal` lets the chat stream show the card.
+ * chat and only then does anything reach GitHub or change the repo list. `gh` and `repos` are
+ * read only here, to pin what a proposal is about. `onProposal` lets the chat stream show the
+ * card.
  */
 export function writeTools(
   actions: ActionStore,
   gh: GitHub,
+  repos: RepoList,
   onProposal: (id: string) => void,
 ): Tool[] {
   const AWAIT =
@@ -314,6 +318,31 @@ export function writeTools(
           { ...input, sha: pr.head.sha, branch },
           `Merge ${input.repo}#${input.number} (${input.method}): ${pr.title}`,
         );
+      },
+    ),
+    tool(
+      "add_repo",
+      `Propose adding a repo to the list fio manages: the dashboard, the watch loop, and the workers' clones. ${AWAIT}`,
+      RepoRef,
+      async ({ repo }) => {
+        // GitHub's spelling of the name, and a repo that does not exist is never proposed.
+        const r = await gh.rest<{ full_name: string; archived?: boolean }>(`/repos/${repo}`);
+        if (repos.has(r.full_name)) throw new Error(`${r.full_name} is already in the list`);
+        return propose(
+          "add_repo",
+          { repo: r.full_name },
+          `Add ${r.full_name} to the repos fio manages${r.archived ? " (archived)" : ""}`,
+        );
+      },
+    ),
+    tool(
+      "remove_repo",
+      `Propose removing a repo from the list fio manages. Nothing on GitHub changes. ${AWAIT}`,
+      RepoRef,
+      async ({ repo }) => {
+        const name = repos.list().find((r) => r.toLowerCase() === repo.toLowerCase());
+        if (!name) throw new Error(`${repo} is not in the list: ${repos.list().join(", ")}`);
+        return propose("remove_repo", { repo: name }, `Remove ${name} from the repos fio manages`);
       },
     ),
   ];

@@ -5,6 +5,7 @@ import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
+import { RepoList } from "../src/server/repos.ts";
 import { Watch } from "../src/server/watch.ts";
 import type { JobKind } from "../src/worker/kinds/types.ts";
 import { runWorker, type WorkerConfig } from "../src/worker/worker.ts";
@@ -38,8 +39,8 @@ function harness() {
     capo: new FakeProvider([[text("x"), done()]]),
     providers: [],
     github,
-    dashboard: new DashboardCache(github, []),
-    repos: [],
+    dashboard: new DashboardCache(github, () => []),
+    repos: new RepoList(store.db),
     jobs,
     watch,
     actions,

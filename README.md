@@ -33,6 +33,10 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   Confirm runs the write and notes the result in the conversation, Dismiss records the
   decline. A merge proposal pins the head it was made against, so GitHub refuses it if the
   branch moved.
+- The repo list from the chat: `add_repo` and `remove_repo` propose a card the same way, and
+  the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
+  the database is created; after that the table is the list. A worker reads the list when it
+  starts, so a running worker picks up an added repo on its next restart.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
@@ -79,7 +83,7 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 
 | File            |                                                                   |
 | --------------- | ----------------------------------------------------------------- |
-| `fio.db`        | the conversation                                                  |
+| `fio.db`        | the conversation, the repo list, jobs, and records                |
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
@@ -97,7 +101,7 @@ startup, so the same build runs locally and on a Sprite.
 | `PORT`                | 8080                                          |                                      |
 | `FIO_DATA`            | `./data`                                      | database and secrets                 |
 | `FIO_TOKEN`           | contents of `fio.token`                       | required as `?k=`, cookie, or Bearer |
-| `FIO_REPOS`           | `joshrotenberg/fio,joshrotenberg/parole`      | repos fio manages, comma-separated   |
+| `FIO_REPOS`           | `joshrotenberg/fio,joshrotenberg/parole`      | seeds the repo list, comma-separated |
 | `FIO_CAPO_PROVIDER`   | `anthropic` if configured, else `claude-code` | the capo's provider                  |
 | `FIO_ANTHROPIC_MODEL` | `claude-opus-5-5`                             | model for the Anthropic provider     |
 | `FIO_CLAUDE_MODEL`    | `sonnet`                                      | model passed to `claude -p`          |

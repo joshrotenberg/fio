@@ -5,6 +5,7 @@ import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
+import { RepoList } from "../src/server/repos.ts";
 import { Watch } from "../src/server/watch.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
@@ -16,6 +17,7 @@ function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub
   const watch = new Watch(store.db, jobs, "josh");
   const actions = new ActionStore(store.db);
   const records = new RecordStore(store.db);
+  const repos = new RepoList(store.db, ["josh/fio", "josh/parole"]);
   const app = createApp(store, {
     token: o.token ?? "",
     jobs,
@@ -26,10 +28,10 @@ function build(o: { token?: string; provider?: FakeProvider; github?: FakeGitHub
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,
-    dashboard: new DashboardCache(github, ["josh/fio", "josh/parole"]),
-    repos: ["josh/fio", "josh/parole"],
+    dashboard: new DashboardCache(github, () => repos.list()),
+    repos,
   });
-  return { app, store, github, capo, jobs, actions, records };
+  return { app, store, github, capo, jobs, actions, records, repos };
 }
 
 async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
@@ -622,5 +624,95 @@ describe("records in the turn", () => {
     expect(res.total).toBe(4);
     const status = await (await app.request("/api/status")).json();
     expect(status).toMatchObject({ records: 4, summarized: 0 });
+  });
+});
+
+describe("the repo list from the chat", () => {
+  const post = (body: unknown) => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  it("adds and removes a repo only on confirm, and the dashboard reads the new list", async () => {
+    const provider = new FakeProvider([
+      [
+        call("c1", "add_repo", { repo: "josh/Fresh" }),
+        call("c2", "remove_repo", { repo: "Josh/Parole" }),
+        done("tool_calls"),
+      ],
+      [text("Two cards."), done()],
+    ]);
+    const github = new FakeGitHub([repo("fio")], {
+      "/repos/josh/Fresh": { full_name: "josh/fresh" },
+    });
+    const { app, actions, repos, store } = build({ provider, github });
+    const events = await sse(
+      await app.request("/api/chat", post({ text: "swap parole for fresh" })),
+    );
+    const cards = events
+      .filter((e) => e.event === "proposal")
+      .map((e) => e.data as { id: string; kind: string; summary: string });
+    expect(cards.map((c) => c.summary)).toEqual([
+      "Add josh/fresh to the repos fio manages",
+      "Remove josh/parole from the repos fio manages",
+    ]);
+    expect(repos.list()).toEqual(["josh/fio", "josh/parole"]);
+    expect(actions.list("proposed")).toHaveLength(2);
+
+    for (const c of cards) {
+      const a = await (
+        await app.request(`/api/actions/${c.id}/confirm`, { method: "POST" })
+      ).json();
+      expect(a.status).toBe("done");
+    }
+    expect(repos.list()).toEqual(["josh/fio", "josh/fresh"]);
+    expect(store.list().at(-1)?.parts[0]).toMatchObject({
+      text: "Removed josh/parole from the repos fio manages",
+    });
+    expect((await (await app.request("/api/status")).json()).repos).toEqual([
+      "josh/fio",
+      "josh/fresh",
+    ]);
+    await app.request("/api/repos?refresh=1");
+    expect(github.calls.filter((c) => c.startsWith("dashboard")).at(-1)).toBe(
+      "dashboard josh/fio,josh/fresh",
+    );
+    // Nothing went to GitHub but the read that checked the repo exists.
+    expect(github.posts).toEqual([]);
+    expect(github.requests).toEqual([]);
+  });
+
+  it("does not propose a repo that is missing, already listed, or not listed", async () => {
+    const provider = new FakeProvider([
+      [
+        call("c1", "add_repo", { repo: "josh/ghost" }),
+        call("c2", "add_repo", { repo: "josh/fio" }),
+        call("c3", "remove_repo", { repo: "josh/other" }),
+        done("tool_calls"),
+      ],
+      [text("None of those."), done()],
+    ]);
+    const github = new FakeGitHub([], { "/repos/josh/fio": { full_name: "josh/fio" } });
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "try" })));
+    expect(events.filter((e) => e.event === "proposal")).toEqual([]);
+    expect(actions.list()).toEqual([]);
+    const errors = events
+      .filter((e) => e.event === "tool_result")
+      .map((e) => JSON.stringify(e.data));
+    expect(errors.some((e) => e.includes("404"))).toBe(true);
+    expect(errors.some((e) => e.includes("already in the list"))).toBe(true);
+    expect(errors.some((e) => e.includes("not in the list"))).toBe(true);
+  });
+
+  it("a confirm that finds the list already changed fails and says so", async () => {
+    const { app, actions, repos } = build();
+    const a = actions.propose("remove_repo", { repo: "josh/parole" }, "r");
+    repos.remove("josh/parole");
+    const res = await (
+      await app.request(`/api/actions/${a.id}/confirm`, { method: "POST" })
+    ).json();
+    expect(res).toMatchObject({ status: "failed", error: "josh/parole is not in the list" });
   });
 });

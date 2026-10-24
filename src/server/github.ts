@@ -263,10 +263,11 @@ export class DashboardCache {
   private inflight: Promise<Dashboard> | null = null;
 
   private gh: GitHub;
-  private repos: string[];
+  private repos: () => string[];
   private ttlMs: number;
 
-  constructor(gh: GitHub, repos: string[], ttlMs = 60_000) {
+  /** `repos` is read on every fetch, so a change to the list shows on the next one. */
+  constructor(gh: GitHub, repos: () => string[], ttlMs = 60_000) {
     this.gh = gh;
     this.repos = repos;
     this.ttlMs = ttlMs;
@@ -290,7 +291,7 @@ export class DashboardCache {
       return this.last;
     }
     try {
-      this.last = { repos: await this.gh.dashboard(this.repos), fetched_at, error: null };
+      this.last = { repos: await this.gh.dashboard(this.repos()), fetched_at, error: null };
     } catch (e) {
       this.last = {
         repos: this.last?.repos ?? [],
