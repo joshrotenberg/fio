@@ -138,6 +138,10 @@
            :task (do (sprite-only) (print (on-sprite "sprite-env services restart fio --no-stream")))}
 
   ;; --- observe ---
+  health {:doc "One line per check on whether fio is working; exits 1 on a failure. `bb health json` for machines"
+          :requires ([health])
+          :task (System/exit (health/print-checks (health/run {:url url :token token})
+                                                  (= "json" (first *command-line-args*))))}
   status {:doc "Capo, providers, GitHub login, repos, message count; plus the Sprite service state"
           :task (do (when-not local?
                       (shell "sprite" "info" "-s" sprite)
