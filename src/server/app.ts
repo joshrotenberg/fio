@@ -212,6 +212,7 @@ export function createApp(store: Store, o: AppOptions) {
       messages: store.count(),
       context_tokens: store.contextTokens(),
       summarized: currentSummary(o.records)?.upTo ?? 0,
+      turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
       records: o.records.count(),
       github: { configured: o.github.configured, login },
     };
@@ -232,36 +233,52 @@ export function createApp(store: Store, o: AppOptions) {
   app.get("/api/repos", async (c) => c.json(await o.dashboard.get(c.req.query("refresh") === "1")));
 
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
-  app.post("/api/chat", async (c) => {
-    const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    if (body.data.reply_to && !store.get(body.data.reply_to))
-      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
-    const abort = new AbortController();
-    return streamSSE(c, async (stream) => {
-      stream.onAbort(() => abort.abort());
-      const emit = (e: ChatEvent) => {
-        void stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
-      };
-      const tools = [
-        ...readTools,
-        ...writeTools(o.actions, o.github, o.repos, (id) => {
-          const a = o.actions.get(id);
-          if (a)
-            emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
-        }),
-      ];
-      const turnId = randomUUID();
-      const maxCalls = nativeCallBudget();
-      const executed: ExecutedCall[] = [];
-      turns.set(turnId, { tools, emit, calls: 0, maxCalls, executed });
+  // The one turn in progress. It runs on its own: a client that disconnects (a phone that
+  // locks, a tab in the background) only stops listening, and any client can attach again and
+  // receive every event of the turn from the start. Only POST /api/chat/stop cancels it.
+  type Live = {
+    id: string;
+    started_at: number;
+    events: ChatEvent[];
+    listeners: Set<() => void>;
+    done: boolean;
+    abort: AbortController;
+  };
+  let live: Live | null = null;
+
+  const startTurn = (input: z.infer<typeof ChatRequest>): Live => {
+    const t: Live = {
+      id: randomUUID(),
+      started_at: Date.now(),
+      events: [],
+      listeners: new Set(),
+      done: false,
+      abort: new AbortController(),
+    };
+    live = t;
+    const emit = (e: ChatEvent) => {
+      t.events.push(e);
+      for (const wake of t.listeners) wake();
+    };
+    const tools = [
+      ...readTools,
+      ...writeTools(o.actions, o.github, o.repos, (id) => {
+        const a = o.actions.get(id);
+        if (a)
+          emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
+      }),
+    ];
+    const maxCalls = nativeCallBudget();
+    const executed: ExecutedCall[] = [];
+    turns.set(t.id, { tools, emit, calls: 0, maxCalls, executed });
+    void (async () => {
       try {
         await runCapo(
           {
             provider: o.capo,
             tools,
             bridge: o.selfUrl
-              ? { url: `${o.selfUrl}/api/turns/${turnId}`, token: o.token }
+              ? { url: `${o.selfUrl}/api/turns/${t.id}`, token: o.token }
               : undefined,
             maxNativeCalls: maxCalls,
             executed,
@@ -276,20 +293,81 @@ export function createApp(store: Store, o: AppOptions) {
                 memory: memoryFor(text),
               }),
           },
-          body.data,
+          input,
           emit,
-          abort.signal,
+          t.abort.signal,
         );
       } catch (e) {
-        if (!abort.signal.aborted) {
+        if (!t.abort.signal.aborted)
           emit({ type: "error", error: e instanceof Error ? e.message : String(e) });
-        }
       }
-      turns.delete(turnId);
-      await stream.writeSSE({ event: "done", data: "" });
+      turns.delete(t.id);
+      t.done = true;
+      for (const wake of t.listeners) wake();
+      if (live === t) live = null;
       indexMessages();
       if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
+    })();
+    return t;
+  };
+
+  /** Send a turn's events from the first one, then live ones, until it is done or the client goes. */
+  const follow = (c: Context, t: Live) =>
+    streamSSE(c, async (stream) => {
+      let closed = false;
+      let wake: (() => void) | null = null;
+      const poke = () => wake?.();
+      t.listeners.add(poke);
+      stream.onAbort(() => {
+        closed = true;
+        poke();
+      });
+      // A comment-free ping now and then keeps proxies and phones from calling the stream idle.
+      const ping = setInterval(
+        () => void stream.writeSSE({ event: "ping", data: "" }).catch(() => {}),
+        15_000,
+      );
+      let i = 0;
+      try {
+        while (!closed) {
+          while (i < t.events.length && !closed) {
+            const e = t.events[i++] as ChatEvent;
+            await stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
+          }
+          if (t.done || closed) break;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = null;
+        }
+        if (!closed) await stream.writeSSE({ event: "done", data: "" });
+      } catch {
+        // The client went away mid-write; the turn carries on without it.
+      } finally {
+        clearInterval(ping);
+        t.listeners.delete(poke);
+      }
     });
+
+  app.post("/api/chat", async (c) => {
+    const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    if (body.data.reply_to && !store.get(body.data.reply_to))
+      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
+    if (live && !live.done) {
+      return c.json({ error: "A reply is still being written.", turn_id: live.id }, 409);
+    }
+    return follow(c, startTurn(body.data));
+  });
+
+  // Attach to the turn in progress, from its first event; 204 when there is none.
+  app.get("/api/chat/stream", (c) => (live ? follow(c, live) : c.body(null, 204)));
+
+  app.post("/api/chat/stop", (c) => {
+    const t = live;
+    if (!t || t.done) return c.json({ stopped: false });
+    t.abort.abort();
+    return c.json({ stopped: true, turn_id: t.id });
   });
 
   // --- jobs: the queue the capo brokers and workers drain ---
@@ -305,6 +383,7 @@ export function createApp(store: Store, o: AppOptions) {
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({
       jobs: o.jobs.list(q.data),
+      open_attention: o.jobs.openAttention(),
       workers: o.jobs.workers(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
@@ -398,8 +477,6 @@ export function createApp(store: Store, o: AppOptions) {
     }),
   );
 
-  // --- actions: writes the capo proposed, waiting for the person ---
-
   // --- turn tools: what the MCP bridge calls on behalf of claude -p ---
 
   app.get("/api/turns/:id/tools", (c) => {
@@ -446,7 +523,14 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ content, is_error });
   });
 
-  app.get("/api/actions", (c) => c.json({ actions: o.actions.list() }));
+  // --- actions: writes the capo proposed, waiting for the person ---
+
+  app.get("/api/actions", (c) =>
+    c.json({
+      actions: o.actions.list(),
+      open: o.actions.open(Date.now() - 24 * 3600_000),
+    }),
+  );
 
   // --- records: notes, research, summaries, reports, messages; one index ---
 
