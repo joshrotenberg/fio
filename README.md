@@ -33,7 +33,9 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   branch moved.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API.
-- Layout: the chat fills a phone; at tablet width and up, panels sit in a column beside it.
+- Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
+  desktops put Environment and Context on the left, and Repos, Records, Watch, and Jobs on
+  the right. Each desktop sidebar scrolls independently of the chat.
 
 The rest is in the issues.
 

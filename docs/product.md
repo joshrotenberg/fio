@@ -21,8 +21,10 @@ context instead of a pile of chats.
 
 One web app, installed from the browser, with layouts that follow the window width.
 - **Phone**: the chat fills the screen; panels open as a sheet.
-- **Tablet and desktop**: the chat beside a column of panels, like the Claude Code desktop
-  sidebar.
+- **Tablet (768 to 1023 px)**: the chat beside one column of panels.
+- **Desktop (1024 px and wider)**: the chat between two independently scrolling sidebars,
+  modeled on the Claude Code desktop sidebar. Environment and Context sit on the left;
+  Repos, Records, Watch, and Jobs sit on the right.
 
 Layouts respond to width, not device type.
 
