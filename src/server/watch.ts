@@ -156,6 +156,8 @@ export function plan(
     /** fio's own check of this head commit, when the repo has no CI. */
     checkOf: (repo: string, n: number, sha: string) => Check | undefined;
     harnesses: Harness[];
+    /** fio's own repo, owner/name; merges there that change its rules ask. */
+    selfRepo?: string;
   },
 ): Candidate[] {
   const out: Candidate[] = [];
@@ -170,6 +172,7 @@ export function plan(
       repo,
       active_jobs: o.activeJobs(full),
       failed_attempts: o.failedAttempts(full, action, n),
+      self_repo: o.selfRepo,
       ...extra,
     });
     for (const pull of repo.pulls) {
@@ -275,6 +278,7 @@ export class Watch {
       reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
       checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
       harnesses: this.harnesses(),
+      selfRepo: process.env.FIO_SELF_REPO || "joshrotenberg/fio",
     });
     this.last = { at: now, candidates, error: d.error };
     for (const r of d.repos)
