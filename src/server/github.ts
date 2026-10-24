@@ -1,12 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckState, Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
+import type {
+  CheckState,
+  Dashboard,
+  GitHubIdentity,
+  PullSummary,
+  RepoStatus,
+} from "../shared/schema.ts";
 
 /** What the app needs from GitHub. Tests fake this; `GitHubApi` is the real one. */
 export interface GitHub {
   readonly configured: boolean;
   login(): Promise<string | null>;
+  identity?(): Promise<GitHubIdentity>;
   dashboard(repos: string[]): Promise<RepoStatus[]>;
   rest<T = unknown>(path: string, params?: Record<string, string | number>): Promise<T>;
   /** A write: POST with a JSON body. Only called after a confirmed action. */
@@ -184,6 +191,24 @@ export class GitHubApi implements GitHub {
     if (!this.configured) return null;
     const data = await this.graphql<{ viewer: { login: string } }>("{ viewer { login } }");
     return data.viewer.login;
+  }
+
+  async identity(): Promise<GitHubIdentity> {
+    if (!this.configured) return { login: null, scopes: null };
+    const res = await fetch("https://api.github.com/user", { headers: this.headers() });
+    if (!res.ok) throw new GitHubError(`GitHub ${res.status} for /user`);
+    const data = (await res.json()) as { login: string };
+    const scopes = res.headers.get("x-oauth-scopes");
+    return {
+      login: data.login,
+      scopes:
+        scopes === null
+          ? null
+          : scopes
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+    };
   }
 
   /** One GraphQL request for every repo: open PRs with check state, open issues, last push. */

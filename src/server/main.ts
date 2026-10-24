@@ -74,6 +74,7 @@ const app = createApp(store, {
   watch,
   actions,
   records,
+  outputsDir: join(dataDir, "outputs"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,

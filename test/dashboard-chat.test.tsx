@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/client/App.tsx";
 import { Chat } from "../src/client/components/Chat.tsx";
 import { DISCUSS_PROMPT } from "../src/client/lib/discussion.ts";
-import { type ChatRequest, ItemContext, Message } from "../src/shared/schema.ts";
+import { type ChatRequest, ItemContext, Message, Status } from "../src/shared/schema.ts";
 import { actions, dashboard, jobs, watch } from "./dashboard-fixtures.ts";
 
 let root: Root;
@@ -98,10 +98,30 @@ beforeEach(() => {
           }),
         );
       if (path === "/api/status")
+        return Response.json(
+          Status.parse({
+            turn: null,
+            capo: { provider: "fake", model: "fake-1", tools: true },
+            providers: [{ id: "fake", model: "fake-1", configured: true, last_latency_ms: 12 }],
+            github: { configured: true, login: "josh", scopes: ["repo"] },
+            repos: ["josh/fio"],
+            messages: 0,
+            context_tokens: 0,
+          }),
+        );
+      if (path === "/api/outputs")
         return Response.json({
-          turn: null,
-          capo: { provider: "fake", model: "fake-1", tools: true },
+          outputs: [
+            {
+              path: "notes/decision.md",
+              bytes: 42,
+              updated_at: Date.now(),
+              download_url: "/api/outputs/download?path=notes%2Fdecision.md",
+            },
+          ],
+          error: null,
         });
+      if (path.startsWith("/api/records")) return Response.json({ records: [], total: 0 });
       if (path === "/api/repos") return Response.json(dashboard);
       if (path.startsWith("/api/jobs")) return Response.json(jobs);
       if (path === "/api/watch") return Response.json(watch);
@@ -121,6 +141,26 @@ afterEach(async () => {
 });
 
 describe("dashboard discussions", () => {
+  it("loads connectors and output downloads into the dashboard details", async () => {
+    await act(async () => root.render(<App />));
+    await flush();
+    await click(
+      Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.startsWith("Details:"),
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain("Connectors");
+    expect(container.textContent).toContain("Login: josh");
+    expect(container.textContent).toContain("Scopes: repo");
+    expect(container.textContent).toContain("12 ms");
+    expect(container.textContent).toContain("Outputs");
+    expect(container.querySelector("a[download]")?.getAttribute("href")).toBe(
+      "/api/outputs/download?path=notes%2Fdecision.md",
+    );
+    expect(fetch).toHaveBeenCalledWith("/api/outputs", expect.anything());
+  });
+
   it("keeps a failed request's context available for a retry", async () => {
     reject = true;
     await act(async () => root.render(<App />));
