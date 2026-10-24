@@ -313,3 +313,54 @@ describe("retries", () => {
     expect(log.filter((l) => l.includes("retry")).length).toBe(2);
   }, 20_000);
 });
+
+describe("repo list refresh", () => {
+  it("picks up a repo added to the capo after the worker started", async () => {
+    const { jobs, cfg, fetch, checkouts } = harness();
+    const kind: JobKind = {
+      name: "look",
+      needs: (input) => ({ repos: [String(input.repo)] }),
+      async run() {
+        return {
+          done: "looked",
+          next: "",
+          blockers: "",
+          decisions: "",
+          snippet: "",
+          attention: [],
+        };
+      },
+    };
+    const j = jobs.enqueue({
+      project: "josh/adrs",
+      kind: "look",
+      input: { repo: "josh/adrs" },
+      needs: { repos: ["josh/adrs"] },
+    });
+    const log: string[] = [];
+    const abort = new AbortController();
+    let calls = 0;
+    const run = runWorker(
+      { ...cfg, repos: ["josh/fio"], waitMs: 5 },
+      {
+        kinds: [kind],
+        fetch,
+        checkouts,
+        log: (l) => log.push(l),
+        reposEveryMs: 20,
+        repos: async () => {
+          calls++;
+          return ["josh/adrs", "josh/fio"];
+        },
+      },
+      { signal: abort.signal },
+    );
+    for (let i = 0; i < 50 && jobs.get(j.id)?.status !== "done"; i++)
+      await new Promise((r) => setTimeout(r, 20));
+    abort.abort();
+    await run;
+    expect(calls).toBeGreaterThan(0);
+    expect(jobs.get(j.id)?.status).toBe("done");
+    expect(log).toContain("now handling josh/adrs");
+  });
+});
