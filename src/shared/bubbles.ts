@@ -17,8 +17,8 @@ const STRUCTURED = /^(\s*([-*+]|\d+[.)])(\s|$)|\s*\||\s*>|\s{4}|\t)/;
  * with fewer than two prose paragraphs, a long paragraph, or a heading stays one bubble.
  */
 export function splitBubbles(text: string): string[] {
-  const blocks = toBlocks(text);
-  if (blocks.some((b) => !isFence(b.text) && REF_DEF.test(b.text))) return [text];
+  const { blocks, refDef } = toBlocks(text);
+  if (refDef) return [text];
   if (blocks.some((b) => b.prose && HEADING.test(b.text))) return [text];
   const prose = blocks.filter((b) => b.prose);
   if (prose.length < 2 || prose.some((b) => b.text.length > SHORT_PARAGRAPH)) return [text];
@@ -28,10 +28,6 @@ export function splitBubbles(text: string): string[] {
     else out[out.length - 1] += `${b.gap}${b.text}`;
   }
   return out;
-}
-
-function isFence(block: string): boolean {
-  return opening(block.split("\n")[0] ?? "") !== null;
 }
 
 /** The marker of an opening fence line, or null. A backtick fence's info string has no backticks. */
@@ -52,8 +48,9 @@ function closes(line: string, marker: string): boolean {
 }
 
 /** Blocks separated by blank lines, where a fenced code block (even an unclosed one) is one block. */
-function toBlocks(text: string): Block[] {
+function toBlocks(text: string): { blocks: Block[]; refDef: boolean } {
   const blocks: Block[] = [];
+  let refDef = false;
   let lines: string[] = [];
   let fence: string | null = null;
   let blanks: string[] = [];
@@ -92,9 +89,10 @@ ${blanks
       if (lines.length) flush();
       blanks.push(line);
     } else {
+      if (REF_DEF.test(line)) refDef = true;
       lines.push(line);
     }
   }
   flush();
-  return blocks;
+  return { blocks, refDef };
 }

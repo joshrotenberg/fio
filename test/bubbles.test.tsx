@@ -1,3 +1,5 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
 import { describe, expect, it } from "vitest";
 import { capoSystem } from "../src/server/prompts.ts";
 import { SHORT_PARAGRAPH, splitBubbles } from "../src/shared/bubbles.ts";
@@ -137,6 +139,33 @@ describe("splitBubbles", () => {
       'Example:\n\n    print("""first\n\n\n    second""")',
       "Done.",
     ]);
+  });
+});
+
+describe("reference definitions", () => {
+  const render = (bubbles: string[]) =>
+    bubbles.map((b) => renderToStaticMarkup(<Markdown>{b}</Markdown>)).join("");
+  const cases: Record<string, string> = {
+    "after a backtick fence":
+      "Filed [the issue][issue].\n\nExample:\n\n```text\nexample\n```\n[issue]: https://github.com/joshrotenberg/fio/issues/14",
+    "after a tilde fence":
+      "Filed [the issue][issue].\n\nExample:\n\n~~~text\nexample\n~~~\n[issue]: https://github.com/joshrotenberg/fio/issues/14",
+    "in a nested container":
+      "Filed [the issue][issue].\n\nLabeled it p2.\n\n- > [issue]: https://github.com/joshrotenberg/fio/issues/14",
+    "with a multiline label":
+      "Filed [the issue][issue number].\n\nLabeled it p2.\n\n[issue\nnumber]: https://github.com/joshrotenberg/fio/issues/14",
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    it(`keeps the link clickable ${name}`, () => {
+      const bubbles = splitBubbles(text);
+      expect(bubbles.every((b) => b.trim() !== "")).toBe(true);
+      expect(render(bubbles)).toContain('href="https://github.com/joshrotenberg/fio/issues/14"');
+      expect(render(bubbles)).not.toContain("[the issue]");
+    });
+  }
+
+  it("ignores a ]: inside a fence", () => {
+    expect(splitBubbles("One.\n\n```\na]: b\n```\n\nTwo.")).toHaveLength(2);
   });
 });
 
