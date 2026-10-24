@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { capoSystem } from "../src/server/prompts.ts";
+import { SHORT_PARAGRAPH, splitBubbles } from "../src/shared/bubbles.ts";
+
+describe("splitBubbles", () => {
+  it("gives each short paragraph its own bubble", () => {
+    expect(splitBubbles("Filed the issue.\n\nLabeled it p2.\n\n\nNext is the review.")).toEqual([
+      "Filed the issue.",
+      "Labeled it p2.",
+      "Next is the review.",
+    ]);
+  });
+
+  it("keeps one paragraph, or one with a list, as one bubble", () => {
+    expect(splitBubbles("Just one thing.")).toEqual(["Just one thing."]);
+    const listed = "Open PRs:\n\n- #1 one\n\n- #2 two";
+    expect(splitBubbles(listed)).toEqual([listed]);
+  });
+
+  it("keeps a list and code with the paragraph that introduces them", () => {
+    const text = [
+      "Checked the PRs:",
+      "",
+      "- #1 green",
+      "",
+      "- #2 red",
+      "  continued",
+      "",
+      "Here is the fix:",
+      "",
+      "```ts",
+      "const a = 1;",
+      "",
+      "const b = 2;",
+      "```",
+      "",
+      "Want me to push it?",
+    ].join("\n");
+    expect(splitBubbles(text)).toEqual([
+      "Checked the PRs:\n\n- #1 green\n\n- #2 red\n  continued",
+      "Here is the fix:\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```",
+      "Want me to push it?",
+    ]);
+  });
+
+  it("keeps an unclosed fence whole while it streams", () => {
+    expect(splitBubbles("First.\n\nSecond:\n\n```\na\n\nb")).toEqual([
+      "First.",
+      "Second:\n\n```\na\n\nb",
+    ]);
+  });
+
+  it("does not split a long explanation or a document with headings", () => {
+    const long = `Short.\n\n${"word ".repeat(SHORT_PARAGRAPH / 4)}`;
+    expect(splitBubbles(long)).toEqual([long]);
+    const doc = "## Plan\n\nStep one.\n\nStep two.";
+    expect(splitBubbles(doc)).toEqual([doc]);
+  });
+});
+
+describe("capoSystem", () => {
+  it("asks for one short paragraph per action", () => {
+    const dashboard = { repos: [], fetched_at: 0 } as unknown as Parameters<
+      typeof capoSystem
+    >[0]["dashboard"];
+    const s = capoSystem({ repos: [], dashboard, tools: true });
+    expect(s).toContain("its own short paragraph");
+    expect(s).toContain("own bubble");
+  });
+});

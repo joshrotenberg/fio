@@ -21,7 +21,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 
 ## What works now
 
-- The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
+- The chat: one conversation in SQLite, streamed replies, tool activity shown inline, and a
+  reply of several short paragraphs shown as one bubble per paragraph.
 - Providers: Anthropic through the official SDK (with read-only GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
