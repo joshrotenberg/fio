@@ -141,7 +141,7 @@ export function workPrompt(w: {
     case "resolve_conflicts":
       return `Resolve the merge conflicts on pull request ${ref}.\n\n${common} Check out the PR branch, merge the default branch into it, resolve conflicts preserving both intents, run the checks, and push to the same branch.`;
     case "merge_pr":
-      return `Merge pull request ${ref}.\n\n${common} Confirm with gh that checks pass and nothing requests changes, then squash-merge it with gh and delete the branch. Report the merge commit.`;
+      return `Merge pull request ${ref}.\n\n${common} Confirm with gh that checks pass and nothing requests changes, then merge it with gh (squash when the repo allows it, otherwise a method it does allow) and delete the branch. Report the merge commit.`;
     default:
       return `${w.action} on ${ref}.\n\n${common}`;
   }

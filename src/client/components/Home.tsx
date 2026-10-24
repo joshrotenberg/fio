@@ -4,6 +4,7 @@ import type { Job } from "../../shared/jobs.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
 import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
+import { foldFailures, jobKey, writeKey } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
@@ -286,9 +287,12 @@ export function WriteCard({
   error,
   run = async () => {},
   onDiscuss,
+  failures = 1,
 }: {
   action: ActionView;
   onDiscuss?: (context: ItemContext) => void;
+  /** How many times this write failed on the same target since it last went through. */
+  failures?: number;
   busy?: boolean;
   /** Why the last confirm or dismiss request did not go through; the buttons stay for a retry. */
   error?: string;
@@ -311,7 +315,7 @@ export function WriteCard({
       title={a.summary}
       detail={
         failed
-          ? `write failed, ${relativeTime(a.resolved_at ?? a.created_at)}: ${a.error ?? "unknown error"}`
+          ? `${failures > 1 ? `write failed ${failures} times, last` : "write failed,"} ${relativeTime(a.resolved_at ?? a.created_at)}: ${a.error ?? "unknown error"}`
           : `write waiting for confirmation, ${relativeTime(a.created_at)}`
       }
     >
@@ -379,9 +383,23 @@ function NeedsYou({
     }
   };
   const all: Need[] = [];
-  const recentFailed = (x: ActionView) =>
-    x.status === "failed" && (x.resolved_at ?? x.created_at) > Date.now() - DAY;
-  for (const a of actions.filter((x) => x.status === "proposed" || recentFailed(x))) {
+  // The same write failing again on the same target is one card with a count; a later
+  // success on that target clears it.
+  const writeFailures = new Map(
+    foldFailures(
+      actions.filter(
+        (x) =>
+          x.status === "done" ||
+          (x.status === "failed" && (x.resolved_at ?? x.created_at) > Date.now() - DAY),
+      ),
+      (x) => ({
+        key: writeKey(x.kind, x.input),
+        at: x.resolved_at ?? x.created_at,
+        ok: x.status === "done",
+      }),
+    ).map((g) => [g.latest.id, g.count]),
+  );
+  for (const a of actions.filter((x) => x.status === "proposed" || writeFailures.has(x.id))) {
     const repo = String(a.input.repo ?? "fio");
     all.push({
       key: a.id,
@@ -395,6 +413,7 @@ function NeedsYou({
           error={errors[a.id]}
           run={run}
           onDiscuss={onDiscuss}
+          failures={writeFailures.get(a.id)}
         />
       ),
     });
@@ -415,23 +434,36 @@ function NeedsYou({
         node: <AttentionRow job={j} item={item} onChange={onChange} onDiscuss={onDiscuss} />,
       });
     }
-    if (j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY) {
-      all.push({
-        key: j.id,
-        repo: j.project,
-        at: j.finished_at ?? j.created_at,
-        kind: "failures",
-        node: (
-          <Item
-            repo={j.project}
-            onDiscuss={() => onDiscuss(jobContext(j))}
-            icon={<AlertTriangle size={14} className="text-bad" />}
-            title={`${j.kind} failed`}
-            detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${relativeTime(j.finished_at ?? j.created_at)})`}
-          />
-        ),
-      });
-    }
+  }
+  // A job failing again at the same work (whichever harness ran it) is one card with a count,
+  // and a later job that finished the same work clears it.
+  const jobFailures = foldFailures(
+    (jobs?.jobs ?? []).filter(
+      (j) =>
+        j.status === "done" || (j.status === "failed" && (j.finished_at ?? 0) > Date.now() - DAY),
+    ),
+    (j) => ({
+      key: jobKey(j),
+      at: j.finished_at ?? j.created_at,
+      ok: j.status === "done",
+    }),
+  );
+  for (const { latest: j, count } of jobFailures) {
+    all.push({
+      key: j.id,
+      repo: j.project,
+      at: j.finished_at ?? j.created_at,
+      kind: "failures",
+      node: (
+        <Item
+          repo={j.project}
+          onDiscuss={() => onDiscuss(jobContext(j))}
+          icon={<AlertTriangle size={14} className="text-bad" />}
+          title={`${j.kind} failed${count > 1 ? ` ${count} times` : ""}`}
+          detail={`${firstLine(j.error)} (${j.id.slice(0, 8)}, ${count > 1 ? "last " : ""}${relativeTime(j.finished_at ?? j.created_at)})`}
+        />
+      ),
+    });
   }
   for (const w of (watch?.work ?? []).filter((x) => x.status === "proposed")) {
     all.push({
