@@ -5,7 +5,8 @@ export const SHORT_PARAGRAPH = 320;
 type Block = { text: string; prose: boolean; list: boolean; gap: string };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const REF_DEF = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*\[[^\]]+\]:/;
+/** A `]:` outside a fence may close a reference definition, in any container or label shape. */
+const REF_DEF = /\]:/;
 const LIST_ITEM = /^\s*([-*+]|\d+[.)])(\s|$)/;
 const HEADING = /^ {0,3}#{1,6}\s/;
 const STRUCTURED = /^(\s*([-*+]|\d+[.)])(\s|$)|\s*\||\s*>|\s{4}|\t)/;
@@ -17,8 +18,7 @@ const STRUCTURED = /^(\s*([-*+]|\d+[.)])(\s|$)|\s*\||\s*>|\s{4}|\t)/;
  */
 export function splitBubbles(text: string): string[] {
   const blocks = toBlocks(text);
-  if (blocks.some((b) => !isFence(b.text) && b.text.split("\n").some((l) => REF_DEF.test(l))))
-    return [text];
+  if (blocks.some((b) => !isFence(b.text) && REF_DEF.test(b.text))) return [text];
   if (blocks.some((b) => b.prose && HEADING.test(b.text))) return [text];
   const prose = blocks.filter((b) => b.prose);
   if (prose.length < 2 || prose.some((b) => b.text.length > SHORT_PARAGRAPH)) return [text];

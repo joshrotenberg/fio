@@ -107,6 +107,8 @@ describe("splitBubbles", () => {
       "- [issue]: https://github.com/x/y/issues/14",
       "1. [issue]: https://github.com/x/y/issues/14",
       "    [issue]: https://github.com/x/y/issues/14",
+      "- > [issue]: https://github.com/x/y/issues/14",
+      "[issue\nnumber]: https://github.com/x/y/issues/14",
     ])
       expect(splitBubbles(head + def)).toEqual([head + def]);
   });
