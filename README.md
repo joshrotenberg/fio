@@ -42,12 +42,13 @@ The rest is in the issues.
 
 Changes recognizes GitHub PR and commit URLs, `owner/name#123` PR references, and
 `owner/name@abcdef1` commit references. Number references that resolve to issues are excluded.
+PR numbers must be between 1 and 2147483647, GitHub's GraphQL integer limit.
 It also captures PR-specific tool calls and worker reports, including PR and commit artifacts.
 References persist in SQLite, including after a PR is merged or closed; existing messages and
 reports are indexed on startup. The panel polls with the other panels, shares a one-minute
 GitHub cache, and has a refresh button. If GitHub is unavailable, it keeps the stored state and
 shows the refresh error. `GET /api/changes` returns `changes`, `fetched_at`, and `error`;
-`?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output and
+`?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output, including reviews, and
 `human` for conversation references.
 
 ## Stack

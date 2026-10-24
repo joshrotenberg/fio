@@ -4,6 +4,8 @@ import type { JobResult } from "../shared/jobs.ts";
 import type { Message } from "../shared/schema.ts";
 import { checkState, type GitHub } from "./github.ts";
 
+const MAX_PULL_NUMBER = 2_147_483_647; // GitHub's GraphQL Int is signed 32-bit.
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS changes (
   repo TEXT NOT NULL,
@@ -34,11 +36,20 @@ export class ChangeStore {
   constructor(db: DatabaseSync) {
     this.db = db;
     this.db.exec(SCHEMA);
+    // Older versions accepted oversized numbers. Remove them before any refresh.
+    this.db
+      .prepare("DELETE FROM changes WHERE kind = 'pull' AND (number < 1 OR number > ?)")
+      .run(MAX_PULL_NUMBER);
   }
 
   track(repo: string, kind: Change["kind"], ref: string, createdBy: Change["created_by"]) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
-    if (kind === "pull" ? !/^[1-9]\d*$/.test(ref) : !/^[a-f0-9]{7,40}$/i.test(ref)) return;
+    if (
+      kind === "pull"
+        ? !/^[1-9]\d{0,9}$/.test(ref) || Number(ref) > MAX_PULL_NUMBER
+        : !/^[a-f0-9]{7,40}$/i.test(ref)
+    )
+      return;
     repo = repo.toLowerCase();
     ref = ref.toLowerCase();
     if (
@@ -81,7 +92,7 @@ export class ChangeStore {
     )) {
       this.track(m[1] as string, m[2]?.toLowerCase() as Change["kind"], m[3] as string, createdBy);
     }
-    for (const m of text.matchAll(/\b([\w.-]+\/[\w.-]+)#([1-9]\d*)\b/g)) {
+    for (const m of text.matchAll(/\b([\w.-]+\/[\w.-]+)#([1-9]\d{0,9})\b/g)) {
       this.track(m[1] as string, "pull", m[2] as string, createdBy);
     }
     for (const m of text.matchAll(/\b([\w.-]+\/[\w.-]+)@([a-f0-9]{7,40})\b/gi)) {

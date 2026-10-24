@@ -36,6 +36,75 @@ afterEach(() => {
 });
 
 describe("change references", () => {
+  it("rejects PR numbers outside GraphQL Int without capturing a truncated prefix", () => {
+    const { store } = build();
+    for (const ref of [
+      "0",
+      "2147483648",
+      "9999999999",
+      "10000000000",
+      "100000000000000000000000",
+      "9".repeat(400),
+    ]) {
+      store.track("josh/fio", "pull", ref, "human");
+      store.capture(`josh/fio#${ref} https://github.com/josh/fio/pull/${ref}/files`);
+      store.report("josh/fio", JobResult.parse({ artifacts: { prs: [`#${ref}`] } }));
+    }
+    store.message({
+      parts: [
+        { type: "tool_call", id: "p", name: "get_pull", input: { repo: "josh/fio", number: 1e23 } },
+      ],
+    });
+    expect(store.list()).toEqual([]);
+    expect(store.revision).toBe(0);
+    store.capture("josh/fio#1 https://github.com/josh/fio/pull/2147483647");
+    expect(store.list().map((c) => c.number)).toEqual([1, 2147483647]);
+  });
+
+  it("removes legacy oversized references on startup so valid references refresh", async () => {
+    const { db, store } = build();
+    store.capture("josh/fio#5 josh/fio@abcdef1");
+    const insert = db.db.prepare(
+      `INSERT INTO changes (repo, kind, ref, number, title, url, state, checks, created_by)
+       VALUES ('josh/fio', 'pull', ?, ?, 'invalid', 'invalid', 'unknown', 'none', 'human')`,
+    );
+    for (const ref of ["2147483648", "100000000000000000000000", "9".repeat(400)]) {
+      insert.run(ref, Number(ref));
+    }
+    const reopened = new ChangeStore(db.db);
+    expect(reopened.list()).toHaveLength(2);
+    const fetch = vi.fn().mockImplementation(async (_url, init) => {
+      const { query } = JSON.parse(init.body);
+      expect(query).toContain("issueOrPullRequest(number: 5)");
+      expect(query).not.toMatch(/2147483648|e\+|Infinity/);
+      return Response.json({
+        data: {
+          r0: {
+            item: {
+              __typename: "Commit",
+              messageHeadline: "fix: cache",
+              url: "https://github.com/josh/fio/commit/abcdef1",
+              committedDate: "2026-10-23T10:00:00Z",
+              statusCheckRollup: null,
+            },
+          },
+          r1: { item: pullNode() },
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const cache = new ChangesCache(reopened, new GitHubApi("test-token"));
+    expect((await cache.get()).error).toBeNull();
+    expect(
+      reopened
+        .list()
+        .map((c) => c.state)
+        .sort(),
+    ).toEqual(["committed", "open"]);
+    expect((await cache.get(true)).error).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("persists unique references with their origin across reopening the database", () => {
     const dir = mkdtempSync(join(tmpdir(), "fio-changes-"));
     try {
