@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { Checkouts } from "./checkouts.ts";
 import { KINDS } from "./kinds/index.ts";
 import { installedToolchains } from "./toolchains.ts";
+import { RESTART_CODE, runIn, SelfUpdate } from "./update.ts";
 import { runWorker, type WorkerConfig } from "./worker.ts";
 
 /** Every Markdown file under skills/, joined, so each harness gets the same rules. */
@@ -69,6 +70,7 @@ const credentials = [
   ...(has("gh", ["auth", "token"]) ? ["gh"] : []),
   ...(has("claude", ["--version"]) ? ["claude"] : []),
   ...(has("codex", ["--version"]) ? ["codex"] : []),
+  ...(has("sprite", ["--version"]) ? ["sprite"] : []),
   ...(process.env.ANTHROPIC_API_KEY || existsSync(join(dataDir, "anthropic.key"))
     ? ["anthropic"]
     : []),
@@ -93,23 +95,76 @@ const cfg: WorkerConfig = {
 const abort = new AbortController();
 process.on("SIGINT", () => abort.abort());
 process.on("SIGTERM", () => abort.abort());
-runWorker(
-  cfg,
-  {
-    kinds: KINDS,
-    fetch,
-    checkouts,
-    repos: managedRepos,
-    installed: async () => [
-      ...(await installedToolchains()),
-      ...(has("mise", ["--version"]) ? ["mise"] : []),
-    ],
-    log: (l) => console.error(`[worker] ${l}`),
-  },
-  { signal: abort.signal },
-)
-  .then((n) => console.error(`[worker] stopped after ${n} jobs`))
-  .catch((e) => {
-    console.error(`[worker] ${e}`);
-    process.exit(1);
-  });
+const log = (l: string) => console.error(`[worker] ${l}`);
+
+// Self-update: every FIO_UPDATE_MINUTES (0 turns it off), while no job runs, follow
+// origin/main of the fio checkout this worker runs from, then exit for the supervisor.
+const updateMinutes = Number(process.env.FIO_UPDATE_MINUTES ?? 10);
+const updater = updateMinutes > 0 ? await SelfUpdate.start({ run: runIn(root), log }) : null;
+
+/** The restart, recorded on the capo as a finished job so the Jobs panel shows it. */
+async function recordRestart(to: string, error?: string) {
+  if (!updater) return;
+  await fetch(`${url}/api/workers/${encodeURIComponent(cfg.id)}/restart`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({
+      project: process.env.FIO_SELF_REPO ?? "joshrotenberg/fio",
+      from: updater.from,
+      to,
+      ...(error ? { error } : {}),
+    }),
+  }).catch((e) => log(`recording the restart: ${e}`));
+}
+
+try {
+  let n = 0;
+  for (;;) {
+    n += await runWorker(
+      cfg,
+      {
+        kinds: KINDS,
+        fetch,
+        checkouts,
+        repos: managedRepos,
+        installed: async () => [
+          ...(await installedToolchains()),
+          ...(has("mise", ["--version"]) ? ["mise"] : []),
+        ],
+        log,
+        ...(updater
+          ? {
+              update: {
+                everyMs: updateMinutes * 60_000,
+                ready: async () => (await updater.pending()) !== null,
+              },
+            }
+          : {}),
+      },
+      { signal: abort.signal },
+    );
+    const to = updater?.target;
+    if (!to || abort.signal.aborted) break;
+    try {
+      await updater.apply();
+      await recordRestart(to);
+      log(
+        `updated ${updater.from.slice(0, 7)} to ${to.slice(0, 7)}; exiting ${RESTART_CODE} to restart`,
+      );
+      process.exit(RESTART_CODE);
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      await recordRestart(to, error);
+      log(
+        `self-update to ${to.slice(0, 7)} failed, staying on ${updater.from.slice(0, 7)}: ${error}`,
+      );
+    }
+  }
+  log(`stopped after ${n} jobs`);
+} catch (e) {
+  log(String(e));
+  process.exit(1);
+}

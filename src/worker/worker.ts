@@ -52,6 +52,11 @@ export type WorkerDeps = {
   reposEveryMs?: number;
   log?: (line: string) => void;
   runner?: LocalRunner;
+  /**
+   * Self-update: asked every `everyMs` while no job runs; when `ready` says yes, the loop
+   * ends without claiming more work, so the caller can update and restart.
+   */
+  update?: { everyMs: number; ready: () => Promise<boolean> };
 };
 
 /**
@@ -221,6 +226,7 @@ export async function runWorker(
     () => void deps.checkouts.clean?.().catch((e) => log(`clean: ${e}`)),
     3600_000,
   );
+  let lastUpdateCheck = Date.now();
   let reposAt = Date.now();
   while (!o.signal?.aborted) {
     if (deps.repos && Date.now() - reposAt >= (deps.reposEveryMs ?? 120_000)) {
@@ -235,6 +241,23 @@ export async function runWorker(
       }
     }
     const cap = runner.capacity();
+    // Only between jobs: a restart kills a running job's subprocesses.
+    if (
+      deps.update &&
+      cap.running === 0 &&
+      inflight.size === 0 &&
+      Date.now() - lastUpdateCheck >= deps.update.everyMs
+    ) {
+      lastUpdateCheck = Date.now();
+      const ready = await deps.update.ready().catch((e) => {
+        log(`self-update: ${e}`);
+        return false;
+      });
+      if (ready) {
+        log("idle with an update ready; stopping to restart");
+        break;
+      }
+    }
     const claim: WorkerClaim = {
       place: cfg.place,
       kinds: [...byName.keys()],

@@ -11,6 +11,7 @@ import {
   JobEventInput,
   JobInput,
   WorkerClaim,
+  WorkerRestart,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
@@ -66,6 +67,8 @@ export type AppOptions = {
   kinds?: string[];
   /** A running job whose worker is silent for this long goes back to the queue. */
   staleMs?: number;
+  /** Called after a merge confirmed from the chat lands, so a merge to fio can queue a deploy. */
+  afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
 };
 
 function setAuthCookie(c: Context, token: string) {
@@ -438,6 +441,34 @@ export function createApp(store: Store, o: AppOptions) {
     }
   });
 
+  // A worker that updated itself records the restart as a finished job, for the Jobs panel.
+  app.post("/api/workers/:id/restart", async (c) => {
+    const body = WorkerRestart.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const id = c.req.param("id");
+    const { project, from, to, error } = body.data;
+    const place = o.jobs.workers().find((w) => w.id === id)?.place ?? "local";
+    const short = (s: string) => s.slice(0, 7);
+    const job = o.jobs.record(
+      { project, kind: "restart", input: { from, to }, needs: {} },
+      { id, place },
+      error
+        ? { error: `update from ${short(from)} to ${short(to)} failed: ${error}` }
+        : {
+            result: {
+              done: `Worker ${id} updated from ${short(from)} to ${short(to)} and restarted.`,
+              next: "",
+              blockers: "",
+              decisions: "",
+              snippet: `${short(from)}..${short(to)}`,
+              attention: [],
+              artifacts: { commits: [to], prs: [], files: [] },
+            },
+          },
+    );
+    return c.json(job, 201);
+  });
+
   app.get("/api/workers", (c) =>
     c.json({
       workers: o.jobs.workers(),
@@ -554,6 +585,12 @@ export function createApp(store: Store, o: AppOptions) {
       // The dashboard shows the change on its next read.
       if (a.status === "done") void o.dashboard.get(true);
     }
+    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
+      o.afterMerge?.({
+        repo: String(a.input.repo),
+        number: Number(a.input.number),
+        sha: String(a.result.sha ?? ""),
+      });
     return c.json(a);
   });
 

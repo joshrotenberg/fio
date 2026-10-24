@@ -4,6 +4,7 @@ import { serve } from "@hono/node-server";
 import { ActionStore } from "./actions.ts";
 import { createApp } from "./app.ts";
 import { Store } from "./db.ts";
+import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
@@ -38,7 +39,13 @@ const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, () => repos.list());
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const actions = new ActionStore(store.db);
-const watch = new Watch(store.db, jobs, me, { github, actions });
+// Deploy on merge: a merge to fio's own repo queues a deploy job when FIO_DEPLOY_SPRITE is set.
+const deploy = deployConfig();
+const afterMerge = (merged: { repo: string; number: number; sha: string }) => {
+  const job = queueDeploy(jobs, deploy, merged);
+  if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
+};
+const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
@@ -70,6 +77,7 @@ const app = createApp(store, {
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
+  afterMerge,
   distDir: existsSync(dist) ? dist : undefined,
 });
 

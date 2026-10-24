@@ -227,6 +227,8 @@ export type WatchDeps = {
   /** For the direct steps: marking ready and merging. Without it those steps are proposed only. */
   github?: GitHub;
   actions?: ActionStore;
+  /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
+  afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -425,6 +427,12 @@ export class Watch {
       return { merged: merged.merged, sha: merged.sha };
     });
     finish(done?.status === "done" ? "done" : "failed");
+    if (w.action === "merge_pr" && done?.status === "done" && done.result?.merged)
+      this.deps.afterMerge?.({
+        repo: w.repo,
+        number: w.number,
+        sha: String(done.result.sha ?? ""),
+      });
   }
 
   checkOf(repo: string, n: number, sha: string): Check | undefined {

@@ -134,6 +134,15 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
+Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
+running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
+commit the worker started from, and the checkout is on `main` with no local changes and
+fast-forwards, the worker stops claiming, fast-forwards, runs `npm ci`, records a `restart`
+job on the capo, and exits 75. `npm run worker` runs it under a small supervisor that starts it
+again on 75; under launchd any exit restarts it. It never updates while a job runs. When
+`npm ci` fails, the checkout goes back to the old commit, the failure is recorded as a failed
+`restart` job, and the worker keeps running the old code.
+
 Toolchains: a repo says what it needs through its files (`Cargo.toml` and `rust-toolchain`,
 `mix.exs`, `.tool-versions`, `package.json` with `.nvmrc`, `build.zig`, `bb.edn`, `go.mod`,
 `pyproject.toml`) or a `[toolchains]` table in `fio.toml`. A worker declares what it has (from
@@ -259,7 +268,15 @@ are kept), places `github.token` when `FIO_PUSH_GH_TOKEN=1` passed this machine'
 token`, creates `fio.token` on the first install, swaps in the new version, restarts, and rolls
 back if `/api/status` does not answer within 30 seconds. The app token is copied back to
 `./fio.token` for the bb tasks (`TARGET=sprite`) and for workers. `FIO_WATCH_MINUTES`,
-`FIO_SPRITE_WORKERS` and `FIO_SUMMARIZE_EVERY` pass through to the service.
+`FIO_SPRITE_WORKERS`, `FIO_SUMMARIZE_EVERY` and `FIO_DEPLOY_SPRITE` pass through to the
+service.
+
+Deploy on merge: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, a merge to fio's repo
+(`FIO_SELF_REPO`, default `joshrotenberg/fio`), from the watch loop or confirmed in the chat,
+queues a `deploy` job. A worker with the `sprite` CLI (declared as the `sprite` credential)
+runs it in a fresh worktree of the default branch: `npm ci`, then `scripts/deploy.sh` with
+the capo's own settings, so the new version keeps them. One queued deploy covers any merges
+that land before it runs. A deploy workflow on push to main waits for Actions minutes.
 
 Open `https://<url>/?k=<token>` once on the phone to sign in, then add it to the home screen.
 For the capo's own model calls on the Sprite, sign `claude` in once: `sprite console -s fio`,

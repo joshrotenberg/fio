@@ -122,6 +122,45 @@ export class JobStore {
     return job;
   }
 
+  /**
+   * Something that already happened on a worker, recorded as a finished job so the Jobs
+   * panel shows it beside the rest: a worker restart after a self-update.
+   */
+  record(
+    input: JobInput,
+    worker: { id: string; place: Job["place"] },
+    outcome: FinishInput,
+    now = Date.now(),
+  ): Job {
+    const id = randomUUID();
+    const ok = "result" in outcome;
+    this.db
+      .prepare(
+        `INSERT INTO jobs (id, project, kind, input, needs, harness, status, place, worker,
+           created_at, claimed_at, finished_at, result, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.project,
+        input.kind,
+        JSON.stringify(input.input),
+        JSON.stringify(input.needs),
+        input.harness ?? null,
+        ok ? "done" : "failed",
+        worker.place,
+        worker.id,
+        now,
+        now,
+        now,
+        ok ? JSON.stringify(JobResult.parse(outcome.result)) : null,
+        ok ? null : outcome.error,
+      );
+    const job = this.get(id) as Job;
+    this.events.emit("finished", job);
+    return job;
+  }
+
   get(id: string): Job | undefined {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
     return row ? fromRow(row) : undefined;
