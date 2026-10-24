@@ -255,7 +255,7 @@ function MessageView({ message, previous }: { message: Message; previous?: Messa
     const key = `${message.id}-${i}`;
     if (p.type === "text" && p.text.trim()) {
       if (message.role === "assistant") {
-        splitBubbles(p.text.trim()).forEach((b, j) => {
+        splitBubbles(p.text).forEach((b, j) => {
           items.push(
             // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one stored part, in order
             <Bubble key={`${key}-${j}`} from="assistant">

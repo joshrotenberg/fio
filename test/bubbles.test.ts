@@ -78,6 +78,25 @@ describe("splitBubbles", () => {
       "Filed [the issue][issue].\n\nLabeled it p2.\n\n[issue]: https://github.com/joshrotenberg/fio/issues/14";
     expect(splitBubbles(text)).toEqual([text]);
   });
+
+  it("keeps a reference definition with its destination on the next line whole", () => {
+    const text =
+      "Filed [the issue][issue].\n\nLabeled it p2.\n\n[issue]:\n  https://github.com/x/y/issues/14";
+    expect(splitBubbles(text)).toEqual([text]);
+  });
+
+  it("does not change leading indentation of an unsplit message", () => {
+    const text = "    npm run check\n    npm run build";
+    expect(splitBubbles(text)).toEqual([text]);
+  });
+
+  it("keeps repeated blank lines inside an indented code block", () => {
+    const text = 'Example:\n\n    print("""first\n\n\n    second""")\n\nDone.';
+    expect(splitBubbles(text)).toEqual([
+      'Example:\n\n    print("""first\n\n\n    second""")',
+      "Done.",
+    ]);
+  });
 });
 
 describe("capoSystem", () => {

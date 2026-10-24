@@ -1,10 +1,11 @@
 /** A paragraph longer than this is an explanation, and the message stays one bubble. */
 export const SHORT_PARAGRAPH = 320;
 
-type Block = { text: string; prose: boolean };
+/** `gap` is the blank lines that separated the block from the one before it, kept verbatim. */
+type Block = { text: string; prose: boolean; gap: string };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const REF_DEF = /^ {0,3}\[[^\]]+\]:\s*\S/;
+const REF_DEF = /^ {0,3}\[[^\]]+\]:/;
 const HEADING = /^ {0,3}#{1,6}\s/;
 const STRUCTURED = /^(\s*([-*+]|\d+[.)])\s|\s*\||\s*>|\s{4}|\t)/;
 
@@ -23,7 +24,7 @@ export function splitBubbles(text: string): string[] {
   const out: string[] = [];
   for (const b of blocks) {
     if (b.prose || !out.length) out.push(b.text);
-    else out[out.length - 1] += `\n\n${b.text}`;
+    else out[out.length - 1] += `${b.gap}${b.text}`;
   }
   return out;
 }
@@ -54,6 +55,7 @@ function toBlocks(text: string): Block[] {
   const blocks: Block[] = [];
   let lines: string[] = [];
   let fence: string | null = null;
+  let blanks: string[] = [];
   const flush = () => {
     const first = lines[0];
     if (first !== undefined) {
@@ -62,7 +64,15 @@ function toBlocks(text: string): Block[] {
       blocks.push({
         text: lines.join("\n"),
         prose: !opening(first) && !STRUCTURED.test(first) && !continuation,
+        gap: `
+${blanks
+  .map(
+    (b) => `${b}
+`,
+  )
+  .join("")}`,
       });
+      blanks = [];
     }
     lines = [];
   };
@@ -75,7 +85,8 @@ function toBlocks(text: string): Block[] {
       lines.push(line);
       fence = f;
     } else if (line.trim() === "") {
-      flush();
+      if (lines.length) flush();
+      blanks.push(line);
     } else {
       lines.push(line);
     }
