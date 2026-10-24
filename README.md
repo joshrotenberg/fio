@@ -148,6 +148,35 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
+On the Mac, install a launchd user agent from a persistent checkout with `npm install`
+already run. Use a clean `main` checkout for self-update, rather than a job worktree. Stop
+any worker started by hand first so it does not compete with the agent:
+
+```sh
+FIO_URL=https://<capo-url> bb worker install
+bb worker status
+tail -f ~/Library/Logs/fio-worker.log
+bb worker uninstall
+```
+
+Without bb, run `scripts/install-mac-worker.sh install|uninstall|status`. Installation writes
+`~/Library/LaunchAgents/com.joshrotenberg.fio-worker.plist` and starts it in the current
+user's login session, without sudo. It starts again at login after a reboot and restarts
+after any exit, including a self-update. The Mac must be awake and the user logged in;
+the worker reconnects when the capo sleeps or the network drops.
+
+The installer saves `FIO_URL` (default `http://localhost:8080`, or the bb target), `FIO_TOKEN`
+(otherwise read from this checkout's `fio.token`, then `FIO_DATA/fio.token`), and
+`FIO_WORKER_JOBS` (default 2). It also saves the installing shell's `PATH`, the resolved Node
+executable, and absolute `FIO_DATA` and `FIO_WORK_DIR` paths, so `gh`, `claude`, `codex`, and
+toolchains remain available outside the shell. Sign those tools in before installing. Both
+stdout and stderr append to `~/Library/Logs/fio-worker.log`; set `FIO_WORKER_LOG` at install
+time to choose another path. The plist is readable only by its owner because it contains the
+token. Re-run install to replace the configuration or refresh paths after changing Node;
+changes to shell variables or the token file do not alter an installed agent. Status shows
+the PID and last exit code without printing the token, and exits 1 when the agent is not
+loaded. Uninstall stops and removes the agent, keeping logs, clones, and caches.
+
 Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
 running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
 commit the worker started from, and the checkout is on `main` with no local changes and
