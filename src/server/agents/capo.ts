@@ -74,6 +74,8 @@ async function turn(
       .map((m) => ({ role: m.role, parts: m.parts }));
     const parts: Part[] = [];
     let textBuf = "";
+    // All text of this round, across tool calls, for the failure message.
+    let roundText = "";
     progress("");
     let stop: "end" | "tool_calls" | "max_tokens" | "refusal" = "end";
     let usage = { input_tokens: 0, output_tokens: 0 };
@@ -85,7 +87,8 @@ async function turn(
     })) {
       if (ev.type === "text") {
         textBuf += ev.text;
-        progress(textBuf);
+        roundText += ev.text;
+        progress(roundText);
         emit(ev);
       } else if (ev.type === "tool_call") {
         if (textBuf) parts.push({ type: "text", text: textBuf });
@@ -97,6 +100,8 @@ async function turn(
         usage = ev.usage;
       }
     }
+    // A provider may end the stream normally after an abort; treat that as a stop.
+    if (signal?.aborted) throw new Error("aborted");
     if (textBuf) parts.push({ type: "text", text: textBuf });
     if (stop === "max_tokens")
       parts.push({ type: "text", text: "\n\n(reply cut off at the length limit)" });

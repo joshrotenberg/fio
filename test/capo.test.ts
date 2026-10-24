@@ -83,6 +83,7 @@ describe("runCapo", () => {
       provider.requests.push(req);
       yield text("Half a ");
       yield call("c1", "echo", { what: "x" });
+      yield text("and more");
       throw new Error("overloaded");
     };
     const events: ChatEvent[] = [];
@@ -91,12 +92,12 @@ describe("runCapo", () => {
       "hi",
       (e) => events.push(e),
     );
-    expect(events.map((e) => e.type)).toEqual(["user", "text", "tool_call", "assistant"]);
+    expect(events.map((e) => e.type)).toEqual(["user", "text", "tool_call", "text", "assistant"]);
     const stored = store.list();
     expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
     // The partial tool call is dropped so the history never holds a call without a result.
     expect(last.parts).toEqual([
-      { type: "text", text: "Half a \n\n(the turn failed: overloaded)" },
+      { type: "text", text: "Half a and more\n\n(the turn failed: overloaded)" },
     ]);
     expect(stored[1]).toEqual(last);
   });
@@ -130,6 +131,27 @@ describe("runCapo", () => {
       () => {},
       abort.signal,
     );
+    expect(store.list().at(-1)?.parts).toEqual([
+      { type: "text", text: "Starting\n\n(stopped before the reply finished)" },
+    ]);
+  });
+
+  it("says the turn was stopped when the stream ends normally after an abort", async () => {
+    const store = new Store(":memory:");
+    const abort = new AbortController();
+    const provider = new FakeProvider([]);
+    provider.stream = async function* (): AsyncIterable<StreamEvent> {
+      yield text("Starting");
+      abort.abort();
+      yield done();
+    };
+    await runCapo(
+      { provider, tools: [], store, system: async () => "" },
+      "hi",
+      () => {},
+      abort.signal,
+    );
+    expect(store.list().map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(store.list().at(-1)?.parts).toEqual([
       { type: "text", text: "Starting\n\n(stopped before the reply finished)" },
     ]);
