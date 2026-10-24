@@ -122,6 +122,25 @@ export const Dashboard = z.object({
 });
 export type Dashboard = z.infer<typeof Dashboard>;
 
+/** The commit the capo runs, where that came from, and how far the default branch has moved. */
+export const Build = z.object({
+  /** fio's own repo, as owner/name, for links. */
+  repo: z.string(),
+  /** The full commit, or null when neither build.json nor a git checkout says. */
+  commit: z.string().nullable(),
+  /** build.json written by scripts/deploy.sh, the checkout's HEAD, or neither. */
+  source: z.enum(["deploy", "checkout", "unknown"]),
+  deployed_at: z.number().int().nullable(),
+  /** The pull request whose merge queued the deploy, when it came from one. */
+  pr: z.number().int().nullable(),
+  /** When this server process started. */
+  started_at: z.number().int(),
+  branch: z.string(),
+  /** Commits on the default branch that the running commit lacks; null when unknown. */
+  behind: z.number().int().nullable(),
+});
+export type Build = z.infer<typeof Build>;
+
 /** What the environment panel and the header show. */
 export const Status = z.object({
   capo: z.object({ provider: z.string(), model: z.string(), tools: z.boolean() }),
@@ -135,6 +154,7 @@ export const Status = z.object({
   turn: z.object({ id: z.string(), started_at: z.number().int() }).nullable().default(null),
   records: z.number().int().default(0),
   github: z.object({ configured: z.boolean(), login: z.string().nullable() }),
+  build: Build.nullable().default(null),
 });
 export type Status = z.infer<typeof Status>;
 

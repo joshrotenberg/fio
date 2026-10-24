@@ -7,3 +7,4 @@ fio.token*
 snapshots/
 .clj-kondo/
 .lsp/
+build.json

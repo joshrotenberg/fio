@@ -28,7 +28,7 @@ export function JobsPanel({
           {workers
             .map(
               (w) =>
-                `${w.id} (${w.place}, ${w.running}/${w.max_jobs}${fresh(w) ? "" : ", silent"})`,
+                `${w.id} (${w.place}${w.commit ? ` at ${w.commit.slice(0, 7)}` : ""}, ${w.running}/${w.max_jobs}${fresh(w) ? "" : ", silent"})`,
             )
             .join(" · ")}
         </p>
