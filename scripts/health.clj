@@ -46,9 +46,11 @@
                               ", " (:messages ok) " messages, " ms " ms"))
        ok])))
 
-(defn- watch-check [ctx]
-  (let [{:keys [ok error]} (get-json ctx "/api/watch")
-        limit (env-num "FIO_HEALTH_TICK_MIN" 25)]
+(defn- watch-check
+  "Warns when the last tick is older than FIO_HEALTH_TICK_MIN (default 25); set it to
+  2.5 times the capo's FIO_WATCH_MINUTES."
+  [{:keys [ok error]}]
+  (let [limit (env-num "FIO_HEALTH_TICK_MIN" 25)]
     (cond
       error (check :fail "watch" error)
       (nil? (:last ok)) (check :warn "watch" "no tick since the capo started (loop off, or just restarted)")
@@ -95,16 +97,15 @@
                                            (take 3 failed)))))
            (check :ok "failures" "none in the last hour"))]))))
 
-(defn- proposal-check [ctx]
-  (let [{:keys [ok error]} (get-json ctx "/api/watch")]
-    (if error
-      (check :fail "proposals" error)
-      (let [open (filter (fn [w] (= "proposed" (:status w))) (:work ok))
-            oldest (when (seq open) (apply min (map :created_at open)))]
-        (check :ok "proposals"
-               (if (seq open)
-                 (str (count open) " waiting for you, oldest " (ago oldest))
-                 "none waiting"))))))
+(defn- proposal-check [{:keys [ok error]}]
+  (if error
+    (check :fail "proposals" error)
+    (let [open (filter (fn [w] (= "proposed" (:status w))) (:work ok))
+          oldest (when (seq open) (apply min (map :created_at open)))]
+      (check :ok "proposals"
+             (if (seq open)
+               (str (count open) " waiting for you, oldest " (ago oldest))
+               "none waiting")))))
 
 (defn- local-worker-check []
   (let [out (try (:out (shell {:out :string :continue true} "pgrep" "-fl" "src/worker/main.ts"))
@@ -120,11 +121,11 @@
     (/ (Math/round (* 10.0 (/ bytes 1073741824.0))) 10.0)))
 
 (defn- work-dir-check []
-  (let [dir "data/work"]
+  (let [dir (or (System/getenv "FIO_WORK_DIR") "data/work")]
     (if-not (fs/exists? dir)
       (check :ok "work dir" "none on this machine")
       (let [gb (dir-gb dir)
-            kept (count (fs/glob dir "*/*.jobs/*/.fio-keep-until"))
+            kept (count (fs/glob dir "*/*.jobs/*/.fio-keep-until" {:hidden true}))
             limit (env-num "FIO_HEALTH_WORK_GB" 20)]
         (check (if (> gb limit) :warn :ok) "work dir"
                (str gb " GB in " dir (when (pos? kept) (str ", " kept " kept worktree(s) from failed jobs"))))))))
@@ -135,9 +136,10 @@
   (let [[capo status] (capo-check ctx)]
     (concat [capo]
             (when status
-              (concat [(watch-check ctx)]
-                      (worker-checks ctx)
-                      [(proposal-check ctx)]))
+              (let [watch (get-json ctx "/api/watch")]
+                (concat [(watch-check watch)]
+                        (worker-checks ctx)
+                        [(proposal-check watch)])))
             [(local-worker-check) (work-dir-check)])))
 
 (defn print-checks
