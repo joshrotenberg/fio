@@ -129,6 +129,7 @@ try {
         kinds: KINDS,
         fetch,
         checkouts,
+        repos: managedRepos,
         installed: async () => [
           ...(await installedToolchains()),
           ...(has("mise", ["--version"]) ? ["mise"] : []),

@@ -60,8 +60,11 @@ if (sprites.list().length) setInterval(() => void sprites.wakeIfNeeded(jobs), 30
 const architectureFile = join(root, "docs/architecture.md");
 const architecture = existsSync(architectureFile) ? readFileSync(architectureFile, "utf8") : "";
 const dist = join(root, "dist");
+const port = Number(process.env.PORT ?? 8080);
+const selfUrl = process.env.FIO_SELF_URL ?? `http://127.0.0.1:${port}`;
 const app = createApp(store, {
   token,
+  selfUrl,
   capo,
   providers: providers.info,
   github,
@@ -97,7 +100,6 @@ if (watchMinutes > 0) {
   setInterval(tick, watchMinutes * 60_000);
 }
 
-const port = Number(process.env.PORT ?? 8080);
 serve({ fetch: app.fetch, port }, () => {
   console.error(
     `fio on :${port} (capo ${capo.id}/${capo.model}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,

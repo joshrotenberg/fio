@@ -46,6 +46,10 @@ export type WorkerDeps = {
   checkouts: CheckoutsLike;
   /** Re-detect installed toolchains, after a provision job. */
   installed?: () => Promise<string[]>;
+  /** The repos this worker should handle now: the capo's list changes when repos are added. */
+  repos?: () => Promise<string[]>;
+  /** How often to refresh the repo list, in ms (default 2 minutes). */
+  reposEveryMs?: number;
   log?: (line: string) => void;
   runner?: LocalRunner;
   /**
@@ -223,7 +227,19 @@ export async function runWorker(
     3600_000,
   );
   let lastUpdateCheck = Date.now();
+  let reposAt = Date.now();
   while (!o.signal?.aborted) {
+    if (deps.repos && Date.now() - reposAt >= (deps.reposEveryMs ?? 120_000)) {
+      reposAt = Date.now();
+      try {
+        const next = await deps.repos();
+        const added = next.filter((r) => !cfg.repos.includes(r));
+        if (added.length) log(`now handling ${added.join(", ")}`);
+        cfg.repos = next;
+      } catch (e) {
+        log(`repos: ${e instanceof Error ? e.message : e}`);
+      }
+    }
     const cap = runner.capacity();
     // Only between jobs: a restart kills a running job's subprocesses.
     if (

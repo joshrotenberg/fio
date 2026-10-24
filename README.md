@@ -21,7 +21,8 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 
 ## What works now
 
-- The chat: one conversation in SQLite, streamed replies, tool activity shown inline.
+- The chat: one conversation in SQLite, streamed replies, tool activity shown inline, and a
+  reply of several short paragraphs shown as one bubble per paragraph.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
@@ -228,6 +229,7 @@ bb chat "what is open in parole?"
 bb worker                # a worker on this machine
 bb jobs                  # the queue and the workers
 bb enqueue shell joshrotenberg/fio '{"command":"npm test"}'
+bb health                # one line per check on whether fio is working; exits 1 on a failure
 bb snapshot              # consistent copy of the database into snapshots/
 TARGET=sprite bb deploy  # build, upload, install with backup and rollback
 TARGET=sprite bb logs 200

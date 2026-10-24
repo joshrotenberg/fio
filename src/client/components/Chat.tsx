@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Reply, Square, Wrench, X } from "lucide-react";
 import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
+import { splitBubbles } from "../../shared/bubbles.ts";
 import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
 import { api, streamChat } from "../lib/api.ts";
 
@@ -161,9 +162,17 @@ export function Chat({ onTurnEnd }: { onTurnEnd?: () => void }) {
               }}
             />
           ))}
-          {busy && (draft || activity.length === 0) && (
+          {busy &&
+            draft &&
+            splitBubbles(draft).map((b, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one draft, in order
+              <Bubble key={i} from="assistant">
+                <Markdown>{b}</Markdown>
+              </Bubble>
+            ))}
+          {busy && !draft && activity.length === 0 && (
             <Bubble from="assistant">
-              {draft ? <Markdown>{draft}</Markdown> : <span className="text-muted">…</span>}
+              <span className="text-muted">…</span>
             </Bubble>
           )}
           {error && <p className="text-sm text-bad">{error}</p>}
@@ -295,18 +304,24 @@ function MessageView({
   message.parts.forEach((p, i) => {
     const key = `${message.id}-${i}`;
     if (p.type === "text" && p.text.trim()) {
-      items.push(
-        <Bubble
-          key={key}
-          from={message.role}
-          id={first ? `message-${message.id}` : undefined}
-          quote={first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined}
-          onReply={() => onReply(message)}
-        >
-          {message.role === "assistant" ? <Markdown>{p.text}</Markdown> : p.text}
-        </Bubble>,
-      );
-      first = false;
+      const bubbles = message.role === "assistant" ? splitBubbles(p.text) : [p.text];
+      bubbles.forEach((b, j) => {
+        items.push(
+          <Bubble
+            // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one stored part, in order
+            key={`${key}-${j}`}
+            from={message.role}
+            id={first ? `message-${message.id}` : undefined}
+            quote={
+              first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined
+            }
+            onReply={() => onReply(message)}
+          >
+            {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
+          </Bubble>,
+        );
+        first = false;
+      });
     } else if (p.type === "tool_call") {
       items.push(<ActivityLine key={key} name={p.name} input={p.input} done error={false} />);
     }
