@@ -64,13 +64,13 @@ export async function runCapo(
   signal?: AbortSignal,
 ): Promise<Message> {
   const { provider, store } = deps;
-  const { text, reply_to } = typeof input === "string" ? { text: input } : input;
-  const user = store.add("user", [{ type: "text", text }], { reply_to });
+  const { text, reply_to, context } = typeof input === "string" ? { text: input } : input;
+  const user = store.add("user", [{ type: "text", text }], { reply_to, context });
   emit({ type: "user", message: user });
   // The text streamed so far in the current round, kept for the failure message.
   let partial = "";
   try {
-    return await turn(deps, text, emit, signal, (t) => {
+    return await turn(deps, messageText(user), emit, signal, (t) => {
       partial = t;
     });
   } catch (e) {
@@ -255,17 +255,21 @@ async function turn(
 }
 
 /**
- * A reply's parts with the quoted message ahead of its text, so the model knows what
- * "this" refers to even when the quoted message has left the context window.
+ * Put dashboard snapshots and reply quotes ahead of the text the model sees, so it knows
+ * what "this" refers to even when the original item changes or leaves the context window.
  */
 export function withQuote(store: Store, m: Message): Part[] {
   const quoted = m.reply_to ? store.get(m.reply_to) : undefined;
   const at = m.parts.findIndex((p) => p.type === "text");
-  if (!quoted || at < 0) return m.parts;
-  let snippet = messageText(quoted).replace(/\s+/g, " ").trim();
-  if (snippet.length > QUOTE_LIMIT) snippet = `${snippet.slice(0, QUOTE_LIMIT)}...`;
-  const whose = quoted.role === "assistant" ? "your" : "my";
-  const prefix = `[Replying to ${whose} earlier message: "${snippet}"]\n\n`;
+  if (at < 0) return m.parts;
+  let prefix = m.context ? `[Dashboard item: ${m.context.title}\n${m.context.text}]\n\n` : "";
+  if (quoted) {
+    let snippet = messageText(quoted).replace(/\s+/g, " ").trim();
+    if (snippet.length > QUOTE_LIMIT) snippet = `${snippet.slice(0, QUOTE_LIMIT)}...`;
+    const whose = quoted.role === "assistant" ? "your" : "my";
+    prefix += `[Replying to ${whose} earlier message: "${snippet}"]\n\n`;
+  }
+  if (!prefix) return m.parts;
   return m.parts.map((p, i) =>
     i === at && p.type === "text" ? { type: "text", text: prefix + p.text } : p,
   );

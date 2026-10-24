@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalCard } from "../src/client/components/Chat.tsx";
-import { discussText, WriteCard } from "../src/client/components/Home.tsx";
+import { WriteCard } from "../src/client/components/Home.tsx";
+import { jobContext } from "../src/client/lib/discussion.ts";
 import type { Action } from "../src/server/actions.ts";
 import { GitHubApi } from "../src/server/github.ts";
 import { encodeRef, performWrite } from "../src/server/writes.ts";
@@ -110,9 +111,10 @@ describe("dashboard request errors and discuss context", () => {
   });
 
   it("names the job, repo, item and report when discussing an attention item", () => {
-    const text = discussText(
+    const { text } = jobContext(
       {
         id: "abcdef123456",
+        input: {},
         kind: "subagent",
         project: "josh/fio",
         result: {

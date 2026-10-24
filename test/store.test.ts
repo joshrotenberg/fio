@@ -50,7 +50,7 @@ describe("Store", () => {
     expect(first.reply_to).toBeNull();
   });
 
-  it("adds the reply_to column to a database made before it existed", () => {
+  it("adds reply and dashboard context columns to an older database", () => {
     const path = join(mkdtempSync(join(tmpdir(), "fio-store-")), "fio.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE messages (
@@ -61,6 +61,12 @@ describe("Store", () => {
     const s = new Store(path);
     expect(s.get(1)?.reply_to).toBeNull();
     expect(s.add("user", [], { reply_to: 1 }).reply_to).toBe(1);
+    const context = { title: "josh/fio", text: "Repo: josh/fio" };
+    const message = s.add("user", [{ type: "text", text: "discuss" }], { context });
     s.close();
+    const reopened = new Store(path);
+    expect(reopened.get(message.id)?.context).toEqual(context);
+    expect(reopened.get(1)?.context).toBeUndefined();
+    reopened.close();
   });
 });

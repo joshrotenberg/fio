@@ -9,8 +9,16 @@ import {
 } from "react";
 import Markdown from "react-markdown";
 import { splitBubbles } from "../../shared/bubbles.ts";
-import { type ChatEvent, type Message, messageText, type Part } from "../../shared/schema.ts";
+import {
+  type ChatEvent,
+  type ChatRequest,
+  type ItemContext,
+  type Message,
+  messageText,
+  type Part,
+} from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
+import { DISCUSS_PROMPT } from "../lib/discussion.ts";
 
 type Activity = {
   id: string;
@@ -31,7 +39,8 @@ type Proposal = {
 /** The one conversation: stored messages, then the turn in flight. */
 export function Chat({
   onTurnEnd,
-  prefill,
+  discussion,
+  onDiscussed,
   visible = true,
   syncKey = 0,
 }: {
@@ -40,8 +49,9 @@ export function Chat({
   visible?: boolean;
   /** Bumped when something outside the chat resolved a write; reloads cards and messages. */
   syncKey?: number;
-  /** Text to put in the composer, for "discuss" buttons elsewhere; a new object each time. */
-  prefill?: { text: string };
+  /** The next dashboard discussion; automatically sent after any current turn finishes. */
+  discussion?: ItemContext;
+  onDiscussed?: () => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -52,6 +62,7 @@ export function Chat({
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [failedDiscussion, setFailedDiscussion] = useState<ItemContext | undefined>(undefined);
   const [reconnecting, setReconnecting] = useState(false);
   // The visibility handler outlives renders, so it reads busy through a ref.
   const busyRef = useRef(false);
@@ -64,12 +75,6 @@ export function Chat({
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [atBottom, setAtBottom] = useState(true);
-
-  useEffect(() => {
-    if (!prefill) return;
-    setInput(prefill.text);
-    box.current?.focus();
-  }, [prefill]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: syncKey is a reload trigger
   useEffect(() => {
@@ -182,30 +187,42 @@ export function Chat({
   };
 
   const finish = async () => {
-    setBusy(false);
     setDraft("");
     setActivity([]);
     setReconnecting(false);
     await refresh().catch(() => {});
+    busyRef.current = false;
+    setBusy(false);
     onTurnEnd?.();
   };
 
-  const send = async () => {
-    const text = input.trim();
-    if (!text || busy) return;
-    const reply_to = replyTo?.id;
-    setInput("");
-    setReplyTo(null);
+  const send = async (request: ChatRequest = { text: input.trim(), reply_to: replyTo?.id }) => {
+    const { text } = request;
+    if (!text || busyRef.current) return false;
+    busyRef.current = true;
+    if (!request.context) {
+      setInput("");
+      setReplyTo(null);
+    }
     setError("");
+    setFailedDiscussion(undefined);
     setBusy(true);
+    setAtBottom(true);
     stopped.current = false;
     abort.current = new AbortController();
+    let retry = false;
     try {
-      await streamChat({ text, reply_to }, onEvent, abort.current.signal);
+      await streamChat(request, onEvent, abort.current.signal);
     } catch (e) {
       if (e instanceof Dropped || e instanceof TurnRunning) {
         // The turn carries on without us; pick it up again.
-        if (e instanceof TurnRunning) setInput(text);
+        if (e instanceof TurnRunning) {
+          if (request.context) retry = true;
+          else {
+            setInput(text);
+            setReplyTo(replyTo);
+          }
+        }
         setReconnecting(e instanceof Dropped);
         try {
           await follow();
@@ -214,11 +231,24 @@ export function Chat({
         }
       } else if (!stopped.current) {
         setError(e instanceof Error ? e.message : String(e));
+        setFailedDiscussion(request.context);
       }
     } finally {
       await finish();
     }
+    return !retry;
   };
+
+  const sendingDiscussion = useRef<ItemContext | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: send uses the current render; only a new item or an idle chat triggers it
+  useEffect(() => {
+    if (!discussion || !loaded || busy || busyRef.current || sendingDiscussion.current) return;
+    sendingDiscussion.current = discussion;
+    void send({ text: DISCUSS_PROMPT, context: discussion }).then((consumed) => {
+      sendingDiscussion.current = undefined;
+      if (consumed) onDiscussed?.();
+    });
+  }, [discussion, loaded, busy]);
 
   const stop = () => {
     stopped.current = true;
@@ -234,13 +264,15 @@ export function Chat({
       if (busyRef.current) return;
       const s = await api.status().catch(() => null);
       if (s?.turn) {
+        if (busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
         stopped.current = false;
         try {
           await follow();
         } catch {}
         await finish();
-      } else {
+      } else if (!busyRef.current) {
         await refresh().catch(() => {});
       }
     };
@@ -305,7 +337,24 @@ export function Chat({
           {reconnecting && (
             <p className="text-sm text-muted">Reconnecting; the reply keeps being written.</p>
           )}
-          {error && <p className="text-sm text-bad">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-bad">
+              {error}
+            </p>
+          )}
+          {failedDiscussion && (
+            <div className="flex flex-col items-start gap-2">
+              <ContextCard context={failedDiscussion} />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void send({ text: DISCUSS_PROMPT, context: failedDiscussion })}
+                className="rounded-full border border-line px-3 py-1 text-xs disabled:opacity-50"
+              >
+                Retry discussion
+              </button>
+            </div>
+          )}
           <div ref={end} />
         </div>
       </div>
@@ -445,6 +494,7 @@ function MessageView({
             quote={
               first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined
             }
+            context={first ? message.context : undefined}
             onReply={() => onReply(message)}
           >
             {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
@@ -468,12 +518,14 @@ function Bubble({
   children,
   id,
   quote,
+  context,
   onReply,
 }: {
   from: Message["role"];
   children: ReactNode;
   id?: string;
   quote?: { id: number; message?: Message };
+  context?: ItemContext;
   onReply?: () => void;
 }) {
   const user = from === "user";
@@ -491,6 +543,7 @@ function Bubble({
       id={id}
       className={`group flex flex-col gap-0.5 ${user ? "max-w-[85%] items-end self-end" : "max-w-[92%] items-start self-start"}`}
     >
+      {context && <ContextCard context={context} />}
       {quote && (
         <button
           type="button"
@@ -516,6 +569,18 @@ function Bubble({
         )}
       </div>
     </div>
+  );
+}
+
+/** The clicked item's snapshot stays readable after the dashboard changes. */
+export function ContextCard({ context }: { context: ItemContext }) {
+  return (
+    <details className="max-w-full rounded-lg border-l-2 border-line bg-card px-3 py-2 text-xs text-muted">
+      <summary className="cursor-pointer break-words">{context.title}</summary>
+      <div className="prose-chat mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
+        <Markdown>{context.text}</Markdown>
+      </div>
+    </details>
   );
 }
 
