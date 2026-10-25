@@ -15,6 +15,7 @@ import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
+import { ResearchStore } from "./research.ts";
 import { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
@@ -67,6 +68,9 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
 };
 const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const research = new ResearchStore(store.db, records, {
+  dir: join(dataDir, "outputs", "research"),
+});
 const tags = new TagStore(store.db);
 const cheapModel = process.env.FIO_TAG_MODEL ?? modelFor(capo.id, profileFor("tag_topics"));
 const tagger = new TopicTagger(tags, cheapModel ? providers.withModel(capo.id, cheapModel) : capo);
@@ -102,6 +106,7 @@ const app = createApp(store, {
   watch,
   actions,
   records,
+  research,
   tags,
   outputsDir: join(dataDir, "outputs"),
   uploadsDir: join(dataDir, "uploads"),

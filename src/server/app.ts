@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -16,6 +17,7 @@ import {
   WorkerClaim,
   WorkerRestart,
 } from "../shared/jobs.ts";
+import { ResearchStatus } from "../shared/research.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
@@ -35,6 +37,7 @@ import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
 import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
+import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
@@ -45,6 +48,7 @@ import {
   jobTools,
   limitResult,
   recordTools,
+  researchTools,
   type Tool,
   tagTools,
   watchTools,
@@ -69,6 +73,8 @@ export type AppOptions = {
   watch: Watch;
   actions: ActionStore;
   records: RecordStore;
+  /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
+  research?: ResearchStore;
   tags?: TagStore;
   outputsDir?: string;
   uploadsDir?: string;
@@ -108,6 +114,11 @@ export function createApp(store: Store, o: AppOptions) {
       store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
     });
   const outputs = new OutputFiles(o.outputsDir);
+  const research =
+    o.research ??
+    new ResearchStore(store.db, o.records, {
+      dir: o.outputsDir ? join(o.outputsDir, "research") : undefined,
+    });
   const tags = o.tags ?? new TagStore(store.db);
   o.dashboard.observe((dashboard) => tags.mirror(dashboard));
   const tagged = <T extends { id: string }>(source: string, item: T) => {
@@ -169,7 +180,8 @@ export function createApp(store: Store, o: AppOptions) {
     ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
     ...watchTools(o.watch, o.dashboard),
-    ...recordTools(o.records),
+    ...recordTools(o.records, research),
+    ...researchTools(research),
     ...tagTools(tags),
     ...healthTools(health),
   ];
@@ -842,6 +854,29 @@ export function createApp(store: Store, o: AppOptions) {
   app.get("/api/records/:id", (c) => {
     const r = o.records.get(c.req.param("id"));
     return r ? c.json(r) : c.json({ error: "not found" }, 404);
+  });
+
+  // --- research: one document per question, with revisions ---
+
+  app.get("/api/research", (c) => {
+    const status = ResearchStatus.safeParse(c.req.query("status"));
+    const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 200);
+    return c.json({
+      research: research.list({
+        status: status.success ? status.data : undefined,
+        project: c.req.query("project") || undefined,
+        q: c.req.query("q") || undefined,
+        limit,
+      }),
+    });
+  });
+
+  app.get("/api/research/:name", (c) => {
+    const name = c.req.param("name");
+    const d = research.get(name);
+    return d
+      ? c.json({ ...d, revisions: research.revisions(name) })
+      : c.json({ error: "not found" }, 404);
   });
 
   // A self review: a subagent reads what fio is, what failed, and what is open, and suggests issues.
