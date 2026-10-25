@@ -190,8 +190,11 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
-On the Mac, install a launchd user agent from a persistent checkout with `npm install`
-already run. Use a clean `main` checkout for self-update, rather than a job worktree. Stop
+On the Mac, install a launchd user agent from any development checkout. The installer clones
+`joshrotenberg/fio` on `main` into `~/Library/Application Support/fio/worker`
+(`FIO_WORKER_HOME` overrides), or fetches and fast-forwards an existing clean clone, and runs
+`npm ci` there. This clone is only for the worker; never use it for development. Switching
+branches in the development checkout does not affect the worker or its self-updates. Stop
 any worker started by hand first so it does not compete with the agent:
 
 ```sh
@@ -217,7 +220,7 @@ time to choose another path. The plist is readable only by its owner because it 
 token. Re-run install to replace the configuration or refresh paths after changing Node;
 changes to shell variables or the token file do not alter an installed agent. Status shows
 the PID and last exit code without printing the token, and exits 1 when the agent is not
-loaded. Uninstall stops and removes the agent, keeping logs, clones, and caches.
+loaded. Uninstall stops and removes the agent, keeping the dedicated worker clone, logs, and caches.
 
 Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
 running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
