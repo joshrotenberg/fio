@@ -822,6 +822,22 @@ describe("plain merge first", () => {
     expect(jobs.list({ status: "queued" })).toEqual([]);
   });
 
+  it("goes to an agent when the only plain merge worker cannot claim this repo's job", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    // An updated worker that runs plain merges, but only for another repo.
+    expect(jobs.claim("new", { ...worker, repos: ["josh/other"] })).toBeUndefined();
+    // One that runs plain merges for this repo but lacks the gh credential.
+    expect(jobs.claim("nogh", { ...worker, credentials: ["claude"] })).toBeUndefined();
+    // An older agent worker for this repo that does not know plain_merge.
+    const old = { ...worker, kinds: ["claude-code", "codex", "check"] };
+    expect(jobs.claim("old", old)).toBeUndefined();
+    const w = new Watch(db, jobs, "josh");
+    await w.tick(dash([conflicted]), 1000);
+    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).toEqual(["claude-code"]);
+    expect(jobs.claim("old", old)?.kind).toBe("claude-code");
+  });
+
   it("goes straight to an agent when no live worker runs plain merges", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);

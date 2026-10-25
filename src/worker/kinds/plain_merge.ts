@@ -98,10 +98,20 @@ export const plainMerge: JobKind = {
         );
       checked = `\`${command}\` passed`;
     }
-    // A plain push: if the branch moved since the job started, GitHub refuses it.
-    if ((await run(`git push --quiet origin HEAD:refs/heads/${q(input.branch)}`)) !== 0) {
+    // The merge descends from input.sha, so updating a branch still at input.sha is a fast
+    // forward. The lease makes the update conditional on the remote branch still being
+    // input.sha, checked by the remote at push time: a branch moved to any other commit (even
+    // an ancestor of the merge, which a plain push would accept) is left alone.
+    const ref = `refs/heads/${input.branch}`;
+    if ((await run(`git merge-base --is-ancestor ${q(input.sha)} HEAD`, 60)) !== 0)
+      throw new Error(`the merge does not descend from ${input.sha}`);
+    if (
+      (await run(
+        `git push --quiet --force-with-lease=${q(`${ref}:${input.sha}`)} origin ${q(`HEAD:${ref}`)}`,
+      )) !== 0
+    ) {
       const remote: string[] = [];
-      await sh(`git ls-remote origin refs/heads/${q(input.branch)}`, cwd, ctx, remote, 60);
+      await sh(`git ls-remote origin ${q(ref)}`, cwd, ctx, remote, 60);
       const now = remote.at(-1)?.split(/\s+/)[0] ?? "";
       if (now && now !== input.sha)
         return report(`MERGE: moved\nThe branch moved to ${now.slice(0, 7)} while merging.`);

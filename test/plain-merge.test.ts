@@ -114,4 +114,34 @@ describe("plainMerge", () => {
     expect(f.g(f.origin, "rev-parse", "feat")).toBe(later);
     expect(readFileSync(join(f.origin, "README.md"), "utf8")).toBe("# x\n\n- a\n- c\n");
   });
+
+  it("leaves a branch moved to an ancestor of the merge, which a plain push would accept", async () => {
+    const f = fixture();
+    // The branch is reset to main, dropping the feature; main is an ancestor of the merge.
+    const main = f.g(f.origin, "rev-parse", "main");
+    f.g(f.origin, "update-ref", "refs/heads/feat", main);
+    const r = await plainMerge.run(
+      { repo: "x/y", branch: "feat", sha: f.sha, base: "main", command: "true" },
+      f.ctx,
+    );
+    expect(mergeOutcome(r.done)).toBe("moved");
+    expect(f.g(f.origin, "rev-parse", "feat")).toBe(main);
+  });
+
+  it("leaves a branch rewound while the check runs", async () => {
+    const f = fixture();
+    const main = f.g(f.origin, "rev-parse", "main");
+    const r = await plainMerge.run(
+      {
+        repo: "x/y",
+        branch: "feat",
+        sha: f.sha,
+        base: "main",
+        command: `git -C '${f.origin}' update-ref refs/heads/feat ${main}`,
+      },
+      f.ctx,
+    );
+    expect(mergeOutcome(r.done)).toBe("moved");
+    expect(f.g(f.origin, "rev-parse", "feat")).toBe(main);
+  });
 });

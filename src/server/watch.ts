@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { canRun } from "../shared/jobs.ts";
 import { mergedHead, mergeOutcome } from "../shared/merge.ts";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
@@ -579,18 +580,20 @@ export class Watch {
 
   /**
    * The job for a piece of work. Conflicts go to a plain merge first (no model) when a live
-   * worker runs one and none was tried on this head; the rest go to the lane or a cold job.
+   * worker could claim one for this repo and none was tried on this head; the rest go to the
+   * lane or a cold job.
    */
   private dispatch(w: Work, lane: boolean, base?: string) {
     const pr = this.pulls.get(`${w.repo}#${w.number}`);
     const branch = pr?.pull.branch;
     const defaultBranch = base ?? pr?.repo.default_branch;
+    const needs = { repos: [w.repo], credentials: ["gh"] };
     if (
       w.action === "resolve_conflicts" &&
       branch &&
       defaultBranch &&
       !this.jobs.tried("plain_merge", w.repo, w.number, w.sha) &&
-      this.jobs.liveWorkers().some((x) => x.kinds.includes("plain_merge"))
+      this.jobs.liveWorkers().some((x) => x.kinds.includes("plain_merge") && canRun(x, needs))
     )
       return this.jobs.enqueue({
         project: w.repo,
@@ -603,7 +606,7 @@ export class Watch {
           action: w.action,
           number: w.number,
         },
-        needs: { repos: [w.repo], credentials: ["gh"] },
+        needs,
       });
     return lane ? this.enqueueLane(w) : this.enqueue(w);
   }
