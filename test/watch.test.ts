@@ -850,11 +850,12 @@ describe("dependency bot lifecycle", () => {
     ).toEqual([]);
   });
 
-  it("keeps majors and workflow updates out of Merge all", async () => {
+  it("keeps majors, unknown versions, and workflow updates out of Merge all", async () => {
     const { w, github, state } = setup(
       [
         dep(1, { title: "bump pkg from 1.9.0 to 2.0.0" }),
         dep(2, { files: [".github/workflows/ci.yml"] }),
+        dep(3, { title: "Bump the npm_and_yarn group", body: "No version details" }),
       ],
       false,
     );
@@ -862,12 +863,26 @@ describe("dependency bot lifecycle", () => {
     expect(rows.map((w) => [w.status, w.rule])).toEqual([
       ["proposed", "dependency-major"],
       ["proposed", "reach-files"],
+      ["proposed", "dependency-unknown"],
     ]);
     await expect(w.approveDependencies(rows.map((w) => w.id))).rejects.toThrow(
       "expected dependency merge proposals",
     );
     expect((await w.approve(rows[0]?.id ?? ""))?.status).toBe("done");
     expect(merges(github)).toHaveLength(1);
+  });
+
+  it("rejects stored public batch proposals with unknown versions", async () => {
+    const { db, w, github, state } = setup([dep(1)], false);
+    const rows = await w.tick(state);
+    db.prepare("UPDATE work SET dependency = ? WHERE id = ?").run(
+      JSON.stringify({ bot: "dependabot", major: false, versions: [] }),
+      rows[0]?.id ?? "",
+    );
+    await expect(w.approveDependencies(rows.map((w) => w.id))).rejects.toThrow(
+      "expected dependency merge proposals",
+    );
+    expect(merges(github)).toHaveLength(0);
   });
 
   it("requests a Dependabot rebase once per head, surviving restarts", async () => {

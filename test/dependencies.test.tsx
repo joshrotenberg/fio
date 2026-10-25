@@ -142,3 +142,32 @@ it("reads Renovate table versions when its title omits the old version", () => {
     ),
   ).toMatchObject({ major: true, versions: [{ package: "foo", from: "3.1.8", to: "4.0.0" }] });
 });
+
+it("reads every package in a grouped Dependabot update", () => {
+  expect(
+    dependencyOf(
+      pull(1, {
+        author: "dependabot[bot]",
+        title: "Bump the npm_and_yarn group across 1 directory with 2 updates",
+        body: "Updates `hono` from 4.1.0 to 4.2.0\n\nUpdates `vite` from 5.4.0 to 6.0.1",
+      }),
+    ),
+  ).toMatchObject({
+    major: true,
+    versions: [
+      { package: "hono", from: "4.1.0", to: "4.2.0" },
+      { package: "vite", from: "5.4.0", to: "6.0.1" },
+    ],
+  });
+});
+
+it("keeps unknown versions out of batch cards, including stored proposals", () => {
+  const dependency = { bot: "dependabot" as const, major: false, versions: [] };
+  const groups = dependencyGroups([
+    row(1),
+    row(2, { dependency }),
+    row(3, { dependency, action: "dependency_status", status: "skipped" }),
+  ]);
+  expect(groups.map((g) => g.work.map((w) => w.number))).toEqual([[1], [3]]);
+  expect(groups.map((g) => g.ready.map((w) => w.number))).toEqual([[1], []]);
+});

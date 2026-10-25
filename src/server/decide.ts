@@ -155,17 +155,17 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       const reach = pull.files.filter((f) => REACH_FILES.test(f));
       if (reach.length)
         return { verdict: "ask", rule: "reach-files", reason: `changes ${listFiles(reach)}` };
-      if (REACH_TEXT.test(text))
-        return {
-          verdict: "ask",
-          rule: "reach",
-          reason: "touches CI, secrets, deploy, or permissions",
-        };
       if (dependency.major)
         return {
           verdict: "ask",
           rule: "dependency-major",
           reason: "dependency major version changes",
+        };
+      if (!dependency.versions.length)
+        return {
+          verdict: "ask",
+          rule: "dependency-unknown",
+          reason: "dependency version changes are unknown",
         };
     }
   }
@@ -238,7 +238,11 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   if (!ctx.repo.private && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
     return { verdict: "ask", rule: "public-repo", reason: "public repo" };
   }
-  if (REACH_TEXT.test(text) && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
+  if (
+    !dependency &&
+    REACH_TEXT.test(text) &&
+    !["review_pr", "ready_pr", "check_pr"].includes(action)
+  ) {
     return { verdict: "ask", rule: "reach", reason: "touches CI, secrets, deploy, or permissions" };
   }
   if (pull && action === "merge_pr") {

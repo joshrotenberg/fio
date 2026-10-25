@@ -31,6 +31,17 @@ export function dependencyOf(p: {
       from: match[2] as string,
       to: match[3] as string,
     });
+  // Dependabot group titles omit versions; each package has an Updates line in the body.
+  if (bot === "dependabot" && !versions.length) {
+    for (const match of (p.body ?? "").matchAll(
+      /^Updates\s+`([^`]+)`\s+from\s+v?([\d][\w.+-]*)\s+to\s+v?([\d][\w.+-]*)/gim,
+    ))
+      versions.push({
+        package: match[1] as string,
+        from: match[2] as string,
+        to: match[3] as string,
+      });
+  }
   // Renovate puts old and new versions in its package table when the title omits them.
   if (!versions.length) {
     for (const line of (p.body ?? "").split("\n")) {

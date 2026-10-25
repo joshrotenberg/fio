@@ -1048,6 +1048,7 @@ export class Watch {
           w.action !== "merge_pr" ||
           !w.dependency ||
           w.dependency.major ||
+          !w.dependency.versions.length ||
           w.rule !== "public-repo" ||
           w.repo !== work[0]?.repo,
       )

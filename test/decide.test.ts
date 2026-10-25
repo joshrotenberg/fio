@@ -389,6 +389,45 @@ describe("dependency bot decisions", () => {
     }
   });
 
+  it("asks separately for grouped majors and unknown versions on every visibility", () => {
+    for (const privateRepo of [true, false]) {
+      const ctx = { ...base, repo: repo("fio", { private: privateRepo }) };
+      const grouped = {
+        ...dependency,
+        title: "Bump the npm_and_yarn group across 1 directory with 2 updates",
+        body: "Updates `hono` from 4.1.0 to 4.2.0\nUpdates `vite` from 5.4.0 to 6.0.1",
+      };
+      expect(decide("merge_pr", { ...ctx, pull: grouped })).toMatchObject({
+        verdict: "ask",
+        rule: "dependency-major",
+      });
+      expect(
+        decide("merge_pr", { ...ctx, pull: { ...grouped, body: "No version details" } }),
+      ).toMatchObject({
+        verdict: "ask",
+        rule: "dependency-unknown",
+      });
+    }
+  });
+
+  it("ignores permissions and secrets in upstream dependency notes", () => {
+    for (const privateRepo of [true, false]) {
+      expect(
+        decide("merge_pr", {
+          ...base,
+          repo: repo("fio", { private: privateRepo }),
+          pull: {
+            ...dependency,
+            body: "fix: respect file permissions in dev server; redact secrets",
+          },
+        }),
+      ).toMatchObject({
+        verdict: privateRepo ? "act" : "ask",
+        rule: privateRepo ? "default" : "public-repo",
+      });
+    }
+  });
+
   it.each(["pending", "failure"] as const)("does not merge %s checks", (checks) => {
     expect(decide("merge_pr", { ...base, pull: { ...dependency, checks } }).verdict).toBe("skip");
   });

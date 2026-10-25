@@ -3,7 +3,7 @@ import type { WatchView } from "../lib/api.ts";
 type Work = WatchView["work"][number];
 export type DependencyGroup = { key: string; repo: string; work: Work[]; ready: Work[] };
 
-/** Ordinary public updates share one card; major updates retain individual confirmation. */
+/** Ordinary public updates share one card; major and unknown updates retain individual confirmation. */
 export function dependencyGroups(work: Work[]): DependencyGroup[] {
   const groups = new Map<string, DependencyGroup>();
   for (const w of work) {
@@ -12,10 +12,14 @@ export function dependencyGroups(work: Work[]): DependencyGroup[] {
       w.status === "proposed" &&
       w.action === "merge_pr" &&
       w.rule === "public-repo" &&
-      !w.dependency.major;
+      !w.dependency.major &&
+      w.dependency.versions.length > 0;
     const status = w.status === "skipped" && w.action === "dependency_status";
     if (!ready && !status) continue;
-    const key = w.dependency.major ? `dependency:${w.repo}#${w.number}` : `dependencies:${w.repo}`;
+    const key =
+      w.dependency.major || !w.dependency.versions.length
+        ? `dependency:${w.repo}#${w.number}`
+        : `dependencies:${w.repo}`;
     const group = groups.get(key) ?? { key, repo: w.repo, work: [], ready: [] };
     if (group.work.some((p) => p.number === w.number)) continue;
     group.work.push(w);

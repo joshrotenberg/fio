@@ -498,6 +498,8 @@ Passing, mergeable updates on private repos merge directly using an allowed meth
 updates share one card per repo with per-PR Merge and Merge all controls. Merge all enables
 GitHub auto-merge when the repo allows it, otherwise it merges each PR directly. Confirmation
 covers only the displayed proposals and rechecks their heads, checks, and mergeability.
-Major version changes detected from version transitions in titles or Renovate tables, and
-explicitly marked major updates, always ask separately. Workflow changes still ask under the
-reach rule. Unavailable version details fall back to the PR title on the card.
+Major version changes detected from titles, Dependabot package update lines, or Renovate
+tables, and explicitly marked major updates, always ask separately. Updates without parsed
+version details also ask separately and display the PR title on the card. Workflow and
+deployment script changes still ask under the reach rule; upstream release notes do not
+trigger that rule.
