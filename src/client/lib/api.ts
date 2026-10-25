@@ -1,8 +1,10 @@
+import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Release } from "../../shared/releases.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
+import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
 
@@ -35,6 +37,7 @@ export type WatchView = {
     }[];
   } | null;
   work: {
+    tags?: string[];
     id: string;
     repo: string;
     action: string;
@@ -56,6 +59,7 @@ export type WatchView = {
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
 export type ActionView = {
+  tags?: string[];
   id: string;
   kind: string;
   summary: string;
@@ -90,6 +94,13 @@ export type RecordHit = {
 };
 
 export const api = {
+  tags: (tags: string[] = [], expand = 0) =>
+    req<TagView>(`/api/tags?tags=${encodeURIComponent(JSON.stringify(tags))}&expand=${expand}`),
+  upload: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return req<{ attachment: Attachment }>("/api/uploads", { method: "POST", body });
+  },
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: (refresh = false) => req<Status>(`/api/status${refresh ? "?refresh=1" : ""}`),
   outputs: () => req<Outputs>("/api/outputs"),

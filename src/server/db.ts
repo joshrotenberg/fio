@@ -6,6 +6,7 @@ import {
   type Part,
   type Role,
 } from "../shared/schema.ts";
+import { tagsFor } from "./tags.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -85,7 +86,7 @@ export class Store {
 
   get(id: number): Message | undefined {
     const row = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Row | undefined;
-    return row ? fromRow(row) : undefined;
+    return row ? fromRow(row, this.db) : undefined;
   }
 
   /** The newest messages, oldest first. `before` pages backwards. */
@@ -98,7 +99,7 @@ export class Store {
             .all(o.before, limit)
         : this.db.prepare("SELECT * FROM messages ORDER BY id DESC LIMIT ?").all(limit)
     ) as Row[];
-    return rows.reverse().map(fromRow);
+    return rows.reverse().map((r) => fromRow(r, this.db));
   }
 
   /**
@@ -112,8 +113,8 @@ export class Store {
     const picked: Message[] = [];
     let used = 0;
     for (const row of rows) {
-      const m = fromRow(row);
-      used += estimateTokens(row.parts + (row.context ?? ""));
+      const m = fromRow(row, this.db);
+      used += estimateTokens(row.parts + (row.context ?? "")) + attachmentTokens(m.parts);
       if (used > budget && picked.length) break;
       picked.push(m);
     }
@@ -135,7 +136,7 @@ export class Store {
     if (!first) return [];
     return (
       this.db.prepare("SELECT * FROM messages WHERE id < ? ORDER BY id").all(first.id) as Row[]
-    ).map(fromRow);
+    ).map((r) => fromRow(r, this.db));
   }
 
   /** Messages in an id range, oldest first, for the summarizer. */
@@ -144,7 +145,7 @@ export class Store {
       this.db
         .prepare("SELECT * FROM messages WHERE id > ? AND id <= ? ORDER BY id")
         .all(afterId, upToId) as Row[]
-    ).map(fromRow);
+    ).map((r) => fromRow(r, this.db));
   }
 
   /** Estimated tokens in the whole conversation, for the context panel. */
@@ -154,7 +155,11 @@ export class Store {
         "SELECT COALESCE(SUM(LENGTH(parts) + COALESCE(LENGTH(context), 0)), 0) AS n FROM messages",
       )
       .get() as { n: number };
-    return estimateTokens(" ".repeat(row.n));
+    const attachments = this.db.prepare("SELECT parts FROM messages").all() as { parts: string }[];
+    return (
+      estimateTokens(" ".repeat(row.n)) +
+      attachments.reduce((sum, r) => sum + attachmentTokens(JSON.parse(r.parts) as Part[]), 0)
+    );
   }
 
   close() {
@@ -162,8 +167,18 @@ export class Store {
   }
 }
 
-function fromRow(r: Row): Message {
+/** Text bytes approximate tokens; image token use varies with the model and dimensions. */
+function attachmentTokens(parts: Part[]): number {
+  return parts.reduce(
+    (sum, p) =>
+      sum + (p.type === "document" ? Math.ceil(p.bytes / 4) : p.type === "image" ? 2048 : 0),
+    0,
+  );
+}
+
+function fromRow(r: Row, db: DatabaseSync): Message {
   return {
+    tags: tagsFor(db, `message:${r.id}`),
     id: r.id,
     role: r.role as Role,
     parts: JSON.parse(r.parts) as Part[],

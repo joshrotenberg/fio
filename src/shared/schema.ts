@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { Attachment, MAX_ATTACHMENTS } from "./attachments.ts";
 import { Release } from "./releases.ts";
 
-/** One piece of a message. Text is what people read; the others record tool activity. */
+/** One piece of a message: text, an attachment reference, or tool activity. */
 export const Part = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
+  Attachment,
   z.object({
     type: z.literal("tool_call"),
     id: z.string(),
@@ -31,6 +33,7 @@ export const ItemContext = z.object({
 export type ItemContext = z.infer<typeof ItemContext>;
 
 export const Message = z.object({
+  tags: z.array(z.string()).optional(),
   id: z.number().int(),
   role: z.enum(ROLES),
   parts: z.array(Part),
@@ -45,11 +48,16 @@ export const Message = z.object({
 });
 export type Message = z.infer<typeof Message>;
 
-export const ChatRequest = z.object({
-  text: z.string().trim().min(1).max(20000),
-  reply_to: z.number().int().positive().optional(),
-  context: ItemContext.optional(),
-});
+export const ChatRequest = z
+  .object({
+    text: z.string().trim().max(20000),
+    attachments: z.array(z.uuid()).max(MAX_ATTACHMENTS).optional(),
+    reply_to: z.number().int().positive().optional(),
+    context: ItemContext.optional(),
+  })
+  .refine((r) => r.text.length > 0 || (r.attachments?.length ?? 0) > 0, {
+    message: "Add a message or an attachment.",
+  });
 export type ChatRequest = z.infer<typeof ChatRequest>;
 
 /** Events on the chat stream, in the order the client sees them. */
@@ -59,7 +67,14 @@ export type ChatEvent =
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; call_id: string; name: string; is_error: boolean; summary: string }
   | { type: "assistant"; message: Message }
-  | { type: "proposal"; id: string; kind: string; summary: string; input: Record<string, unknown> }
+  | {
+      type: "proposal";
+      id: string;
+      kind: string;
+      summary: string;
+      input: Record<string, unknown>;
+      tags?: string[];
+    }
   | { type: "error"; error: string };
 
 export const CHECK_STATES = ["success", "failure", "pending", "none"] as const;
@@ -69,6 +84,8 @@ export const MERGEABLE = ["mergeable", "conflicting", "unknown"] as const;
 export const REVIEW = ["approved", "changes_requested", "review_required", "none"] as const;
 
 export const PullSummary = z.object({
+  tags: z.array(z.string()).optional(),
+
   kind: z.enum(["pull", "release"]).optional(),
   release: Release.optional(),
   base_sha: z.string().optional(),
@@ -95,6 +112,7 @@ export const PullSummary = z.object({
 });
 
 export const IssueSummary = z.object({
+  tags: z.array(z.string()).optional(),
   number: z.number().int(),
   title: z.string(),
   url: z.string(),
@@ -193,8 +211,13 @@ export function estimateTokens(text: string): number {
 /** Readable content, including the item snapshot for search, summaries, and reply quotes. */
 export function messageText(m: Pick<Message, "parts" | "context">): string {
   const text = m.parts
-    .filter((p): p is Extract<Part, { type: "text" }> => p.type === "text")
-    .map((p) => p.text)
+    .flatMap((p) =>
+      p.type === "text"
+        ? [p.text]
+        : p.type === "image" || p.type === "document"
+          ? [`\n[Attachment: ${p.name}]`]
+          : [],
+    )
     .join("");
   return m.context ? `${m.context.title}\n${m.context.text}\n\n${text}` : text;
 }

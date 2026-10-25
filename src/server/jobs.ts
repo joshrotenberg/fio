@@ -10,10 +10,12 @@ import {
   type JobInput,
   JobResult,
   type JobStatus,
+  type Profile,
   type WorkerClaim,
   type WorkerInfo,
   type WorkerView,
 } from "../shared/jobs.ts";
+import { tagsFor } from "./tags.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS jobs (
@@ -168,7 +170,7 @@ export class JobStore {
 
   get(id: string): Job | undefined {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
-    return row ? fromRow(row) : undefined;
+    return row ? fromRow(row, this.db) : undefined;
   }
 
   /** A job by id or a unique prefix of it; throws when the prefix is ambiguous. */
@@ -182,7 +184,7 @@ export class JobStore {
       throw new Error(
         `${idOrPrefix} matches ${rows.length} jobs: ${rows.map((r) => r.id).join(", ")}`,
       );
-    return rows[0] ? fromRow(rows[0]) : undefined;
+    return rows[0] ? fromRow(rows[0], this.db) : undefined;
   }
 
   list(o: { status?: JobStatus; project?: string; limit?: number } = {}): Job[] {
@@ -199,7 +201,9 @@ export class JobStore {
     const sql = `SELECT * FROM jobs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, created_at DESC
       LIMIT ?`;
-    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
+    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map((r) =>
+      fromRow(r, this.db),
+    );
   }
 
   /** Every finished job with an attention item still waiting on an answer, however old. */
@@ -209,7 +213,9 @@ export class JobStore {
         `SELECT * FROM jobs WHERE result LIKE '%"answer":null%' ORDER BY COALESCE(finished_at, created_at) DESC`,
       )
       .all() as JobRow[];
-    return rows.map(fromRow).filter((j) => j.result?.attention.some((a) => a.answer === null));
+    return rows
+      .map((r) => fromRow(r, this.db))
+      .filter((j) => j.result?.attention.some((a) => a.answer === null));
   }
 
   /**
@@ -236,7 +242,7 @@ export class JobStore {
         : [];
     for (const row of rows) {
       if (!w.kinds.includes(row.kind)) continue;
-      const job = fromRow(row);
+      const job = fromRow(row, this.db);
       if (!canRun(w, job.needs)) continue;
       if (
         w.place === "sprite" &&
@@ -311,6 +317,34 @@ export class JobStore {
     const cancelled = this.get(jobId);
     this.events.emit("cancelled", cancelled);
     return cancelled;
+  }
+
+  /**
+   * Queue a failed or cancelled job again as a new job with the same project, input, and needs.
+   * An agent job may move to another harness, and the profile may be overridden.
+   */
+  retry(
+    jobId: string,
+    o: { harness?: "claude-code" | "codex"; profile?: Partial<Profile> } = {},
+    now = Date.now(),
+  ): Job {
+    const job = this.get(jobId);
+    if (!job) throw new Error(`no job ${jobId}`);
+    if (job.status !== "failed" && job.status !== "cancelled")
+      throw new Error(`job ${jobId} is ${job.status}; only failed or cancelled jobs are retried`);
+    const agent = job.kind === "claude-code" || job.kind === "codex";
+    if (o.harness && !agent) throw new Error(`a ${job.kind} job has no harness to change`);
+    const kind = o.harness ?? job.kind;
+    const input = o.profile
+      ? {
+          ...job.input,
+          profile: { ...((job.input.profile as object | undefined) ?? {}), ...o.profile },
+        }
+      : job.input;
+    return this.enqueue(
+      { project: job.project, kind, input, needs: job.needs, harness: agent ? kind : job.harness },
+      now,
+    );
   }
 
   /** Record an answer to an attention item on a finished job. */
@@ -390,7 +424,7 @@ export class JobStore {
               `SELECT * FROM jobs WHERE worker = ? AND ${where} ORDER BY COALESCE(finished_at, claimed_at, created_at) DESC LIMIT ?`,
             )
             .all(w.id, limit) as JobRow[]
-        ).map(fromRow);
+        ).map((r) => fromRow(r, this.db));
       const current_jobs = select("status = 'running'", 200).map((job) => {
         const row = this.db
           .prepare(
@@ -436,14 +470,44 @@ export class JobStore {
     });
   }
 
-  /** Jobs per harness since `since`, for round robin and the panel. */
-  harnessUsage(since: number): Record<string, number> {
+  /** Jobs per harness created in [since, until), for round robin and the panel. */
+  harnessUsage(since: number, until = Number.MAX_SAFE_INTEGER): Record<string, number> {
     const rows = this.db
       .prepare(
-        "SELECT harness, COUNT(*) AS n FROM jobs WHERE harness IS NOT NULL AND created_at >= ? GROUP BY harness",
+        "SELECT harness, COUNT(*) AS n FROM jobs WHERE harness IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY harness",
       )
-      .all(since) as { harness: string; n: number }[];
+      .all(since, until) as { harness: string; n: number }[];
     return Object.fromEntries(rows.map((r) => [r.harness, r.n]));
+  }
+
+  /** Tokens workers reported in [since, until), by provider and model, with the jobs that used them. */
+  tokenUsage(
+    since: number,
+    until = Number.MAX_SAFE_INTEGER,
+  ): {
+    provider: string;
+    model: string;
+    jobs: number;
+    input_tokens: number;
+    output_tokens: number;
+  }[] {
+    return this.db
+      .prepare(
+        `SELECT COALESCE(json_extract(data, '$.provider'), '') AS provider,
+           COALESCE(json_extract(data, '$.model'), '') AS model,
+           COUNT(DISTINCT job_id) AS jobs,
+           COALESCE(SUM(json_extract(data, '$.input_tokens')), 0) AS input_tokens,
+           COALESCE(SUM(json_extract(data, '$.output_tokens')), 0) AS output_tokens
+         FROM job_events WHERE type = 'usage' AND created_at >= ? AND created_at < ?
+         GROUP BY 1, 2 ORDER BY 1, 2`,
+      )
+      .all(since, until) as {
+      provider: string;
+      model: string;
+      jobs: number;
+      input_tokens: number;
+      output_tokens: number;
+    }[];
   }
 
   /** Harnesses some worker seen in the last `freshMs` can run. */
@@ -473,8 +537,9 @@ export class JobStore {
   }
 }
 
-function fromRow(r: JobRow): Job {
+function fromRow(r: JobRow, db: DatabaseSync): Job {
   return {
+    tags: tagsFor(db, `job:${r.id}`),
     id: r.id,
     project: r.project,
     kind: r.kind,

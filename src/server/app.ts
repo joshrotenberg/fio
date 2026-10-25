@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { type Attachment, MAX_IMAGE_BYTES } from "../shared/attachments.ts";
 import {
   FinishInput,
   JOB_STATUSES,
@@ -17,7 +19,7 @@ import {
 } from "../shared/jobs.ts";
 import { ResearchStatus } from "../shared/research.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
-import type { ActionStore } from "./actions.ts";
+import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
@@ -25,6 +27,7 @@ import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
+import { healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import { OutputFiles } from "./outputs.ts";
 import { profileFor } from "./profiles.ts";
@@ -37,16 +40,21 @@ import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
+import { TagStore } from "./tags.ts";
 import {
+  actionTools,
   githubTools,
+  healthTools,
   jobTools,
   limitResult,
   recordTools,
   researchTools,
   type Tool,
+  tagTools,
   watchTools,
   writeTools,
 } from "./tools.ts";
+import { UploadError, UploadFiles } from "./uploads.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
@@ -67,7 +75,9 @@ export type AppOptions = {
   records: RecordStore;
   /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
   research?: ResearchStore;
+  tags?: TagStore;
   outputsDir?: string;
+  uploadsDir?: string;
   sprites?: Sprites;
   publications?: Publications;
   /** Estimated tokens of history sent to the capo; the summary covers what falls outside. */
@@ -109,6 +119,13 @@ export function createApp(store: Store, o: AppOptions) {
     new ResearchStore(store.db, o.records, {
       dir: o.outputsDir ? join(o.outputsDir, "research") : undefined,
     });
+  const tags = o.tags ?? new TagStore(store.db);
+  o.dashboard.observe((dashboard) => tags.mirror(dashboard));
+  const tagged = <T extends { id: string }>(source: string, item: T) => {
+    tags.flush();
+    return { ...item, tags: tags.itemTags(`${source}:${item.id}`) };
+  };
+  const uploads = new UploadFiles(o.uploadsDir);
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
   let lastChangeMessage = 0;
@@ -147,18 +164,34 @@ export function createApp(store: Store, o: AppOptions) {
     }
   >();
 
+  const health = () =>
+    healthChecks({
+      capo: { provider: o.capo.id, model: o.capo.model },
+      messages: store.count(),
+      watch: o.watch,
+      jobs: o.jobs,
+      actions: o.actions,
+      tickLimitMin: Number(
+        process.env.FIO_HEALTH_TICK_MIN ?? 2.5 * Number(process.env.FIO_WATCH_MINUTES ?? 10),
+      ),
+      queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
+    });
   const readTools = [
-    ...githubTools(o.github, o.dashboard),
+    ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
-    ...watchTools(o.watch),
+    ...watchTools(o.watch, o.dashboard),
     ...recordTools(o.records, research),
     ...researchTools(research),
+    ...tagTools(tags),
+    ...healthTools(health),
   ];
   const contextBudget = o.contextBudget ?? 60_000;
 
   // Everything the capo and the person say is searchable later, as are job reports.
+  let lastIndexedMessage = 0;
   const indexMessages = () => {
-    for (const m of store.list({ limit: 50 })) {
+    for (const m of store.range(lastIndexedMessage, Number.MAX_SAFE_INTEGER)) {
+      lastIndexedMessage = m.id;
       const text = messageText(m).trim();
       if (!text || o.records.has(`message:${m.id}`)) continue;
       o.records.add(
@@ -194,15 +227,29 @@ export function createApp(store: Store, o: AppOptions) {
       });
     },
   );
-  const memoryFor = (text: string) => ({
-    summary: store.beforeContext(contextBudget).length
-      ? (currentSummary(o.records)?.text ?? null)
-      : null,
-    related: o.records
+  indexMessages();
+  const memoryFor = (text: string) => {
+    tags.flush();
+    const related = o.records
       .search(text, { limit: 5 })
       .filter((h) => h.kind !== "message" || !text.includes(h.text))
-      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet })),
-  });
+      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet }));
+    const byTag = tags
+      .search(tags.mentioned(text), 1, 5)
+      .filter((h) => h.kind !== "message" && !related.some((r) => `record:${r.id}` === h.key))
+      .map((h) => ({
+        id: h.key.startsWith("record:") ? h.key.slice(7) : h.key,
+        kind: h.kind,
+        title: h.title,
+        snippet: h.text.slice(0, 600),
+      }));
+    return {
+      summary: store.beforeContext(contextBudget).length
+        ? (currentSummary(o.records)?.text ?? null)
+        : null,
+      related: [...related, ...byTag],
+    };
+  };
   let summarizing = false;
   const summarizeLater = () => {
     if (summarizing) return;
@@ -227,6 +274,36 @@ export function createApp(store: Store, o: AppOptions) {
       watch: o.watch,
     });
   const staleMs = o.staleMs ?? 120_000;
+
+  /**
+   * Confirm a proposed write, from its card or from the chat: run it and note the outcome. From
+   * the chat the tool result is the record, since a note added mid-turn would land between the
+   * tool call and its result.
+   */
+  const confirmAction = async (id: string, note = true): Promise<Action | undefined> => {
+    const a = await o.actions.confirm(id, (action) =>
+      performWrite(o.github, action, o.repos, o.jobs),
+    );
+    if (!a) return undefined;
+    // The conversation records what happened, so every device sees it.
+    if (a.status === "done" || a.status === "failed") {
+      if (note)
+        store.add("assistant", [{ type: "text", text: writeNote(a) }], {
+          provider: "fio",
+          model: "action",
+        });
+      // The dashboard shows the change on its next read.
+      if (a.status === "done") void o.dashboard.get(true);
+    }
+    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
+      o.afterMerge?.({
+        repo: String(a.input.repo),
+        number: Number(a.input.number),
+        sha: String(a.result.sha ?? ""),
+      });
+    if (a.status === "done" && a.kind === "retry_job") void o.sprites?.wakeIfNeeded(o.jobs);
+    return a;
+  };
   let githubIdentity: Status["github"] = {
     configured: o.github.configured,
     login: null,
@@ -308,7 +385,52 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ messages: store.list(q.data) });
   });
 
-  app.get("/api/repos", async (c) => c.json(await o.dashboard.get(c.req.query("refresh") === "1")));
+  app.get("/api/repos", async (c) => {
+    const dashboard = await o.dashboard.get(c.req.query("refresh") === "1");
+    tags.flush();
+    return c.json({
+      ...dashboard,
+      repos: dashboard.repos.map((r) => ({
+        ...r,
+        issues: r.issues.map((i) => ({
+          ...i,
+          tags: tags.itemTags(`issue:${r.owner}/${r.name}#${i.number}`),
+        })),
+        pulls: r.pulls.map((p) => ({
+          ...p,
+          tags: tags.itemTags(`pr:${r.owner}/${r.name}#${p.number}`),
+        })),
+      })),
+    });
+  });
+
+  app.get("/api/tags", (c) => {
+    const input = z
+      .object({
+        tags: z.string().max(2400).default(""),
+        expand: z.coerce.number().int().min(0).max(3).default(0),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+      .safeParse(c.req.query());
+    if (!input.success) return c.json({ error: input.error.message }, 400);
+    try {
+      const selected = input.data.tags.startsWith("[")
+        ? z.array(z.string().trim().min(1).max(4096)).max(12).parse(JSON.parse(input.data.tags))
+        : input.data.tags
+            .split(",")
+            .map((n) => n.trim())
+            .filter(Boolean);
+      return c.json({
+        tags: tags.list(),
+        selected,
+        neighbors: selected.length === 1 ? tags.neighbors(selected[0] as string) : [],
+        items: tags.search(selected, input.data.expand, input.data.limit),
+        ...tags.status(),
+      });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
 
   app.get("/api/changes", async (c) => {
     captureMessages();
@@ -347,6 +469,33 @@ export function createApp(store: Store, o: AppOptions) {
     return c.body(new Uint8Array(content));
   });
 
+  app.post("/api/uploads", bodyLimit({ maxSize: MAX_IMAGE_BYTES + 64 * 1024 }), async (c) => {
+    try {
+      const form = await c.req.formData();
+      const files = form.getAll("file");
+      if (files.length !== 1 || !(files[0] instanceof File))
+        return c.json({ error: "Choose one file to upload." }, 400);
+      return c.json({ attachment: await uploads.save(files[0]) }, 201);
+    } catch (e) {
+      if (e instanceof UploadError || e instanceof TypeError)
+        return c.json({ error: e.message }, 400);
+      throw e;
+    }
+  });
+
+  app.get("/api/uploads/:id", async (c) => {
+    const file = await uploads.read(c.req.param("id"));
+    if (!file) return c.json({ error: "not found" }, 404);
+    c.header("Content-Type", file.attachment.media_type);
+    c.header("X-Content-Type-Options", "nosniff");
+    const disposition = file.attachment.type === "image" ? "inline" : "attachment";
+    c.header(
+      "Content-Disposition",
+      `${disposition}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(file.attachment.name).replace(/'/g, "%27")}`,
+    );
+    return c.body(new Uint8Array(file.content));
+  });
+
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
   // The one turn in progress. It runs on its own: a client that disconnects (a phone that
   // locks, a tab in the background) only stops listening, and any client can attach again and
@@ -361,7 +510,7 @@ export function createApp(store: Store, o: AppOptions) {
   };
   let live: Live | null = null;
 
-  const startTurn = (input: z.infer<typeof ChatRequest>): Live => {
+  const startTurn = (input: z.infer<typeof ChatRequest>, attachments: Attachment[]): Live => {
     const t: Live = {
       id: randomUUID(),
       started_at: Date.now(),
@@ -375,13 +524,24 @@ export function createApp(store: Store, o: AppOptions) {
       t.events.push(e);
       for (const wake of t.listeners) wake();
     };
+    // Cards proposed in this turn wait for the person's next message to be confirmed.
+    const proposed = new Set<string>();
     const tools = [
       ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, (id) => {
+      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
+        proposed.add(id);
         const a = o.actions.get(id);
         if (a)
-          emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
+          emit({
+            type: "proposal",
+            id: a.id,
+            kind: a.kind,
+            summary: a.summary,
+            input: a.input,
+            tags: tagged("action", a).tags,
+          });
       }),
+      ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
     const maxCalls = nativeCallBudget();
     const executed: ExecutedCall[] = [];
@@ -391,6 +551,8 @@ export function createApp(store: Store, o: AppOptions) {
         await runCapo(
           {
             provider: o.capo,
+            uploads,
+            attachments,
             tools,
             bridge: o.selfUrl
               ? { url: `${o.selfUrl}/api/turns/${t.id}`, token: o.token }
@@ -471,10 +633,19 @@ export function createApp(store: Store, o: AppOptions) {
     if (!body.success) return c.json({ error: body.error.message }, 400);
     if (body.data.reply_to && !store.get(body.data.reply_to))
       return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
+    let attachments: Attachment[];
+    try {
+      attachments = await Promise.all(
+        (body.data.attachments ?? []).map((id) => uploads.resolve(id)),
+      );
+    } catch (e) {
+      if (e instanceof UploadError) return c.json({ error: e.message }, 400);
+      throw e;
+    }
     if (live && !live.done) {
       return c.json({ error: "A reply is still being written.", turn_id: live.id }, 409);
     }
-    return follow(c, startTurn(body.data));
+    return follow(c, startTurn(body.data, attachments));
   });
 
   // Attach to the turn in progress, from its first event; 204 when there is none.
@@ -499,8 +670,8 @@ export function createApp(store: Store, o: AppOptions) {
       .safeParse(c.req.query());
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({
-      jobs: o.jobs.list(q.data),
-      open_attention: o.jobs.openAttention(),
+      jobs: o.jobs.list(q.data).map((j) => tagged("job", j)),
+      open_attention: o.jobs.openAttention().map((j) => tagged("job", j)),
       workers: o.jobs.workers(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
@@ -661,8 +832,8 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/actions", (c) =>
     c.json({
-      actions: o.actions.list(),
-      open: o.actions.open(Date.now() - 24 * 3600_000),
+      actions: o.actions.list().map((a) => tagged("action", a)),
+      open: o.actions.open(Date.now() - 24 * 3600_000).map((a) => tagged("action", a)),
     }),
   );
 
@@ -729,26 +900,8 @@ export function createApp(store: Store, o: AppOptions) {
     const before = o.actions.get(c.req.param("id"));
     if (!before) return c.json({ error: "not found" }, 404);
     if (before.status !== "proposed") return c.json(before);
-    const a = await o.actions.confirm(before.id, (action) =>
-      performWrite(o.github, action, o.repos),
-    );
-    if (!a) return c.json({ error: "not found" }, 404);
-    // The conversation records what happened, so every device sees it.
-    if (a.status === "done" || a.status === "failed") {
-      store.add("assistant", [{ type: "text", text: writeNote(a) }], {
-        provider: "fio",
-        model: "action",
-      });
-      // The dashboard shows the change on its next read.
-      if (a.status === "done") void o.dashboard.get(true);
-    }
-    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
-      o.afterMerge?.({
-        repo: String(a.input.repo),
-        number: Number(a.input.number),
-        sha: String(a.result.sha ?? ""),
-      });
-    return c.json(a);
+    const a = await confirmAction(before.id);
+    return a ? c.json(a) : c.json({ error: "not found" }, 404);
   });
 
   app.post("/api/actions/:id/dismiss", (c) => {
@@ -772,7 +925,7 @@ export function createApp(store: Store, o: AppOptions) {
           })),
         }
       : null,
-    work: o.watch.list(),
+    work: o.watch.list().map((w) => tagged("work", w)),
   });
 
   app.get("/api/watch", (c) => c.json(watchView()));

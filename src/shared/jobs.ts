@@ -95,6 +95,7 @@ export const JobInput = z.object({
 export type JobInput = z.infer<typeof JobInput>;
 
 export const Job = z.object({
+  tags: z.array(z.string()).optional(),
   id: z.string(),
   project: z.string(),
   kind: z.string(),

@@ -392,7 +392,18 @@ export class Watch {
    * Only one act per repo queues per tick; the others are left for a later tick, once
    * that job is done, rather than recorded as skipped.
    */
-  async tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
+  tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
+    // The timer, the endpoint, and the chat can all ask for a tick; one in flight is joined, so
+    // two passes never decide the same candidate at once.
+    this.ticking ??= this.pass(d, now).finally(() => {
+      this.ticking = null;
+    });
+    return this.ticking;
+  }
+
+  private ticking: Promise<Work[]> | null = null;
+
+  private async pass(d: Dashboard, now: number): Promise<Work[]> {
     const candidates = this.preview(d, now);
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
@@ -728,6 +739,20 @@ export class Watch {
         "SELECT * FROM checks WHERE repo = ? AND number = ? AND sha = ? ORDER BY at DESC LIMIT 1",
       )
       .get(repo, n, sha) as Check | undefined;
+  }
+
+  /** fio's own check results on a commit of a repo, newest first. */
+  checksAt(repo: string, sha: string): Check[] {
+    return this.db
+      .prepare("SELECT * FROM checks WHERE repo = ? AND sha = ? ORDER BY at DESC")
+      .all(repo, sha) as Check[];
+  }
+
+  /** fio's own review verdicts on a pull request, every head, newest first. */
+  reviewsFor(repo: string, n: number): Review[] {
+    return this.db
+      .prepare("SELECT * FROM reviews WHERE repo = ? AND number = ? ORDER BY at DESC")
+      .all(repo, n) as Review[];
   }
 
   /** A finished check job records pass or fail against the head it checked. */

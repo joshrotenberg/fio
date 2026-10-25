@@ -71,6 +71,7 @@ const click = async (el: Element | null | undefined) => {
 };
 const flush = () =>
   act(async () => {
+    await vi.dynamicImportSettled();
     await new Promise((r) => setTimeout(r, 0));
   });
 beforeEach(() => {
@@ -141,9 +142,12 @@ describe("workers panel", () => {
     await render();
     expect(container.querySelector('[aria-label="Workers"]')).toBeNull();
     await click(button("1 worker"));
+    // The panel is lazy-loaded; wait for the module and its first API result.
     await vi.waitFor(async () => {
       await flush();
-      expect(container.querySelector('[aria-label="Workers"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="Workers"]')?.textContent).toContain(
+        "Joshs-MacBook-Pro",
+      );
     });
     const panel = container.querySelector('[aria-label="Workers"]');
     for (const text of [

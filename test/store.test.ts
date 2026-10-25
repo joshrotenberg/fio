@@ -42,6 +42,26 @@ describe("Store", () => {
     expect(s.context(100_000)).toHaveLength(5);
   });
 
+  it("counts attachment contents toward the context budget without embedding them", () => {
+    const s = new Store(":memory:");
+    s.add("user", [
+      { type: "text", text: "read this" },
+      {
+        type: "document",
+        id: "00000000-0000-4000-8000-000000000001",
+        name: "large.txt",
+        media_type: "text/plain",
+        bytes: 20000,
+      },
+    ]);
+    s.add("assistant", [{ type: "text", text: "Read." }]);
+    const latest = s.add("user", [{ type: "text", text: "Next question" }]);
+    expect(s.contextTokens()).toBeGreaterThan(5000);
+    expect(s.context(1000)).toEqual([latest]);
+    expect(s.context(10000)).toHaveLength(3);
+    s.close();
+  });
+
   it("keeps reply_to on a reply", () => {
     const s = new Store(":memory:");
     const first = s.add("assistant", [{ type: "text", text: "a" }]);

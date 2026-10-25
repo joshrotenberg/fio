@@ -2,6 +2,7 @@ import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type RecordHit } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { TagChips } from "./Tags.tsx";
 
 /** fio's memory: search everything it has kept, or browse recent notes. */
 export function RecordsPanel({ total }: { total: number }) {
@@ -32,21 +33,23 @@ export function RecordsPanel({ total }: { total: number }) {
       </label>
       {hits.length === 0 && <p className="text-muted">{q ? "No matches" : "Nothing kept yet"}</p>}
       {hits.map((h) => (
-        <button
-          key={h.id}
-          type="button"
-          onClick={() => setOpen(open?.id === h.id ? null : h)}
-          className="text-left"
-        >
-          <span className="text-muted">{h.kind}</span>{" "}
-          <span className="font-medium">{h.title}</span>
-          <span className="float-right text-muted">{relativeTime(h.updated_at)}</span>
-          {open?.id === h.id ? (
-            <p className="mt-1 whitespace-pre-wrap text-ink">{h.text.slice(0, 2000)}</p>
-          ) : (
-            <p className="truncate text-muted">{h.snippet.replace(/[[\]]/g, "")}</p>
-          )}
-        </button>
+        <div key={h.id}>
+          <button
+            type="button"
+            onClick={() => setOpen(open?.id === h.id ? null : h)}
+            className="text-left"
+          >
+            <span className="text-muted">{h.kind}</span>{" "}
+            <span className="font-medium">{h.title}</span>
+            <span className="float-right text-muted">{relativeTime(h.updated_at)}</span>
+            {open?.id === h.id ? (
+              <p className="mt-1 whitespace-pre-wrap text-ink">{h.text.slice(0, 2000)}</p>
+            ) : (
+              <p className="truncate text-muted">{h.snippet.replace(/[[\]]/g, "")}</p>
+            )}
+          </button>
+          <TagChips tags={h.tags} />
+        </div>
       ))}
     </div>
   );

@@ -205,7 +205,11 @@ describe("worktrees per job", () => {
     jobs.enqueue({ project: "x", kind: "look", input: { repo: "other/repo" }, needs: {} });
     await runWorker(
       { ...cfg, repos: ["josh/fio"] },
-      { kinds: [kind], fetch, checkouts },
+      {
+        kinds: [kind],
+        fetch,
+        checkouts: { ...checkouts, changedFiles: async () => ["src/changed.ts"] },
+      },
       { stopWhenIdle: true },
     );
     expect(seen[0]).toEqual({
@@ -216,6 +220,8 @@ describe("worktrees per job", () => {
       ["josh/fio", ok.id, false],
       ["josh/fio", bad.id, true],
     ]);
+    expect(jobs.get(ok.id)?.result?.artifacts.files).toEqual(["src/changed.ts"]);
+    expect(jobs.get(ok.id)?.tags).toContain("dir:src");
     expect(jobs.get(bad.id)?.status).toBe("failed");
     expect(jobs.list({ status: "failed" }).map((j) => j.error)).toContain(
       "repo other/repo is not one this worker handles",

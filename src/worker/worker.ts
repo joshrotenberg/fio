@@ -40,6 +40,7 @@ export type CheckoutsLike = {
   worktree: (repo: string, jobId: string) => Promise<string>;
   release: (repo: string, jobId: string, failed?: boolean) => Promise<void>;
   cacheEnv: (repo: string) => Record<string, string>;
+  changedFiles?: (repo: string, jobId: string) => Promise<string[]>;
   /** Housekeeping: kept worktrees past their hold, caches over the cap. */
   clean?: () => Promise<unknown>;
   observations?: () => Promise<NonNullable<WorkerDetails["checkouts"]>>;
@@ -185,6 +186,15 @@ export async function runWorker(
           env: Object.assign({}, ...[...paths.keys()].map((r) => deps.checkouts.cacheEnv(r))),
         });
         const r = JobReport.parse(report);
+        const files = new Set<string>();
+        for (const repo of used) {
+          try {
+            for (const file of (await deps.checkouts.changedFiles?.(repo, job.id)) ?? [])
+              files.add(file);
+          } catch (e) {
+            log(`changed files for ${job.id}: ${e}`);
+          }
+        }
         return {
           ...r,
           attention: r.attention.map((a, i) => ({
@@ -192,7 +202,7 @@ export async function runWorker(
             id: `${job.id.slice(0, 8)}-${i + 1}`,
             answer: null,
           })),
-          artifacts: { commits: [], prs: [], files: [] },
+          artifacts: { commits: [], prs: [], files: [...files] },
         };
       },
     });

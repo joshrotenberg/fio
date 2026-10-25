@@ -3,18 +3,21 @@ import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
+import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
 import { Store } from "./db.ts";
 import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
+import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { Sprites } from "./sprites.ts";
+import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -68,6 +71,14 @@ const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),
 });
+const tags = new TagStore(store.db);
+const cheapModel = process.env.FIO_TAG_MODEL ?? modelFor(capo.id, profileFor("tag_topics"));
+const tagger = new TopicTagger(tags, cheapModel ? providers.withModel(capo.id, cheapModel) : capo);
+// A tick drains one item; writes and chat never wait on a classifier call.
+setInterval(
+  () => void tagger.tick().catch((e) => console.error("tagging failed:", e)),
+  1000,
+).unref();
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -96,7 +107,9 @@ const app = createApp(store, {
   actions,
   records,
   research,
+  tags,
   outputsDir: join(dataDir, "outputs"),
+  uploadsDir: join(dataDir, "uploads"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
