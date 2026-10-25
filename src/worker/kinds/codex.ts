@@ -128,7 +128,8 @@ export const codex: JobKind = {
         process.env.FIO_CODEX_ARGS?.split(" ").filter(Boolean) ?? [
           "--dangerously-bypass-approvals-and-sandbox",
         ]),
-      `${ctx.rules}\n\nYou are a worker for fio, a development agent, running on the codex harness. Do the task in this repository and finish with the report in the required JSON shape.\n\n${input.prompt}`,
+      // `-` reads the prompt from stdin, so its size is not bound by the argument limit.
+      "-",
     ];
     const flags = profileArgs(raw as { model?: string; profile?: unknown });
     ctx.emit({
@@ -139,8 +140,12 @@ export const codex: JobKind = {
     const child = spawn("codex", args, {
       cwd,
       env: { ...hermeticEnv(), ...ctx.env, CODEX_HOME: hermeticCodexHome(ctx.dataDir) },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    child.stdin.on("error", () => {});
+    child.stdin.end(
+      `${ctx.rules}\n\nYou are a worker for fio, a development agent, running on the codex harness. Do the task in this repository and finish with the report in the required JSON shape.\n\n${input.prompt}`,
+    );
     ctx.signal.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {
