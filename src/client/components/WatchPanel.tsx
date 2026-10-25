@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type WatchView } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { RefLink } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips } from "./Tags.tsx";
 
@@ -38,9 +39,12 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
         <div key={w.id} className="rounded-lg border border-brand/40 p-2">
           <p>
             <span className="text-brand">{ACTION_LABEL[w.action] ?? w.action}</span>{" "}
-            <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+            <RefLink
+              to={{ repo: w.repo, number: w.number, url: w.url }}
+              className="hover:underline"
+            >
               {w.repo}#{w.number}
-            </a>{" "}
+            </RefLink>{" "}
             {w.title}
           </p>
           <TagChips tags={w.tags} />
@@ -76,15 +80,12 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
           <div className="flex items-center gap-2">
             <span className="w-16 shrink-0 text-muted">{w.status}</span>
             <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
-            <a
-              href={w.url}
-              target="_blank"
-              rel="noreferrer"
+            <RefLink
+              to={{ repo: w.repo, number: w.number, url: w.url }}
               className="truncate hover:underline"
-              title={w.reason}
             >
               {w.repo.split("/")[1]}#{w.number} {w.title}
-            </a>
+            </RefLink>
           </div>
           <TagChips tags={w.tags} />
           {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}

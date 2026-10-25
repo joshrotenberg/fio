@@ -1,4 +1,5 @@
 import type { Release } from "../../shared/releases.ts";
+import { RefLink } from "./Refs.tsx";
 
 export function ReleaseDetails({
   release,
@@ -28,15 +29,13 @@ export function ReleaseDetails({
         Ships:{" "}
         {release.ships.length
           ? release.ships.map((n) => (
-              <a
+              <RefLink
                 key={n}
-                href={`https://github.com/${repo}/pull/${n}`}
-                target="_blank"
-                rel="noreferrer"
+                to={{ repo, number: n, url: `https://github.com/${repo}/pull/${n}` }}
                 className="mr-1 hover:underline"
               >
                 {repo}#{n}
-              </a>
+              </RefLink>
             ))
           : "not yet determined"}
       </p>
@@ -58,14 +57,12 @@ export function ReleaseDetails({
       </p>
       {release.pending.map((p) => (
         <p key={p.number} className="text-wait">
-          <a
-            href={`https://github.com/${repo}/pull/${p.number}`}
-            target="_blank"
-            rel="noreferrer"
+          <RefLink
+            to={{ repo, number: p.number, url: `https://github.com/${repo}/pull/${p.number}` }}
             className="hover:underline"
           >
             {repo}#{p.number}
-          </a>{" "}
+          </RefLink>{" "}
           {p.title} pending; merging first changes this release
           {p.breaking ? " and requires a breaking version bump" : ""}
           {p.versions?.length ? `; requires ${p.versions.join(", ")}` : ""}.

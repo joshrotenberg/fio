@@ -189,14 +189,12 @@ export function Home({
                             tags={p.tags}
                             icon={<GitMerge size={14} />}
                             title={
-                              <a
-                                href={p.url}
-                                target="_blank"
-                                rel="noreferrer"
+                              <RefLink
+                                to={{ repo: `${r.owner}/${r.name}`, number: p.number, url: p.url }}
                                 className="hover:underline"
                               >
                                 #{p.number} {p.title}
-                              </a>
+                              </RefLink>
                             }
                             detail={`checks ${p.checks}, ${p.mergeable}`}
                             onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
@@ -753,7 +751,9 @@ function NeedsYou({
               >
                 #{w.number}
               </RefLink>{" "}
-              <span className="text-muted">{w.title}</span>
+              <span className="text-muted">
+                <Linked text={w.title} repo={w.repo} />
+              </span>
             </>
           }
           detail={`asks because ${w.reason}${w.error ? `; last attempt: ${w.error}` : ""}`}
@@ -1100,14 +1100,12 @@ function InFlight({
             </ChatAbout>
             <RepoTag repo={repo} />
             <TagChips tags={pull.tags} />
-            <a
-              href={pull.url}
-              target="_blank"
-              rel="noreferrer"
+            <RefLink
+              to={{ repo, number: pull.number, url: pull.url }}
               className="min-w-0 truncate hover:underline"
             >
               <span className="text-muted">#{pull.number}</span> {pull.title}
-            </a>
+            </RefLink>
             <span
               className={`ml-auto shrink-0 text-xs ${kind === "you" ? "text-brand" : "text-muted"}`}
             >

@@ -3,10 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Linked, RefMarkdown, RefProvider } from "../src/client/components/Refs.tsx";
+import { Home } from "../src/client/components/Home.tsx";
+import { Linked, RefLink, RefMarkdown, RefProvider } from "../src/client/components/Refs.tsx";
 import { RefCache } from "../src/server/refs.ts";
 import { parseRefUrl, repoIn, splitRefs } from "../src/shared/refs.ts";
-import { dashboard } from "./dashboard-fixtures.ts";
+import { Status } from "../src/shared/schema.ts";
+import { dashboard, jobs, watch } from "./dashboard-fixtures.ts";
 import { FakeGitHub } from "./fakes.ts";
 
 const refs = (text: string, repo?: string) =>
@@ -136,6 +138,87 @@ describe("RefLink hover", () => {
     expect(tooltip()).toContain("Old change");
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String(fetch.mock.calls[0]?.[0])).toBe("/api/ref?repo=other%2Flib&number=41");
+  });
+
+  it("links references in a proposal title and the In flight PR rows on Home", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    localStorage.clear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({})),
+    );
+    const w = watch.work[0];
+    if (!w) throw new Error("fixture has no proposal");
+    const pull = dashboard.repos.flatMap((r) => r.pulls)[0];
+    if (!pull) throw new Error("fixture has no pull");
+    await act(async () =>
+      root.render(
+        <RefProvider dashboard={dashboard}>
+          <Home
+            status={Status.parse({
+              capo: { provider: "fake", model: "fake", tools: true },
+              github: { configured: true, login: "josh" },
+              repos: [],
+              messages: 0,
+              providers: [],
+              context_tokens: 0,
+            })}
+            dashboard={dashboard}
+            changes={null}
+            jobs={jobs}
+            watch={{
+              ...watch,
+              work: [{ ...w, title: "Depends on josh/parole#61 and #58" }],
+            }}
+            actions={[]}
+            lastVisit={Date.now()}
+            onChange={() => {}}
+            onRefresh={() => {}}
+            refreshing={false}
+            onDiscuss={() => {}}
+          />
+        </RefProvider>,
+      ),
+    );
+    const hrefs = [...host.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("https://github.com/josh/parole/issues/61");
+    expect(hrefs).toContain(`https://github.com/${w.repo}/issues/58`);
+    const row = [...host.querySelectorAll("a")].find(
+      (a) => a.getAttribute("href") === pull.url && a.classList.contains("truncate"),
+    );
+    if (!row) throw new Error("no In flight row for the pull");
+    act(() => row.focus());
+    expect(tooltip()).toContain(pull.title);
+    expect(tooltip()).toContain("Pull request");
+  });
+
+  it("puts the tooltip above the link when there is no room below", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("innerHeight", 844);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(46);
+    act(() =>
+      root.render(
+        <RefProvider dashboard={null}>
+          <RefLink
+            to={{ repo: "josh/fio", number: 105, url: "https://github.com/josh/fio/pull/105" }}
+          >
+            #105
+          </RefLink>
+        </RefProvider>,
+      ),
+    );
+    const link = host.querySelector("a");
+    if (!link) throw new Error("no link");
+    link.getBoundingClientRect = () => ({ left: 10, top: 820, bottom: 834 }) as DOMRect;
+    act(() => link.focus());
+    const style = (document.querySelector('[role="tooltip"]') as HTMLElement).style;
+    expect(style.bottom).toBe("28px");
+    expect(style.top).toBe("");
+    link.getBoundingClientRect = () => ({ left: 10, top: 100, bottom: 114 }) as DOMRect;
+    act(() => link.blur());
+    act(() => link.focus());
+    const below = (document.querySelector('[role="tooltip"]') as HTMLElement).style;
+    expect(below.top).toBe("118px");
   });
 });
 

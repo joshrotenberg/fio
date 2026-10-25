@@ -1,4 +1,13 @@
-import { createContext, type ReactNode, useContext, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import type { Changes } from "../../shared/changes.ts";
@@ -78,20 +87,31 @@ export function RefLink({
 }) {
   const known = useContext(RefIndex).get(refKey(to.repo, to.number));
   const [fetched, setFetched] = useState<RefInfo | null | undefined>(undefined);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top: number; above: number } | null>(null);
+  const [flipped, setFlipped] = useState(false);
   const anchor = useRef<HTMLAnchorElement>(null);
+  const tip = useRef<HTMLSpanElement>(null);
   const id = useId();
   const info = known ?? fetched;
   const show = () => {
     const rect = anchor.current?.getBoundingClientRect();
     if (!rect) return;
+    setFlipped(false);
     setAt({
       left: Math.max(4, Math.min(rect.left, window.innerWidth - 292)),
       top: rect.bottom + 4,
+      above: rect.top - 4,
     });
     if (!known && fetched === undefined) void lookup(to.repo, to.number).then(setFetched);
   };
   const hide = () => setAt(null);
+  // Below the link by default; above it when the tooltip would run off the bottom.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the loaded title changes the height
+  useLayoutEffect(() => {
+    const height = tip.current?.offsetHeight;
+    if (!at || !height) return;
+    setFlipped(at.top + height > window.innerHeight && at.above - height >= 0);
+  }, [at, info]);
   return (
     <>
       <a
@@ -112,8 +132,13 @@ export function RefLink({
         createPortal(
           <span
             id={id}
+            ref={tip}
             role="tooltip"
-            style={{ left: at.left, top: at.top }}
+            style={
+              flipped
+                ? { left: at.left, bottom: window.innerHeight - at.above }
+                : { left: at.left, top: at.top }
+            }
             className="pointer-events-none fixed z-50 flex w-max max-w-72 flex-col rounded-lg border border-line bg-card px-2.5 py-1.5 text-left text-xs text-ink shadow-md"
           >
             <span className="text-muted">

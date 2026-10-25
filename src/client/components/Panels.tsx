@@ -8,6 +8,7 @@ import { pullContext, repoContext } from "../lib/discussion.ts";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
+import { RefLink } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips } from "./Tags.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
@@ -222,14 +223,23 @@ export function ChangesPanel({ view }: { view: Changes }) {
             .filter((c) => c.release && c.repo === repo)
             .map((c) => (
               <div key={c.ref}>
-                <a
-                  href={c.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs hover:underline"
-                >
-                  {repo}#{c.number} {c.title} · {c.state} · {CHECK_LABELS[c.checks]}
-                </a>
+                {c.number === null ? (
+                  <a
+                    href={c.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs hover:underline"
+                  >
+                    {repo}@{c.ref.slice(0, 7)} {c.title} · {c.state} · {CHECK_LABELS[c.checks]}
+                  </a>
+                ) : (
+                  <RefLink
+                    to={{ repo, number: c.number, url: c.url }}
+                    className="text-xs hover:underline"
+                  >
+                    {repo}#{c.number} {c.title} · {c.state} · {CHECK_LABELS[c.checks]}
+                  </RefLink>
+                )}
                 {c.release && <ReleaseDetails release={c.release} repo={repo} />}
               </div>
             ))}
@@ -243,30 +253,42 @@ export function ChangesPanel({ view }: { view: Changes }) {
             <h3 className="text-xs font-medium text-muted">
               {label} · {changes.length}
             </h3>
-            {changes.map((c) => (
-              <a
-                key={`${c.repo}/${c.kind}/${c.ref}`}
-                href={c.url}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-start gap-2 text-xs hover:underline"
-              >
-                <span className="pt-1">
-                  <CheckDot state={c.state === "unknown" ? "unknown" : c.checks} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{c.title}</span>
-                  <span className="block truncate text-muted">
-                    {c.repo}
-                    {c.kind === "pull" ? `#${c.number}` : `@${c.ref.slice(0, 7)}`} · {c.created_by}
+            {changes.map((c) => {
+              const className = "flex items-start gap-2 text-xs hover:underline";
+              const key = `${c.repo}/${c.kind}/${c.ref}`;
+              const body = (
+                <>
+                  <span className="pt-1">
+                    <CheckDot state={c.state === "unknown" ? "unknown" : c.checks} />
                   </span>
-                  <span className="text-muted">
-                    {c.state === "unknown" ? "checks unknown" : CHECK_LABELS[c.checks]}
-                    {c.updated_at && ` · ${relativeTime(Date.parse(c.updated_at))}`}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{c.title}</span>
+                    <span className="block truncate text-muted">
+                      {c.repo}
+                      {c.kind === "pull" ? `#${c.number}` : `@${c.ref.slice(0, 7)}`} ·{" "}
+                      {c.created_by}
+                    </span>
+                    <span className="text-muted">
+                      {c.state === "unknown" ? "checks unknown" : CHECK_LABELS[c.checks]}
+                      {c.updated_at && ` · ${relativeTime(Date.parse(c.updated_at))}`}
+                    </span>
                   </span>
-                </span>
-              </a>
-            ))}
+                </>
+              );
+              return c.kind === "pull" && c.number !== null ? (
+                <RefLink
+                  key={key}
+                  to={{ repo: c.repo, number: c.number, url: c.url }}
+                  className={className}
+                >
+                  {body}
+                </RefLink>
+              ) : (
+                <a key={key} href={c.url} target="_blank" rel="noreferrer" className={className}>
+                  {body}
+                </a>
+              );
+            })}
           </div>
         );
       })}
@@ -340,9 +362,12 @@ function Repo({
                           <CheckDot state={p.checks} />
                         </ChatAbout>
                       )}
-                      <a href={p.url} target="_blank" rel="noreferrer" className="hover:underline">
+                      <RefLink
+                        to={{ repo: `${repo.owner}/${repo.name}`, number: p.number, url: p.url }}
+                        className="hover:underline"
+                      >
                         #{p.number} {p.title}
-                      </a>
+                      </RefLink>
                     </div>
                     <TagChips tags={p.tags} />
                     {p.release && (
@@ -365,16 +390,14 @@ function Repo({
                 ) : (
                   <CheckDot state={p.checks} />
                 )}
-                <a
-                  href={p.url}
-                  target="_blank"
-                  rel="noreferrer"
+                <RefLink
+                  to={{ repo: `${repo.owner}/${repo.name}`, number: p.number, url: p.url }}
                   className="min-w-0 truncate hover:underline"
                 >
                   <span className="truncate">
                     #{p.number} {p.title}
                   </span>
-                </a>
+                </RefLink>
                 <TagChips tags={p.tags} />
                 {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
               </div>
