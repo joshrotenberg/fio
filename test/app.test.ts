@@ -1454,3 +1454,35 @@ describe("DashboardCache", () => {
     expect(github.calls).toHaveLength(2);
   });
 });
+
+describe("GET /api/ref", () => {
+  it("answers a merged PR's title and state, and caches it", async () => {
+    const github = new FakeGitHub([], {
+      "/repos/josh/adrs/issues/396": {
+        number: 396,
+        title: "fix: run ADR014 with the detected format",
+        state: "closed",
+        html_url: "https://github.com/josh/adrs/pull/396",
+        pull_request: { merged_at: "2026-10-24T20:00:00Z" },
+      },
+    });
+    const { app } = build({ github });
+    const get = async () => (await app.request("/api/ref?repo=josh/adrs&number=396")).json();
+    expect(await get()).toEqual({
+      repo: "josh/adrs",
+      number: 396,
+      title: "fix: run ADR014 with the detected format",
+      kind: "pull",
+      state: "merged",
+      url: "https://github.com/josh/adrs/pull/396",
+    });
+    await get();
+    expect(github.calls.filter((c) => c.includes("issues/396"))).toHaveLength(1);
+  });
+
+  it("refuses a malformed repo and answers 404 for an unknown number", async () => {
+    const { app } = build();
+    expect((await app.request("/api/ref?repo=nope&number=1")).status).toBe(400);
+    expect((await app.request("/api/ref?repo=josh/fio&number=1")).status).toBe(404);
+  });
+});

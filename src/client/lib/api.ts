@@ -116,9 +116,9 @@ export const api = {
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   react: (id: number, reaction: Reaction | null) =>
     req<Message>(`/api/messages/${id}/reaction`, json("POST", { reaction })),
+  repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
   ref: (repo: string, number: number) =>
     req<RefInfo>(`/api/ref?repo=${encodeURIComponent(repo)}&number=${number}`),
-  repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
   changes: (refresh = false) => req<Changes>(`/api/changes${refresh ? "?refresh=1" : ""}`),
   jobs: () =>
     req<{

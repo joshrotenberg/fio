@@ -242,6 +242,8 @@ export class JobStore {
         : [];
     for (const row of rows) {
       if (!w.kinds.includes(row.kind)) continue;
+      // One session per repo: a lane job waits while another lane job for its repo runs.
+      if (row.kind === "lane" && this.laneRunning(row.project)) continue;
       const job = fromRow(row, this.db);
       if (!canRun(w, job.needs)) continue;
       if (
@@ -262,6 +264,40 @@ export class JobStore {
       if (res.changes === 1) return this.get(job.id);
     }
     return undefined;
+  }
+
+  private laneRunning(project: string): boolean {
+    return Boolean(
+      this.db
+        .prepare("SELECT 1 FROM jobs WHERE kind = 'lane' AND project = ? AND status = 'running'")
+        .get(project),
+    );
+  }
+
+  /** The repo's lane job still waiting to be claimed, the lane's mailbox, if any. */
+  queuedLane(project: string): Job | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM jobs WHERE kind = 'lane' AND project = ? AND status = 'queued' ORDER BY created_at LIMIT 1",
+      )
+      .get(project) as JobRow | undefined;
+    return row ? fromRow(row, this.db) : undefined;
+  }
+
+  /**
+   * Add an item to a queued lane job. Returns the job, or undefined when it was claimed in the
+   * meantime (the caller then starts a new one).
+   */
+  appendLaneItem(id: string, item: Record<string, unknown>): Job | undefined {
+    const job = this.get(id);
+    if (!job || job.status !== "queued" || job.kind !== "lane") return undefined;
+    const items = [...((job.input.items as unknown[]) ?? []), item];
+    const res = this.db
+      .prepare("UPDATE jobs SET input = ? WHERE id = ? AND status = 'queued'")
+      .run(JSON.stringify({ ...job.input, items }), id);
+    if (res.changes !== 1) return undefined;
+    this.events.emit("job", this.get(id));
+    return this.get(id);
   }
 
   addEvents(jobId: string, events: JobEventInput[], now = Date.now()): number {

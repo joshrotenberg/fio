@@ -464,7 +464,13 @@ removed.
 Generated release PRs have `kind: release` and parsed release metadata in `repo_dashboard`
 and `/api/repos`. fio detects `release-plz-*`, `release-please--*`, and
 `changeset-release/*` branches, and bodies identifying those generators. Ordinary PRs with
-release-bearing changes, including `BREAKING CHANGE:` footers, retain their existing rule.
+release-bearing changes ask for confirmation: a title starting with `release`, `chore: release`,
+`chore(release)`, or `publish`; a `release/` or `publish/` branch; the `release` label; or a
+changed `CHANGELOG.md`, `CHANGES.md`, `package.json`, `Cargo.toml`, `mix.exs`, `pyproject.toml`,
+or `build.zig.zon` at any directory depth. Any edit to a listed manifest currently counts,
+since the decision sees changed paths rather than diffs. Ordinary release words in a PR's
+description do not count. Explicit `BREAKING CHANGE:` declarations still ask for confirmation.
+Issues use the title check only.
 `FIO_RELEASE_PRS` accepts a JSON object of per-repo overrides: for example,
 `{"owner/repo":{"branches":["ship/"]},"owner/manual":false}` adds a branch prefix for one
 repo and disables detection for another. Prefixes augment the known tool patterns.

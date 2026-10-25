@@ -736,11 +736,11 @@ function Bubble({
 }) {
   const user = from === "user";
   const bubble = user ? (
-    <div className="min-w-0 whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
+    <div className="min-w-0 whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 md:text-[15px] text-white">
       {children}
     </div>
   ) : (
-    <div className="prose-chat min-w-0 rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
+    <div className="prose-chat min-w-0 rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5 md:text-[15px]">
       {children}
     </div>
   );

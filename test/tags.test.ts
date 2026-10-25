@@ -218,6 +218,36 @@ describe("tag index", () => {
     expect(tags.search(["kind:issue"])).toHaveLength(1);
     expect(tags.search(["kind:pr"])).toHaveLength(1);
   });
+
+  it("writes nothing for items GitHub has not updated, and re-tags one that moved", () => {
+    const { store } = setup();
+    const tags = new TagStore(store.db);
+    const files = Array.from({ length: 100 }, (_, i) => `src/area${i % 7}/file${i}.ts`);
+    const pulls = Array.from({ length: 20 }, (_, i) =>
+      pull(i + 1, { files, updated_at: "2026-10-24T10:00:00Z" }),
+    );
+    const d = { repos: [repo("fio", { pulls, issues: [] })], fetched_at: 1, error: null };
+    const changes = () =>
+      (store.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    tags.mirror(d);
+    const before = changes();
+    tags.mirror(d);
+    expect(changes() - before).toBe(0);
+    const moved = {
+      ...d,
+      repos: [
+        repo("fio", {
+          pulls: [
+            pull(1, { files, labels: ["bug"], updated_at: "2026-10-24T11:00:00Z" }),
+            ...pulls.slice(1),
+          ],
+          issues: [],
+        }),
+      ],
+    };
+    tags.mirror(moved);
+    expect(tags.search(["label:bug"]).map((x) => x.key)).toEqual(["pr:josh/fio#1"]);
+  });
 });
 
 describe("topic subagent", () => {

@@ -20,7 +20,7 @@ const NAME = "[A-Za-z0-9_.-]{1,100}";
 const PATTERN = new RegExp(
   [
     "(`+)[^`]*?\\1",
-    `https://github\\.com/(${OWNER})/(${NAME})/(?:issues|pull)/(\\d+)(?:/[\\w-]+)*(?:#[\\w-]+)?`,
+    `https://github\\.com/(${OWNER})/(${NAME})/(?:issues|pull)/(\\d+)(?:/[\\w-]+)*(?:[?#][\\w\\-./?=&%#]*[\\w])?`,
     `(?<![\\w/.-])(${OWNER})/(${NAME})#(\\d+)\\b`,
     "(?<![\\w/#&])#(\\d+)\\b",
   ].join("|"),
@@ -54,6 +54,12 @@ export function splitRefs(text: string, repo?: string): RefSegment[] {
     else if (urlNumber)
       ref = { repo: `${urlOwner}/${urlName}`, number: Number(urlNumber), url: whole };
     else if (number) {
+      if (
+        /\.(md|mdx|txt|ts|tsx|js|jsx|json|rs|ex|exs|zig|clj|cljs|edn|sh|toml|ya?ml|html|css)$/i.test(
+          name ?? "",
+        )
+      )
+        continue;
       const r = `${owner}/${name}`;
       ref = { repo: r, number: Number(number), url: refUrl(r, Number(number)) };
     } else if (bare && repo?.includes("/"))

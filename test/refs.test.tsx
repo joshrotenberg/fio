@@ -26,12 +26,15 @@ describe("splitRefs", () => {
       ".",
     ]);
     expect(segments[1]?.ref?.url).toBe("https://github.com/josh/fio/issues/4#issuecomment-1");
+    const url = "https://github.com/josh/fio/issues/4?issue=1#issuecomment-1";
+    expect(splitRefs(`see ${url}.`)[1]?.ref?.url).toBe(url);
   });
 
   it("links a bare #N only on something with a repo, and leaves code spans alone", () => {
     expect(refs("PR #12")).toEqual([]);
     expect(refs("run `gh pr view josh/fio#12` or #3", "josh/fio")).toEqual(["josh/fio#3"]);
     expect(refs("a&#39;b x/y/z#4 issue#5", "josh/fio")).toEqual([]);
+    expect(refs("see docs/x.md#12 and a&#12;", "josh/fio")).toEqual([]);
     expect(splitRefs("no refs here").map((s) => s.text)).toEqual(["no refs here"]);
   });
 

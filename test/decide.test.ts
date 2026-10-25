@@ -182,6 +182,113 @@ describe("decide", () => {
   });
 });
 
+describe("release signals", () => {
+  it("does not hold conflict work for the description from joshrotenberg/fio#98", () => {
+    expect(
+      decide("resolve_conflicts", {
+        ...base,
+        pull: pull(98, {
+          title: "feat: group Needs you cards and clarify questions and failures",
+          body: "The merge from main preserves the worker panel, release details and filtering, and watch-loop error messages.",
+          files: ["src/client/components/Home.tsx", "test/dashboard-chat.test.tsx"],
+        }),
+      }),
+    ).toMatchObject({ verdict: "act", rule: "default" });
+  });
+
+  it.each(["release", "publish", "version bump", "bump version", "changelog"])(
+    "ignores %s in ordinary PR descriptions and feature titles",
+    (word) => {
+      expect(
+        decide("merge_pr", {
+          ...base,
+          pull: pull(1, { title: `feat: show ${word} details`, body: `Adds ${word} details.` }),
+        }),
+      ).toMatchObject({ verdict: "act", rule: "default" });
+    },
+  );
+
+  it.each([
+    "release",
+    "release v0.12.2",
+    "chore: release v0.12.2",
+    "chore(release): v0.12.2",
+    "publish v0.12.2",
+    "Release v0.12.2",
+  ])("asks for the release title %s", (title) => {
+    expect(decide("merge_pr", { ...base, pull: pull(400, { title }) })).toMatchObject({
+      verdict: "ask",
+      rule: "release",
+    });
+  });
+
+  it.each(["release/v0.12.2", "publish/v0.12.2", "Release/v0.12.2"])(
+    "asks for the release branch %s",
+    (branch) => {
+      expect(decide("merge_pr", { ...base, pull: pull(1, { branch }) })).toMatchObject({
+        verdict: "ask",
+        rule: "release",
+      });
+    },
+  );
+
+  it("asks for the release label", () => {
+    expect(decide("merge_pr", { ...base, pull: pull(1, { labels: ["release"] }) })).toMatchObject({
+      verdict: "ask",
+      rule: "release",
+    });
+  });
+
+  it.each([
+    "CHANGELOG.md",
+    "CHANGES.md",
+    "package.json",
+    "Cargo.toml",
+    "mix.exs",
+    "pyproject.toml",
+    "build.zig.zon",
+  ])("asks for changed %s files at the root or in a package", (file) => {
+    for (const path of [file, `packages/example/${file}`]) {
+      expect(decide("merge_pr", { ...base, pull: pull(1, { files: [path] }) })).toMatchObject({
+        verdict: "ask",
+        rule: "release",
+      });
+    }
+  });
+
+  it("ignores similar names without a release prefix or a matching file name", () => {
+    expect(
+      decide("merge_pr", {
+        ...base,
+        pull: pull(1, {
+          title: "chore(releases): improve the panel",
+          branch: "feat/release/details",
+          labels: ["area/release"],
+          files: ["docs/CHANGELOG.md.example", "test/package.json.ts", "not-Cargo.toml"],
+        }),
+      }),
+    ).toMatchObject({ verdict: "act", rule: "default" });
+  });
+
+  it.each(["release", "publish", "version bump", "bump version", "changelog"])(
+    "keeps checking issue titles for %s",
+    (word) => {
+      expect(
+        decide("implement_issue", { ...base, issue: issue({ title: `fix: ${word} details` }) }),
+      ).toMatchObject({ verdict: "ask", rule: "release" });
+    },
+  );
+
+  it("does not apply the PR release label rule to issues", () => {
+    expect(
+      decide("implement_issue", {
+        ...base,
+        issue: issue({ labels: ["p1", "size/small", "release"] }),
+      }),
+    ).toMatchObject({ verdict: "act", rule: "default" });
+  });
+});
+
 describe("blockedByText", () => {
   it("matches dependency statements that point at an issue or PR", async () => {
     const { blockedByText } = await import("../src/server/decide.ts");

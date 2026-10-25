@@ -11,7 +11,14 @@ import {
 import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import type { Changes } from "../../shared/changes.ts";
-import { parseRefUrl, type Ref, type RefInfo, refKey, splitRefs } from "../../shared/refs.ts";
+import {
+  parseRefUrl,
+  type Ref,
+  type RefInfo,
+  refKey,
+  refUrl,
+  splitRefs,
+} from "../../shared/refs.ts";
 import type { Dashboard } from "../../shared/schema.ts";
 import { api } from "../lib/api.ts";
 
@@ -76,7 +83,24 @@ const KIND = { issue: "Issue", pull: "Pull request" } as const;
  * A link to an issue or PR. Hovering or focusing it shows the title, kind, and state, from
  * the dashboard when it has the item and from `/api/ref` otherwise.
  */
-export function RefLink({
+type RefLinkProps = {
+  children: ReactNode;
+  className?: string;
+} & ({ to: Ref } | { repo: string; number: number; href?: string });
+
+export function RefLink(props: RefLinkProps) {
+  const to =
+    "to" in props
+      ? props.to
+      : {
+          repo: props.repo,
+          number: props.number,
+          url: props.href ?? refUrl(props.repo, props.number),
+        };
+  return <RefLinkInner key={refKey(to.repo, to.number)} to={to} {...props} />;
+}
+
+function RefLinkInner({
   to,
   children,
   className = "underline decoration-dotted underline-offset-2 hover:decoration-solid",
@@ -124,6 +148,7 @@ export function RefLink({
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
+        onClick={(e) => e.stopPropagation()}
         className={className}
       >
         {children}
@@ -173,6 +198,8 @@ export function Linked({ text, repo }: { text: string; repo?: string }) {
   );
 }
 
+export const Refs = Linked;
+
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
 
 /** Node types whose text is left alone: links already, and code. */
@@ -188,7 +215,16 @@ function linkText(node: MdNode, repo?: string) {
     }
     return splitRefs(child.value ?? "", repo).map((s) =>
       s.ref
-        ? { type: "link", url: s.ref.url, children: [{ type: "text", value: s.text }] }
+        ? {
+            type: "link",
+            url: s.ref.url,
+            children: [
+              {
+                type: "text",
+                value: s.text.startsWith("https://") ? refKey(s.ref.repo, s.ref.number) : s.text,
+              },
+            ],
+          }
         : { type: "text", value: s.text },
     );
   });
@@ -207,7 +243,7 @@ const components: Components = {
         {children}
       </RefLink>
     ) : (
-      <a href={href} {...rest}>
+      <a href={href} target="_blank" rel="noreferrer" {...rest}>
         {children}
       </a>
     );
