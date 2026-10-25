@@ -5,10 +5,12 @@ import {
   JobReport,
   type JobResult,
   type WorkerClaim,
+  type WorkerDetails,
 } from "../shared/jobs.ts";
 import type { JobKind } from "./kinds/types.ts";
 
 export type WorkerConfig = {
+  details?: WorkerDetails;
   id: string;
   url: string;
   token: string;
@@ -39,6 +41,7 @@ export type CheckoutsLike = {
   changedFiles?: (repo: string, jobId: string) => Promise<string[]>;
   /** Housekeeping: kept worktrees past their hold, caches over the cap. */
   clean?: () => Promise<unknown>;
+  observations?: () => Promise<NonNullable<WorkerDetails["checkouts"]>>;
 };
 
 export type WorkerDeps = {
@@ -53,6 +56,8 @@ export type WorkerDeps = {
   reposEveryMs?: number;
   log?: (line: string) => void;
   runner?: LocalRunner;
+  /** Called when the capo asks for a restart; running jobs drain before the loop returns. */
+  onRestart?: () => void;
   /**
    * Self-update: asked every `everyMs` while no job runs; when `ready` says yes, the loop
    * ends without claiming more work, so the caller can update and restart.
@@ -111,6 +116,7 @@ export async function runWorker(
   };
 
   let finished = 0;
+  let draining = false;
   const inflight = new Set<Promise<void>>();
 
   const execute = async (job: Job) => {
@@ -264,11 +270,33 @@ export async function runWorker(
         return false;
       });
       if (ready) {
+        await api(`/api/workers/${encodeURIComponent(cfg.id)}/claim`, {
+          place: cfg.place,
+          kinds: [...byName.keys()],
+          max_jobs: cfg.maxJobs,
+          running: 0,
+          credentials: cfg.credentials,
+          repos: cfg.repos,
+          tools: cfg.tools,
+          details: cfg.details,
+          control_version: deps.onRestart ? 1 : undefined,
+          updating: true,
+          wait_ms: 0,
+        }).catch((e) => log(`updating heartbeat: ${e}`));
         log("idle with an update ready; stopping to restart");
         break;
       }
     }
+    if (deps.checkouts.observations) {
+      try {
+        cfg.details = { ...cfg.details, checkouts: await deps.checkouts.observations() };
+      } catch (e) {
+        log(`checkout observations: ${e}`);
+      }
+    }
     const claim: WorkerClaim = {
+      details: cfg.details,
+      control_version: deps.onRestart ? 1 : undefined,
       place: cfg.place,
       kinds: [...byName.keys()],
       credentials: cfg.credentials,
@@ -281,21 +309,41 @@ export async function runWorker(
       wait_ms: cap.running >= cfg.maxJobs ? 0 : cfg.waitMs,
     };
     let job: Job | null = null;
+    let restart = false;
     try {
       if (cap.running >= cfg.maxJobs) {
         // Full: check in without taking work, so the capo keeps seeing this worker.
-        await api(`/api/workers/${cfg.id}/claim`, { ...claim, wait_ms: 0 }, o.signal).catch((e) =>
-          log(`heartbeat: ${e}`),
-        );
+        const response = await api(
+          `/api/workers/${encodeURIComponent(cfg.id)}/claim`,
+          { ...claim, wait_ms: 0 },
+          o.signal,
+        ).catch((e) => {
+          log(`heartbeat: ${e}`);
+          return null;
+        });
+        if (response?.restart && deps.onRestart) {
+          draining = true;
+          deps.onRestart();
+          break;
+        }
         await Promise.race([...inflight, sleep(cfg.heartbeatMs ?? 30_000, o.signal)]);
         continue;
       }
-      ({ job } = await api(`/api/workers/${cfg.id}/claim`, claim, o.signal));
+      ({ job, restart = false } = await api(
+        `/api/workers/${encodeURIComponent(cfg.id)}/claim`,
+        claim,
+        o.signal,
+      ));
     } catch (e) {
       if (o.signal?.aborted) break;
       log(`claim: ${e instanceof Error ? e.message : e}; retrying in 5 s`);
       await sleep(5000, o.signal);
       continue;
+    }
+    if (restart && deps.onRestart) {
+      draining = true;
+      deps.onRestart();
+      break;
     }
     if (!job) {
       if (o.stopWhenIdle) {
@@ -308,7 +356,25 @@ export async function runWorker(
     const p = execute(job).finally(() => inflight.delete(p));
     inflight.add(p);
   }
+  const drainPulse = draining
+    ? setInterval(() => {
+        void api(`/api/workers/${encodeURIComponent(cfg.id)}/claim`, {
+          place: cfg.place,
+          kinds: [...byName.keys()],
+          credentials: cfg.credentials,
+          repos: cfg.repos,
+          tools: cfg.tools,
+          details: cfg.details,
+          control_version: 1,
+          updating: true,
+          max_jobs: cfg.maxJobs,
+          running: runner.capacity().running,
+          wait_ms: 0,
+        }).catch((e) => log(`draining heartbeat: ${e}`));
+      }, cfg.heartbeatMs ?? 30_000)
+    : null;
   await Promise.all(inflight);
+  if (drainPulse) clearInterval(drainPulse);
   clearInterval(chores);
   return finished;
 }

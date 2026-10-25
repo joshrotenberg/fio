@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { WorkerDetails } from "../shared/jobs.ts";
 
 const exec = promisify(execFile);
 
@@ -36,6 +37,7 @@ const KEEP_MARKER = ".fio-keep-until";
 export class Checkouts {
   private o: Required<CheckoutsOptions>;
   /** One git operation on a base clone at a time: two jobs fetching at once fight over refs. */
+  private observation: WorkerDetails["checkouts"];
   private locks = new Map<string, Promise<unknown>>();
   private starts = new Map<string, string>();
 
@@ -80,6 +82,30 @@ export class Checkouts {
       }
     }
     return out.sort();
+  }
+
+  /** Disk usage can be slow on a large cache. Measure asynchronously, at most once a minute. */
+  async observations(): Promise<NonNullable<WorkerDetails["checkouts"]>> {
+    if (this.observation && Date.now() - this.observation.observed_at < 60_000)
+      return this.observation;
+    const repos = this.cloned();
+    const worktrees = repos.flatMap((repo) => {
+      const dir = `${this.basePath(repo)}.jobs`;
+      if (!existsSync(dir)) return [];
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => ({ repo, job_id: e.name }));
+    });
+    let disk_mb: number | null = null;
+    try {
+      const { stdout } = await exec("du", ["-sk", this.o.workDir], { timeout: 2000 });
+      const kb = Number(stdout.trim().split(/\s+/)[0]);
+      if (Number.isFinite(kb)) disk_mb = Math.round(kb / 1024);
+    } catch {
+      /* An unavailable measurement stays unknown. */
+    }
+    this.observation = { repos, worktrees, disk_mb, observed_at: Date.now() };
+    return this.observation;
   }
 
   private locked<T>(repo: string, fn: () => Promise<T>): Promise<T> {

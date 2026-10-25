@@ -250,6 +250,7 @@ export class TagStore {
             deterministic: [
               `repo:${project}`,
               `kind:${kind}`,
+              ...("release" in item && item.release ? ["kind:release"] : []),
               ...item.labels.map((x) => `label:${x}`),
               ...files.flatMap((f) => [
                 `file:${f}`,

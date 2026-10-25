@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Release } from "./releases.ts";
 
 /** One piece of a message. Text is what people read; the others record tool activity. */
 export const Part = z.discriminatedUnion("type", [
@@ -77,6 +78,11 @@ export const REVIEW = ["approved", "changes_requested", "review_required", "none
 
 export const PullSummary = z.object({
   tags: z.array(z.string()).optional(),
+
+  kind: z.enum(["pull", "release"]).optional(),
+  release: Release.optional(),
+  base_sha: z.string().optional(),
+  base_branch: z.string().optional(),
   number: z.number().int(),
   title: z.string(),
   url: z.string(),

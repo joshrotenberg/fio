@@ -1,8 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Change, Changes } from "../shared/changes.ts";
 import type { JobResult } from "../shared/jobs.ts";
+import { parseRelease, releaseTool } from "../shared/releases.ts";
 import type { Message } from "../shared/schema.ts";
 import { checkState, type GitHub } from "./github.ts";
+import { enrichRelease, releaseOverrides } from "./releases.ts";
 
 const MAX_PULL_NUMBER = 2_147_483_647; // GitHub's GraphQL Int is signed 32-bit.
 
@@ -36,6 +38,12 @@ export class ChangeStore {
   constructor(db: DatabaseSync) {
     this.db = db;
     this.db.exec(SCHEMA);
+    if (
+      !(this.db.prepare("PRAGMA table_info(changes)").all() as { name: string }[]).some(
+        (c) => c.name === "release",
+      )
+    )
+      this.db.exec("ALTER TABLE changes ADD COLUMN release TEXT");
     // Older versions accepted oversized numbers. Remove them before any refresh.
     this.db
       .prepare("DELETE FROM changes WHERE kind = 'pull' AND (number < 1 OR number > ?)")
@@ -129,13 +137,17 @@ export class ChangeStore {
   list(): Change[] {
     return this.db
       .prepare("SELECT * FROM changes ORDER BY updated_at DESC, repo, kind, ref")
-      .all() as Change[];
+      .all()
+      .map((row) => ({
+        ...row,
+        release: row.release ? JSON.parse(String(row.release)) : undefined,
+      })) as Change[];
   }
 
   save(change: Change) {
     this.db
       .prepare(
-        `UPDATE changes SET title = ?, url = ?, state = ?, checks = ?, updated_at = ?
+        `UPDATE changes SET title = ?, url = ?, state = ?, checks = ?, updated_at = ?, release = ?
          WHERE repo = ? AND kind = ? AND ref = ?`,
       )
       .run(
@@ -144,6 +156,7 @@ export class ChangeStore {
         change.state,
         change.checks,
         change.updated_at,
+        change.release ? JSON.stringify(change.release) : null,
         change.repo,
         change.kind,
         change.ref,
@@ -163,6 +176,12 @@ export class ChangeStore {
 type PullNode = {
   __typename: "PullRequest";
   title: string;
+  body?: string;
+  headRefName?: string;
+  headRefOid?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
+  mergeCommit?: { oid: string } | null;
   url: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
@@ -229,7 +248,7 @@ export class ChangesCache {
             c.kind === "pull"
               ? `issueOrPullRequest(number: ${c.number}) {
                   __typename ... on PullRequest {
-                    title url state isDraft updatedAt
+                    title body headRefName headRefOid baseRefName baseRefOid mergeCommit { oid } url state isDraft updatedAt
                     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
                   }
                 }`
@@ -253,8 +272,31 @@ export class ChangesCache {
             // owner/name#N can refer to an issue. It does not belong in Changes.
             this.store.exclude(change);
           } else if (node.__typename === "PullRequest") {
+            const tool = releaseTool(
+              { branch: node.headRefName ?? "", body: node.body ?? "" },
+              releaseOverrides()[change.repo],
+            );
+            const parsed = tool
+              ? {
+                  ...parseRelease({ title: node.title, body: node.body ?? "" }, tool),
+                  base_sha:
+                    node.state === "MERGED"
+                      ? (node.mergeCommit?.oid ?? node.baseRefOid)
+                      : node.baseRefOid,
+                  base_branch: node.baseRefName,
+                }
+              : undefined;
+            const enriched =
+              parsed && (node.state === "OPEN" || node.headRefOid)
+                ? await enrichRelease(this.gh, change.repo, node.baseRefName ?? "main", {
+                    number: change.number as number,
+                    head_sha: node.headRefOid ?? "",
+                    release: parsed,
+                  })
+                : undefined;
             this.store.save({
               ...change,
+              release: enriched?.release ?? parsed,
               title: node.title,
               url: node.url,
               state:

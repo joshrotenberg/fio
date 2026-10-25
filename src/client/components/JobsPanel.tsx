@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AttentionItem, Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
-import { api } from "../lib/api.ts";
+import { AuthError, api } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
 import { TagChips } from "./Tags.tsx";
 
@@ -61,10 +61,11 @@ const DOT: Record<Job["status"], string> = {
   cancelled: "bg-muted",
 };
 
-function JobRow({ job }: { job: Job }) {
-  const [open, setOpen] = useState(false);
+export function JobRow({ job, initiallyOpen = false }: { job: Job; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const [events, setEvents] = useState<JobEvent[]>([]);
   const [detail, setDetail] = useState<Job>(job);
+  const [error, setError] = useState("");
   useEffect(() => {
     setDetail(job);
   }, [job]);
@@ -72,11 +73,18 @@ function JobRow({ job }: { job: Job }) {
     if (!open) return;
     let stop = false;
     const load = () =>
-      api.job(job.id).then((r) => {
-        if (stop) return;
-        setDetail(r.job);
-        setEvents(r.events.slice(-12));
-      });
+      api
+        .job(job.id)
+        .then((r) => {
+          if (stop) return;
+          setDetail(r.job);
+          setEvents(r.events.slice(-12));
+          setError("");
+        })
+        .catch((e) => {
+          if (e instanceof AuthError) throw e;
+          if (!stop) setError(e instanceof Error ? e.message : String(e));
+        });
     void load();
     const t = setInterval(() => void load(), 3000);
     return () => {
@@ -120,6 +128,11 @@ function JobRow({ job }: { job: Job }) {
             {job.status}
             {job.worker ? ` on ${job.worker} (${job.place})` : ""}
           </p>
+          {error && (
+            <p role="alert" className="text-bad">
+              Could not load job: {error}
+            </p>
+          )}
           {detail.error && <p className="whitespace-pre-wrap text-bad">{detail.error}</p>}
           {detail.result && <Report job={detail} />}
           {events.length > 0 && (
