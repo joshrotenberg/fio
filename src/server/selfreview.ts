@@ -78,7 +78,9 @@ export function gatherSelf(o: {
       action: w.action,
       repo: w.repo,
       number: w.number,
-      reason: w.reason,
+      reason: w.context?.waiting ?? w.reason,
+      title: w.title,
+      context: w.context,
     })),
   };
 }

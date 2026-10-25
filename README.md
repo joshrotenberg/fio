@@ -347,9 +347,15 @@ Sprites.
 Every `FIO_WATCH_MINUTES` (default 10; 0 turns it off) the capo looks at the managed repos and
 turns their state into work: failing checks, conflicts, PRs to review or merge, issues with no
 PR. `src/server/decide.ts` decides per item whether to act, ask, or skip, with a reason; acts
-become agent jobs, asks become proposals in the Watch panel with go and not-now
+become agent jobs, asks become proposals in Needs you with Approve and Dismiss
 buttons (issue proposals are capped at three open per repo; PR lifecycle asks are always
-recorded), skips are noted for a day and dismissals held for a week. A pull request walks a lifecycle: conflicts and failing checks first; with no CI, a `check`
+recorded). Needs you cards share a persisted decision snapshot with `list_work` and the capo:
+identity, kind, size or labels, current-head checks and reviews, mergeability, age, linked work,
+recent jobs, related releases, a plain-language reason, and the effects of Approve and Dismiss.
+Facts expand under Decision details. Snapshots refresh on each tick; unavailable facts are
+identified, and recommendations only use evidence from the current head. Dismiss holds that
+action for a week. Skips are noted for a day. A pull request walks a lifecycle: conflicts and
+failing checks first; with no CI, a `check`
 job runs the repo's own checks on the head (detected from its files) and records pass or
 fail; then a review of the current head by the other harness (the one that did not build it,
 from the "Built by fio" line in the body), then changes the review asked for, then marking it

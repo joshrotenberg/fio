@@ -1,3 +1,4 @@
+import type { ProposalContext } from "../shared/proposals.ts";
 import { type Release, releaseText } from "../shared/releases.ts";
 import type { Build, Dashboard } from "../shared/schema.ts";
 import { renderBuild } from "./build.ts";
@@ -8,7 +9,15 @@ export type SelfContext = {
   kinds: string[];
   harnesses: string[];
   failed: { id: string; kind: string; project: string; error: string; when: string }[];
-  proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
+  proposals: {
+    id: string;
+    action: string;
+    repo: string;
+    number: number;
+    reason: string;
+    title?: string;
+    context?: ProposalContext;
+  }[];
   /** The commit this capo runs and when it was deployed. */
   build?: Build | null;
 };
@@ -94,7 +103,9 @@ export function renderSelf(s: SelfContext): string {
   if (s.proposals.length) {
     out.push("", "Proposals waiting in the Watch panel (approve_work or dismiss_work by id):");
     for (const p of s.proposals)
-      out.push(`- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.reason}`);
+      out.push(
+        `- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.title ?? ""}\n${p.context ? JSON.stringify(p.context) : p.reason}`,
+      );
   }
   return out.join("\n");
 }

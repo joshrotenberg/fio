@@ -2,6 +2,7 @@ import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
+import type { ProposalContext } from "../../shared/proposals.ts";
 import type { Release } from "../../shared/releases.ts";
 import type {
   ChatEvent,
@@ -58,6 +59,7 @@ export type WatchView = {
     job_id: string | null;
     release?: Release;
     release_check?: string;
+    context?: ProposalContext;
     /** Why the last attempt did not land, with GitHub's status and message. */
     error: string | null;
     updated_at: number;
