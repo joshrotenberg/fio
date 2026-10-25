@@ -229,7 +229,18 @@ export class TagStore {
   }
 
   /** Mirrors retain closed items after they leave the bounded GitHub dashboard. */
+  /**
+   * Mirror the dashboard's open issues and PRs into the index. Runs on every dashboard fetch,
+   * on the request path, so it must stay cheap: items GitHub has not updated since the last
+   * mirror are skipped, and the rest are written in one transaction (one commit, not one per
+   * tag). Before this, a fetch with a few dozen PRs held the server for about 24 seconds.
+   */
   mirror(dashboard: Dashboard) {
+    this.transaction(() => this.mirrorRepos(dashboard));
+  }
+
+  private mirrorRepos(dashboard: Dashboard) {
+    const seen = this.db.prepare("SELECT updated_at, title, text FROM tag_items WHERE key = ?");
     for (const repo of dashboard.repos) {
       const project = `${repo.owner}/${repo.name}`;
       for (const [kind, items] of [
@@ -237,15 +248,31 @@ export class TagStore {
         ["pr", repo.pulls],
       ] as const) {
         for (const item of items) {
+          const key = `${kind}:${project}#${item.number}`;
+          const title = `${project}#${item.number}: ${item.title}`;
+          const text = "body" in item ? item.body : item.title;
+          const updated_at = Date.parse(item.updated_at);
+          const before = seen.get(key) as
+            | { updated_at: number; title: string; text: string }
+            | undefined;
+          // GitHub moves updated_at on any change (labels, commits, body), so an unmoved item
+          // has nothing new to tag.
+          if (
+            before &&
+            before.updated_at === updated_at &&
+            before.title === title &&
+            before.text === text
+          )
+            continue;
           const files = "files" in item ? item.files : [];
           this.put({
-            key: `${kind}:${project}#${item.number}`,
+            key,
             kind,
             project,
-            title: `${project}#${item.number}: ${item.title}`,
-            text: "body" in item ? item.body : item.title,
+            title,
+            text,
             url: item.url,
-            updated_at: Date.parse(item.updated_at),
+            updated_at,
             supplied: [],
             deterministic: [
               `repo:${project}`,

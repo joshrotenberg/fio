@@ -53,6 +53,9 @@ export class Store {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode=WAL");
+    // With WAL, NORMAL syncs at checkpoints instead of on every commit: the database stays
+    // consistent after a crash, and a power loss can lose only the last commits.
+    this.db.exec("PRAGMA synchronous=NORMAL");
     this.db.exec(SCHEMA);
     const cols = this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "reply_to"))
