@@ -4,6 +4,7 @@ import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
+import { answerOptions } from "../lib/answers.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
 import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
 import {
@@ -787,11 +788,7 @@ function AttentionRow({
       setSending(false);
     }
   };
-  const options = item.options.length
-    ? item.options
-    : item.kind === "approval"
-      ? ["yes", "no"]
-      : [];
+  const options = answerOptions(item);
   return (
     <Item
       repo={job.project}
@@ -801,8 +798,14 @@ function AttentionRow({
       detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
     >
       {options.map((o) => (
-        <Button key={o} disabled={sending} onClick={() => void answer(o)}>
-          {o}
+        <Button
+          key={o.value}
+          primary={o.recommended}
+          wide={o.long}
+          disabled={sending}
+          onClick={() => void answer(o.value)}
+        >
+          {o.label}
         </Button>
       ))}
       {item.kind === "question" && (
@@ -1097,11 +1100,14 @@ function Button({
   children,
   onClick,
   primary,
+  wide,
   disabled,
 }: {
   children: ReactNode;
   onClick: () => void;
   primary?: boolean;
+  /** Takes the full row on a phone. */
+  wide?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -1109,7 +1115,7 @@ function Button({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-xs disabled:opacity-50 ${primary ? "bg-accent text-white" : "border border-line bg-paper"}`}
+      className={`rounded-full px-3 py-1 text-xs disabled:opacity-50 ${primary ? "bg-accent text-white" : "border border-line bg-paper"}${wide ? " max-md:basis-full" : ""}`}
     >
       {children}
     </button>

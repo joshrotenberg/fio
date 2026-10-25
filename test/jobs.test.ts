@@ -66,7 +66,14 @@ describe("JobStore", () => {
         decisions: "",
         snippet: "",
         attention: [
-          { id: "q1", kind: "approval", text: "merge?", options: ["yes", "no"], answer: null },
+          {
+            id: "q1",
+            kind: "approval",
+            text: "merge?",
+            options: ["yes", "no"],
+            recommended: null,
+            answer: null,
+          },
         ],
         artifacts: { commits: [], prs: [], files: [] },
       },

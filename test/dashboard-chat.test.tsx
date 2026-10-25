@@ -208,6 +208,12 @@ describe("dashboard discussions", () => {
     expect(
       Array.from(container.querySelectorAll("main button")).filter((b) => b.textContent === "Done"),
     ).toHaveLength(4);
+    // The choice recommends B: it is the one primary answer, ahead of A in its row.
+    const primary = Array.from(container.querySelectorAll("main button.bg-accent")).filter(
+      (b) => b.textContent === "B",
+    );
+    expect(primary).toHaveLength(1);
+    expect(primary[0]?.nextElementSibling?.textContent).toBe("A");
     for (const icon of icons) {
       await click(icon);
       await flush();

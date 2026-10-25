@@ -29,7 +29,13 @@ export const baseJob = Job.parse({
     attention: [
       { id: "question", kind: "question", text: "Which approach?", options: ["A", "B"] },
       { id: "approval", kind: "approval", text: "Approve the approach?" },
-      { id: "choice", kind: "choice", text: "Choose the approach", options: ["A", "B"] },
+      {
+        id: "choice",
+        kind: "choice",
+        text: "Choose the approach",
+        options: ["A", "B"],
+        recommended: "b",
+      },
       { id: "discuss", kind: "discuss", text: "Discuss the approach" },
     ],
   },

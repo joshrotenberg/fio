@@ -368,7 +368,16 @@ describe("jobs endpoints", () => {
         blockers: "",
         decisions: "",
         snippet: "",
-        attention: [{ id: "a1", kind: "approval", text: "merge?", options: [], answer: null }],
+        attention: [
+          {
+            id: "a1",
+            kind: "approval",
+            text: "merge?",
+            options: [],
+            recommended: null,
+            answer: null,
+          },
+        ],
         artifacts: { commits: [], prs: [], files: [] },
       },
     });
@@ -389,7 +398,16 @@ describe("jobs endpoints", () => {
         blockers: "",
         decisions: "",
         snippet: "",
-        attention: [{ id: "q1", kind: "question", text: "Which?", options: [], answer: null }],
+        attention: [
+          {
+            id: "q1",
+            kind: "question",
+            text: "Which?",
+            options: [],
+            recommended: null,
+            answer: null,
+          },
+        ],
         artifacts: { commits: [], prs: [], files: [] },
       },
     });

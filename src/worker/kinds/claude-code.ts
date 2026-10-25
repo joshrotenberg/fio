@@ -29,7 +29,8 @@ const SYSTEM = [
   "the task calls for code changes. When you finish, report in the required JSON shape: done",
   "(what changed, with commit or PR links), next, blockers, decisions, snippet (one line worth",
   "showing), and attention (questions, approvals, or choices the person must answer; empty when",
-  "none). No em dashes.",
+  "none; set recommended to one of an item's options, word for word, when you recommend it, else null).",
+  "No em dashes.",
 ].join(" ");
 
 const schema = z.toJSONSchema(JobReport, { target: "draft-7" });
