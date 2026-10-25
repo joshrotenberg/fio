@@ -100,6 +100,16 @@ export type RecordHit = {
   snippet: string;
 };
 
+/** One issue or PR, for the title a reference link shows on hover. */
+export type RefInfo = {
+  repo: string;
+  number: number;
+  title: string;
+  kind: "pr" | "issue";
+  state: string;
+  url: string;
+};
+
 export const api = {
   tags: (tags: string[] = [], expand = 0) =>
     req<TagView>(`/api/tags?tags=${encodeURIComponent(JSON.stringify(tags))}&expand=${expand}`),
@@ -116,6 +126,8 @@ export const api = {
   react: (id: number, reaction: Reaction | null) =>
     req<Message>(`/api/messages/${id}/reaction`, json("POST", { reaction })),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
+  ref: (repo: string, number: number) =>
+    req<RefInfo>(`/api/ref?repo=${encodeURIComponent(repo)}&number=${number}`),
   changes: (refresh = false) => req<Changes>(`/api/changes${refresh ? "?refresh=1" : ""}`),
   jobs: () =>
     req<{

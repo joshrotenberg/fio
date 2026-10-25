@@ -62,7 +62,7 @@ const KINDS = [
 
 for (const [kind, label] of KINDS) {
   screen(`filter-${kind}`, async (page) => {
-    await page.getByRole("button", { name: label, exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${label}\\s*\\d*$`) }).click();
     await shot(page, `filter-${kind}`);
   });
 }
