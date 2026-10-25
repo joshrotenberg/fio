@@ -4,7 +4,7 @@ Design for joshrotenberg/fio#72: research as a kind of work, with one document p
 that can be read, searched, and revised. This is the first step the issue asks for. It covers
 the document model and revision format, where the Markdown mirror lives, and what a research
 job may do on its own versus with approval, then splits the work into slices of one pull
-request each. Nothing here is implemented yet.
+request each. Slice 1 (documents) is implemented; the rest is not yet.
 
 ## What exists today
 
@@ -170,9 +170,9 @@ Promoting marks nothing superseded; the document links to the PR.
 ## Slices
 
 Each is one pull request, in order:
-1. **Documents.** `ResearchStore`, the two tables, statuses, revisions, the mirror, migration
-   of existing `research` records into documents with one revision each, the chat tools, the
-   `write_note` change, and the API. Tests with the in-memory database.
+1. **Documents** (done). `ResearchStore`, the two tables, statuses, revisions, the mirror,
+   migration of existing `research` records into documents with one revision each, the chat
+   tools, the `write_note` change, and the API. Tests with the in-memory database.
 2. **The job.** `start_research`, the `research` profile, the `document` field on
    `JobResult`, `RESEARCH.md` handling in the agent kinds, the revision on finish, proposals
    for `prototype` and budgets, and docs/worker-protocol.md.

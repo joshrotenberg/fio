@@ -6,7 +6,8 @@ import type { DatabaseSync } from "node:sqlite";
 /**
  * Everything fio learns, in one table with a full-text index: notes and research it writes,
  * job reports, conversation messages, and summaries of the conversation's earlier part. The
- * capo searches it as a tool and before every turn; notes are also files on disk.
+ * capo searches it as a tool and before every turn; notes are also files on disk. A research
+ * record is the current revision of a research document, which mirrors itself (research.ts).
  */
 
 export const RECORD_KINDS = ["note", "research", "summary", "job_report", "message"] as const;
@@ -137,8 +138,7 @@ export class RecordStore {
     const r = this.get(id);
     if (!r) return false;
     this.db.prepare("DELETE FROM records WHERE id = ?").run(id);
-    if (this.notesDir && (r.kind === "note" || r.kind === "research"))
-      rmSync(this.filePath(r), { force: true });
+    if (this.notesDir && r.kind === "note") rmSync(this.filePath(r), { force: true });
     return true;
   }
 
@@ -216,7 +216,7 @@ export class RecordStore {
   }
 
   private writeFile(r: Record) {
-    if (!this.notesDir || (r.kind !== "note" && r.kind !== "research")) return;
+    if (!this.notesDir || r.kind !== "note") return;
     const head = [
       `# ${r.title}`,
       "",

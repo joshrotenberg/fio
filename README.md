@@ -111,7 +111,7 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 
 | File            |                                                                   |
 | --------------- | ----------------------------------------------------------------- |
-| `fio.db`        | the conversation, the repo list, jobs, and records                |
+| `fio.db`        | the conversation, the repo list, jobs, records, and research      |
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
@@ -226,22 +226,34 @@ and attention items (questions, approvals, choices) answered in the Jobs panel.
 
 ## Records and memory
 
-Everything fio keeps is one table with a full-text index: notes and research it writes
-(`write_note`, also saved as Markdown under `data/outputs/notes`), every job's report, the
-conversation's messages, and summaries. The capo searches it as a tool, and before each turn
-the person's message is searched so related records land in the prompt. When the conversation
-outgrows the context window, a summary of the earlier part is kept as a record and shown to
-the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
-messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+Everything fio keeps is one table with a full-text index: notes it writes (`write_note`, also
+saved as Markdown under `data/outputs/notes`), the current revision of each research document,
+every job's report, the conversation's messages, and summaries. The capo searches it as a tool,
+and before each turn the person's message is searched so related records land in the prompt.
+When the conversation outgrows the context window, a summary of the earlier part is kept as a
+record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20)
+newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
+do the same.
 
-Research as its own kind of work, with one revisable document per question, is designed in
-[docs/research.md](docs/research.md) and not built yet.
+Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
+a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
+`write_note` with `kind: "research"` creates a document, or adds a revision when the name
+exists; the title is the question. Only the current revision is in the records index, so
+search and retrieval see one entry per question. Issue and PR references in a revision join
+its links. `list_research`, `get_research`, `set_research_status`, and `link_research` are
+the capo's tools; `GET /api/research` (with `status`, `project`, and `q`) and
+`GET /api/research/:name` (with every revision) serve the same. Each document is mirrored as
+`data/outputs/research/<name>.md` (a header with the question, status, links, and revision
+list, then the current text) and `data/outputs/research/<name>/<n>.md` per revision. Research
+records written before documents existed become documents with one revision each on startup.
+The research job, the Home view, and promotion are not built yet.
 
-Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
-with their relative path, size, update time, and download link. `GET /api/outputs` returns
-`outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
-Downloads use the app's existing authentication and cannot follow symlinks or leave that
-directory. An absent directory is an empty list. The panel refreshes with the dashboard.
+Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note` and
+the research mirror, with their relative path, size, update time, and download link. `GET
+/api/outputs` returns `outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and
+`download_url`. Downloads use the app's existing authentication and cannot follow symlinks or
+leave that directory. An absent directory is an empty list. The panel refreshes with the
+dashboard.
 
 Connectors reads `GET /api/status`. GitHub identity and scopes are cached for one minute;
 `?refresh=1` refreshes them. Scopes are shown as not reported when GitHub omits the OAuth

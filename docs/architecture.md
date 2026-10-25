@@ -26,5 +26,6 @@ and repo state into jobs for workers.
   the action moves to `confirmed` before the write runs (`writes.ts`), so it runs once.
 - **Runs**: locally on the Mac today (`npm start`, `npm run worker`); a Sprite later with the
   same code. fio manages its own repo, so its backlog goes through the same loop.
-- **Research** (planned): one document per question with revisions, written by research
-  jobs and mirrored as Markdown; see [research.md](research.md).
+- **Research**: one document per question with revisions (`research.ts`), the current one in
+  the records index, mirrored as Markdown under `data/outputs/research`. Research jobs that
+  write revisions are planned; see [research.md](research.md).

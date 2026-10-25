@@ -12,6 +12,7 @@ import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
+import { ResearchStore } from "./research.ts";
 import { Sprites } from "./sprites.ts";
 import { Watch } from "./watch.ts";
 
@@ -59,6 +60,9 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
 };
 const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const research = new ResearchStore(store.db, records, {
+  dir: join(dataDir, "outputs", "research"),
+});
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -86,6 +90,7 @@ const app = createApp(store, {
   watch,
   actions,
   records,
+  research,
   outputsDir: join(dataDir, "outputs"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
