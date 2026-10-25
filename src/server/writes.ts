@@ -1,27 +1,31 @@
 import type { z } from "zod";
 import type {
   Action,
+  CancelJob,
   CloseIssue,
   Comment,
   FileIssue,
   MergePull,
   OpenPull,
   RepoRef,
+  RetryJob,
   SetLabels,
 } from "./actions.ts";
 import { type GitHub, mergePull } from "./github.ts";
+import type { JobStore } from "./jobs.ts";
 import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
 
 /**
  * The writes behind a confirmed action, one per kind proposed from the chat. Only the confirm
- * endpoint calls this, after ActionStore has recorded the confirmation. The repo list kinds
- * change fio's own table, not GitHub.
+ * path calls this, after ActionStore has recorded the confirmation. The repo list kinds
+ * change fio's own table, and the job kinds the queue, not GitHub.
  */
 export async function performWrite(
   gh: GitHub,
   a: Action,
   repos?: RepoList,
+  jobs?: JobStore,
 ): Promise<Record<string, unknown>> {
   switch (a.kind) {
     case "file_issue": {
@@ -114,6 +118,23 @@ export async function performWrite(
         throw new Error(`${repo} is ${a.kind === "add_repo" ? "already" : "not"} in the list`);
       return { url: `https://github.com/${repo}`, repos: repos.list() };
     }
+    case "cancel_job": {
+      const { id } = a.input as z.infer<typeof CancelJob>;
+      if (!jobs) throw new Error("no job queue");
+      const j = jobs.find(id);
+      if (!j) throw new Error(`no job ${id}`);
+      const after = jobs.cancel(j.id);
+      if (after?.status !== "cancelled") throw new Error(`job ${j.id} is ${after?.status}`);
+      return { id: j.id, status: after.status, kind: j.kind, project: j.project };
+    }
+    case "retry_job": {
+      const i = a.input as z.infer<typeof RetryJob>;
+      if (!jobs) throw new Error("no job queue");
+      const j = jobs.find(i.id);
+      if (!j) throw new Error(`no job ${i.id}`);
+      const n = jobs.retry(j.id, { harness: i.harness, profile: i.profile });
+      return { id: n.id, retry_of: j.id, status: n.status, kind: n.kind, project: n.project };
+    }
     default:
       throw new Error(`${a.kind} is not confirmed from the chat`);
   }
@@ -140,6 +161,10 @@ export function writeNote(a: Action): string {
       return `Added ${String(a.input.repo)} to the repos fio manages`;
     case "remove_repo":
       return `Removed ${String(a.input.repo)} from the repos fio manages`;
+    case "cancel_job":
+      return `Cancelled job ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.kind ?? "")} on ${String(a.result?.project ?? "")})`;
+    case "retry_job":
+      return `Retried job ${String(a.result?.retry_of ?? "").slice(0, 8)} as ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.kind ?? "")} on ${String(a.result?.project ?? "")})`;
     default:
       return `${a.summary}: done`;
   }

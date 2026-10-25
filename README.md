@@ -38,6 +38,17 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
   attempt, a moved head retires the merge proposal, and the GitHub status and message of a
   failed attempt show on the Watch card and in `list_work`.
+- The dashboard's actions from the chat: confirm or dismiss a pending card by id ("yes, file
+  it"; a card is never confirmed in the reply that proposed it), answer a job's attention item,
+  cancel or retry a job (both behind a card; a retry may move to the other harness or another
+  profile), run the watch loop or show its plan, and read `health` (the capo-side checks of
+  `bb health`), the workers, a job's event stream, and jobs and tokens by harness and model
+  for a month.
+- Deeper GitHub reads from the chat: a PR's diff (whole or one file, capped), its reviews and
+  line comments beside fio's own verdicts per head, check runs and statuses on a ref beside
+  fio's own check results with the failing output, a file or directory at a ref, code search,
+  issue and PR conversation comments, closed issues and text search in `list_issues`, and
+  commits, releases, and tags.
 - The repo list from the chat: `add_repo` and `remove_repo` propose a card the same way, and
   the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
   the database is created; after that the table is the list. A worker reads the list when it
