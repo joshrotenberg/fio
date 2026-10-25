@@ -10,6 +10,7 @@ import { Store } from "./db.ts";
 import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
+import { Lanes } from "./lanes.ts";
 import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
@@ -66,7 +67,8 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
-const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
+const lanes = new Lanes(store.db);
+const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge, lanes });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),
@@ -104,6 +106,7 @@ const app = createApp(store, {
   repos,
   jobs,
   watch,
+  lanes,
   actions,
   records,
   research,
