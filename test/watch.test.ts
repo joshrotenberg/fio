@@ -1,12 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { JobStore } from "../src/server/jobs.ts";
-import { plan, Watch } from "../src/server/watch.ts";
+import { type Check, checkStatus, plan, Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
 import { FakeGitHub, pull, repo } from "./fakes.ts";
 
+/** Lets the status post a finished job starts run to completion. */
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 const queuedHarness = (jobs: JobStore) => jobs.list({ status: "queued" }).map((j) => j.harness);
 const dash = (repos: Dashboard["repos"]): Dashboard => ({ repos, fetched_at: 1, error: null });
 const noDeps = {
@@ -414,6 +416,13 @@ describe("checks and direct steps", () => {
       result: JobResult.parse({ done: "CHECKS: pass\nall good" }),
     });
     expect(w.checkOf("josh/fio", 7, "sha7")?.result).toBe("pass");
+    await flush();
+    expect(github.posts).toEqual([
+      {
+        path: "/repos/josh/fio/statuses/sha7",
+        body: { state: "success", context: "fio/check", description: "all good" },
+      },
+    ]);
 
     const [rev] = await w.tick(state, 2000);
     expect(rev).toMatchObject({ action: "review_pr", harness: "claude-code", status: "queued" });
@@ -460,6 +469,10 @@ describe("checks and direct steps", () => {
     jobs.finish(chk?.job_id ?? "", {
       result: JobResult.parse({ done: "CHECKS: fail\n1 test failed" }),
     });
+    await flush();
+    expect(github.posts.map((p) => [p.path, p.body.state, p.body.description])).toEqual([
+      ["/repos/josh/fio/statuses/sha8", "failure", "1 test failed"],
+    ]);
     const [fix] = await w.tick(dash([repo("fio", { pulls: [pr] })]), 2000);
     expect(fix).toMatchObject({ action: "fix_checks", status: "queued" });
     // The fix job finds nothing to fix and pushes nothing: the stale fail is dropped and the
@@ -482,6 +495,47 @@ describe("checks and direct steps", () => {
       4000,
     );
     expect(m === undefined || m.status !== "done").toBe(true);
+  });
+});
+
+describe("check statuses", () => {
+  const check: Check = {
+    repo: "josh/fio",
+    number: 7,
+    sha: "sha7",
+    result: "fail",
+    job_id: "job1",
+    at: 1,
+  };
+
+  it("describes a check with its summary line and links the job when the app URL is known", () => {
+    expect(checkStatus(check, "CHECKS: fail\n\n`npm run check` exited 1 on sha7.")).toEqual({
+      state: "failure",
+      context: "fio/check",
+      description: "`npm run check` exited 1 on sha7.",
+    });
+    expect(
+      checkStatus({ ...check, result: "pass" }, "CHECKS: pass", "https://fio.example/"),
+    ).toEqual({
+      state: "success",
+      context: "fio/check",
+      description: "checks passed",
+      target_url: "https://fio.example/api/jobs/job1",
+    });
+    expect(checkStatus(check, `CHECKS: fail\n${"x".repeat(200)}`).description).toHaveLength(140);
+  });
+
+  it("keeps the recorded check when GitHub refuses the status", async () => {
+    const db = new DatabaseSync(":memory:");
+    const github = new FakeGitHub([]);
+    github.post = async () => {
+      throw new Error("GitHub 403 for POST /repos/josh/fio/statuses/sha7");
+    };
+    const w = new Watch(db, new JobStore(db), "josh", { github });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await w.reportCheck(check, "CHECKS: fail\nbroken");
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("check status for josh/fio@sha7"));
+    logged.mockRestore();
   });
 });
 

@@ -66,7 +66,12 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
-const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
+const watch = new Watch(store.db, jobs, me, {
+  github,
+  actions,
+  afterMerge,
+  publicUrl: process.env.FIO_PUBLIC_URL,
+});
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),

@@ -128,6 +128,7 @@ export class FakeGitHub implements GitHub {
     if (path.endsWith("/comments"))
       return { html_url: `https://github.com/${repo}/issues/${path.split("/")[5]}#c1` } as T;
     if (path.endsWith("/labels")) return [] as T;
+    if (path.includes("/statuses/")) return { id: 1 } as T;
     if (path.endsWith("/pulls"))
       return { number: 100, html_url: `https://github.com/${repo}/pull/100` } as T;
     throw new Error(`no fake for POST ${path}`);

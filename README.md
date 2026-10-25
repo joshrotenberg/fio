@@ -166,6 +166,7 @@ startup, so the same build runs locally and on a Sprite.
 | `ANTHROPIC_API_KEY`   | contents of `anthropic.key`                   |                                      |
 | `OPENAI_API_KEY`      | contents of `openai.key`                      |                                      |
 | `GITHUB_TOKEN`        | contents of `github.token`                    |                                      |
+| `FIO_PUBLIC_URL`      | none                                          | the app's URL, for check status link |
 
 ## Jobs and workers
 
@@ -432,6 +433,16 @@ Mac points at it with `FIO_URL=https://<url> FIO_TOKEN=<token> npm run worker`.
 
 Actions minutes on this private repo are limited, so checks run locally: `lefthook.yml` runs
 `npm run check` and `npm run build` before every push.
+
+`.github/workflows/ci.yml` runs the same two commands on Node 24 for every pull request and
+every push to `main`, and cancels a branch's earlier run when a new one starts. It runs only
+while the repo has Actions minutes.
+
+When a `check_pr` job's result is recorded, the capo posts it as a `fio/check` commit status on
+the head commit it checked: `success` or `failure`, the job's summary line as the description,
+and, with `FIO_PUBLIC_URL` set, a link to the job at `<FIO_PUBLIC_URL>/api/jobs/<id>`. This
+needs a GitHub token that can write commit statuses on the repo. A post that GitHub refuses is
+logged and the recorded check stands. Either status can be made a required check on `main`.
 
 ## Screenshots
 

@@ -101,6 +101,32 @@ export type Check = {
   at: number;
 };
 
+/** The context of the commit status fio posts for its own check. */
+export const CHECK_CONTEXT = "fio/check";
+
+/**
+ * The commit status for a recorded check: success or failure, and the job's first line after
+ * the verdict as the description, within GitHub's 140 characters.
+ */
+export function checkStatus(c: Check, done: string, publicUrl?: string) {
+  const line = done
+    .split(/\r?\n/)
+    .slice(1)
+    .map((l) => l.trim())
+    .find(Boolean);
+  const description = (line ?? (c.result === "pass" ? "checks passed" : "checks failed")).slice(
+    0,
+    140,
+  );
+  const base = publicUrl?.trim().replace(/\/+$/, "");
+  return {
+    state: c.result === "pass" ? "success" : "failure",
+    context: CHECK_CONTEXT,
+    description,
+    ...(base ? { target_url: `${base}/api/jobs/${c.job_id}` } : {}),
+  };
+}
+
 /** "CHECKS: pass" or "CHECKS: fail" on the first line of a check job's done field. */
 export function checkResult(done: string): Check["result"] | undefined {
   const m = /^\s*CHECKS:\s*(pass|fail)/i.exec(done);
@@ -333,6 +359,8 @@ export type WatchDeps = {
   actions?: ActionStore;
   /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
   afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
+  /** The app's base URL, for the job link on a posted check status; no link without it. */
+  publicUrl?: string;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -383,7 +411,8 @@ export class Watch {
         this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
         if (job.status === "done" && job.result) {
           this.recordReview(job.id, job.harness ?? "", job.result.done);
-          this.recordCheck(job.id, job.result.done);
+          const check = this.recordCheck(job.id, job.result.done);
+          if (check) void this.reportCheck(check, job.result.done);
           this.recordReleaseCheck(job.id, job.result.done);
         }
       },
@@ -804,6 +833,25 @@ export class Watch {
       )
       .run(c.repo, c.number, c.sha, c.result, c.job_id, c.at);
     return c;
+  }
+
+  /**
+   * Posts a recorded check as the `fio/check` status on the commit it checked, so GitHub
+   * shows it on the PR. A failed post is logged; the recorded check stands either way.
+   */
+  async reportCheck(c: Check, done: string): Promise<void> {
+    const gh = this.deps.github;
+    if (!gh?.configured || !c.sha) return;
+    try {
+      await gh.post(
+        `/repos/${c.repo}/statuses/${c.sha}`,
+        checkStatus(c, done, this.deps.publicUrl),
+      );
+    } catch (e) {
+      console.error(
+        `check status for ${c.repo}@${c.sha.slice(0, 7)}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   releaseCheckOf(
