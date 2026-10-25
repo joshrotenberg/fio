@@ -361,7 +361,10 @@ approves a proposal. A job that finishes, done or failed, starts a pass for its 
 seconds later on a fresh dashboard, so a PR takes its next step without waiting for the
 timer; finishes inside those 30 seconds share one pass, and passes run one after another. A
 pass queues at most one act per issue or PR at a time, and at most `FIO_REPO_ACTS` (default
-2) cold jobs queued or running per repo. Each work row and the job it queues record which
+2) cold jobs queued or running per repo. Active retries also hold their target. An
+implementation waits while any of its `area/` labels is held by an open PR or a queued or
+running implementation in the same repo, including a resident lane item. Issues without an
+area label use the target and repo limits. Each work row and the job it queues record which
 pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
 and In flight. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the

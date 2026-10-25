@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { Lanes } from "../src/server/lanes.ts";
 import { plan, Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
@@ -771,6 +772,99 @@ describe("passes", () => {
     free_mb: 1,
     wait_ms: 0,
   };
+
+  const issueIn = (number: number, ...areas: string[]) => ({
+    number,
+    title: "feat: scoped change",
+    url: `u${number}`,
+    author: "josh",
+    labels: ["p1", "size/small", ...areas],
+    linked_prs: [],
+    updated_at: "",
+  });
+
+  it.each(["cold", "resident"] as const)(
+    "admits one implementation per area while another area proceeds in %s mode",
+    async (mode) => {
+      const db = new DatabaseSync(":memory:");
+      const jobs = new JobStore(db);
+      const lanes = new Lanes(db);
+      lanes.set("josh/fio", mode);
+      const w = new Watch(db, jobs, "josh", { lanes });
+      const r = repo("fio", {
+        pulls: [],
+        issues: [
+          issueIn(1, "area/ui", "area/chat"),
+          issueIn(2, "area/chat"),
+          issueIn(3, "area/server"),
+        ],
+      });
+      const first = await w.tick(dash([r]), 1000);
+      expect(first.map((x) => x.number)).toEqual([1, 3]);
+      const queued = jobs.list({ status: "queued" });
+      const items = queued.flatMap((j) =>
+        j.kind === "lane" ? (j.input.items as Record<string, unknown>[]) : [j.input],
+      );
+      expect(items.find((i) => i.number === 1)?.areas).toEqual(["area/ui", "area/chat"]);
+      // The active implementation's issue can leave the limited dashboard snapshot.
+      const later = repo("fio", { pulls: [], issues: [issueIn(2, "area/chat")] });
+      expect(await w.tick(dash([later]), 2000)).toEqual([]);
+      const active = jobs.claim("mac", { ...checker, kinds: [...checker.kinds, "lane"] });
+      expect(active).toBeDefined();
+      expect(await w.tick(dash([later]), 3000)).toEqual([]);
+    },
+  );
+
+  it("waits for an open PR in the area while another area proceeds", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issues = [issueIn(1, "area/ui"), issueIn(2, "area/server")];
+    const r = repo("fio", { pulls: [pull(9, { checks: "pending", labels: ["area/ui"] })], issues });
+    expect((await w.tick(dash([r]), 1000)).map((x) => x.number)).toEqual([2]);
+    expect(
+      (await w.tick(dash([repo("fio", { pulls: [], issues })]), 2000)).map((x) => x.number),
+    ).toEqual([1]);
+  });
+
+  it("keeps an approved implementation waiting until its area is free", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = { ...issueIn(1, "area/ui"), labels: ["p2", "size/small", "area/ui"] };
+    const [proposal] = await w.tick(
+      dash([
+        repo("fio", {
+          pulls: [pull(9, { checks: "pending", labels: ["area/ui"] })],
+          issues: [issue],
+        }),
+      ]),
+      1000,
+    );
+    expect(proposal?.status).toBe("proposed");
+    expect((await w.approve(proposal?.id ?? ""))?.status).toBe("proposed");
+    expect(jobs.list()).toEqual([]);
+    await w.tick(dash([repo("fio", { pulls: [], issues: [issue] })]), 2000);
+    expect((await w.approve(proposal?.id ?? ""))?.status).toBe("queued");
+  });
+
+  it.each(["queued", "running"])("blocks another action while a retry is %s", async (status) => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", { pulls: [pull(1, { checks: "none" })], issues: [] });
+    const [work] = await w.tick(dash([r]), 1000);
+    const check = jobs.claim("mac", checker);
+    expect(check?.id).toBe(work?.job_id);
+    jobs.finish(check?.id ?? "", { error: "check failed" });
+    const retry = jobs.retry(check?.id ?? "");
+    expect(w.get(work?.id ?? "")?.status).toBe("failed");
+    if (status === "running") expect(jobs.claim("mac", checker)?.id).toBe(retry.id);
+    const changed = dash([repo("fio", { pulls: [pull(1, { checks: "failure" })], issues: [] })]);
+    expect(await w.tick(changed, 2000)).toEqual([]);
+    jobs.cancel(retry.id);
+    expect((await w.tick(changed, 3000)).map((x) => x.action)).toEqual(["fix_checks"]);
+  });
 
   it("moves two PRs in one repo in the same tick, and one PR never has two acts", async () => {
     const db = new DatabaseSync(":memory:");

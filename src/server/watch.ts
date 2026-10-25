@@ -588,6 +588,12 @@ export class Watch {
     if (lane && !this.laneRoom(repo)) return [];
     // One act at a time per target, whatever the action, lane or cold.
     if (decision.verdict === "act" && this.busy(repo, c.number)) return [];
+    if (
+      decision.verdict === "act" &&
+      c.action === "implement_issue" &&
+      this.areaBusy(repo, c.number)
+    )
+      return [];
     if (decision.verdict === "act" && !lane && !DIRECT.includes(c.action)) {
       // Cold acts already queued or running count; a direct step finishes within the pass and
       // holds no job, so it takes no slot.
@@ -956,6 +962,8 @@ export class Watch {
         return this.get(id);
       }
     }
+    if (this.busy(w.repo, w.number)) return w;
+    if (w.action === "implement_issue" && this.areaBusy(w.repo, w.number)) return w;
     if (DIRECT.includes(w.action)) {
       this.db
         .prepare("UPDATE work SET status = 'queued', updated_at = ? WHERE id = ?")
@@ -1041,6 +1049,7 @@ export class Watch {
   private laneItem(w: Work) {
     return {
       work_id: w.id,
+      areas: this.areasFor(w.repo, w.number),
       action: w.action,
       number: w.number,
       title: w.title,
@@ -1107,6 +1116,7 @@ export class Watch {
       input: {
         repo: w.repo,
         prompt: workPrompt(w),
+        areas: this.areasFor(w.repo, w.number),
         action: w.action,
         number: w.number,
         sha: w.sha,
@@ -1167,14 +1177,55 @@ export class Watch {
       .get(repo, action, n) as Work | undefined;
   }
 
+  /** Active cold jobs and individual lane items, including retries without a work row. */
+  private activeItems(repo: string): Record<string, unknown>[] {
+    return [
+      ...this.jobs.list({ project: repo, status: "queued", limit: -1 }),
+      ...this.jobs.list({ project: repo, status: "running", limit: -1 }),
+    ].flatMap((job) =>
+      job.kind === "lane" ? ((job.input.items ?? []) as Record<string, unknown>[]) : [job.input],
+    );
+  }
+
+  private areasFor(repo: string, n: number): string[] {
+    const snapshot = this.last?.candidates.find(
+      (c) => `${c.repo.owner}/${c.repo.name}` === repo,
+    )?.repo;
+    return (
+      snapshot?.issues
+        .find((issue) => issue.number === n)
+        ?.labels.filter((l) => l.startsWith("area/")) ?? []
+    );
+  }
+
+  /** Open PRs and active implementations reserve every area they carry. */
+  private areaBusy(repo: string, n: number): boolean {
+    const areas = this.areasFor(repo, n);
+    if (!areas.length) return false;
+    const occupied = new Set<string>();
+    for (const { repo: r, pull } of this.pulls.values()) {
+      if (`${r.owner}/${r.name}` === repo) for (const label of pull.labels) occupied.add(label);
+    }
+    for (const item of this.activeItems(repo)) {
+      if (item.action !== "implement_issue") continue;
+      const labels =
+        (item.areas as string[] | undefined) ?? this.areasFor(repo, Number(item.number));
+      for (const label of labels) occupied.add(label);
+    }
+    return areas.some((area) => occupied.has(area));
+  }
+
   /** Whether an act for this issue or PR is queued or running, whatever the action. */
   private busy(repo: string, n: number): boolean {
-    return Boolean(
-      this.db
-        .prepare(
-          "SELECT 1 FROM work WHERE repo = ? AND number = ? AND status = 'queued' AND action NOT IN ('ready_pr', 'merge_pr') LIMIT 1",
-        )
-        .get(repo, n),
+    return (
+      this.activeItems(repo).some((item) => item.number === n) ||
+      Boolean(
+        this.db
+          .prepare(
+            "SELECT 1 FROM work WHERE repo = ? AND number = ? AND status = 'queued' AND action NOT IN ('ready_pr', 'merge_pr') LIMIT 1",
+          )
+          .get(repo, n),
+      )
     );
   }
 
