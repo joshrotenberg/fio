@@ -182,6 +182,7 @@ describe("the Environment panel", () => {
     turn: null,
     records: 0,
     github: { configured: true, login: "josh" },
+    pause: null,
     build,
   });
   const build: Build = {

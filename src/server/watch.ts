@@ -344,6 +344,8 @@ export type WatchDeps = {
   followUpMs?: number;
   /** Cold acts queued or running per repo at once; FIO_REPO_ACTS, 2 by default. */
   repoActs?: number;
+  /** While true, a pass decides nothing: the global pause. */
+  paused?: () => boolean;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -511,6 +513,8 @@ export class Watch {
 
   private async pass(d: Dashboard, now: number, by: string, scope?: Set<string>): Promise<Work[]> {
     const candidates = this.preview(d, now, scope);
+    // Paused: the plan is still read (the dashboard shows it), but nothing is decided or queued.
+    if (this.deps.paused?.()) return [];
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
     const live = new Map(

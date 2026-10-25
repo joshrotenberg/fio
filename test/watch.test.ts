@@ -944,6 +944,27 @@ describe("passes", () => {
     expect(refreshes).toBe(1);
   });
 
+  it("decides nothing in a follow-up pass while paused", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", {
+      pulls: [pull(5, { checks: "none", body: "Built by fio (claude-code)" })],
+      issues: [],
+    });
+    let paused = false;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => dash([r]),
+      followUpMs: 60_000,
+      paused: () => paused,
+    });
+    await w.tick(dash([r]), 1000);
+    const check = jobs.claim("mac", checker);
+    paused = true;
+    jobs.finish(check?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    expect(await w.flushFollowUps(3000)).toEqual([]);
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+  });
+
   it("runs the follow-up pass on its own once the window closes", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
