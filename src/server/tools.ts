@@ -568,6 +568,12 @@ export function githubTools(
 export function jobTools(jobs: JobStore): Tool[] {
   return [
     tool(
+      "list_workers",
+      "Workers: identity, live state, current jobs and progress, capabilities, checkout usage, recent results and restarts. Missing observations are unknown.",
+      z.object({}),
+      async () => ({ workers: jobs.workerViews(), live: jobs.liveWorkers().map((w) => w.id) }),
+    ),
+    tool(
       "enqueue_job",
       `Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), tools, isolation. profile sets the model tier (cheap, mid, strong) and effort (low, medium, high); the default per action is ${JSON.stringify(PROFILES)}.`,
       JobInput.extend({ profile: Profile.partial().optional() }),
@@ -680,28 +686,6 @@ export function jobTools(jobs: JobStore): Tool[] {
           project: j.project,
           item: { id: a.id, kind: a.kind, text: a.text, answer: value },
         };
-      },
-    ),
-    tool(
-      "list_workers",
-      "Workers the capo has heard from: live or silent, place, the kinds, credentials, repos, and tools they declare, and their load.",
-      z.object({}),
-      async () => {
-        const live = new Set(jobs.liveWorkers().map((w) => w.id));
-        return jobs.workers().map((w) => ({
-          id: w.id,
-          live: live.has(w.id),
-          place: w.place,
-          running: w.running,
-          max_jobs: w.max_jobs,
-          kinds: w.kinds,
-          credentials: w.credentials,
-          repos: w.repos,
-          tools: w.tools ?? [],
-          cpus: w.cpus,
-          free_mb: w.free_mb,
-          last_seen: new Date(w.last_seen).toISOString(),
-        }));
       },
     ),
     tool(

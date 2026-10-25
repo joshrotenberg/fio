@@ -8,6 +8,7 @@ import { pullContext, repoContext } from "../lib/discussion.ts";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
+import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
 /** Facts about the running environment and conversation. */
@@ -212,8 +213,28 @@ export function ChangesPanel({ view }: { view: Changes }) {
     <div className="flex flex-col gap-2">
       {view.error && <p className="text-xs text-wait">Refresh unavailable: {view.error}</p>}
       {!view.changes.length && <Muted>No changes referenced yet</Muted>}
+      {[...new Set(view.changes.filter((c) => c.release).map((c) => c.repo))].map((repo) => (
+        <div key={repo} className="space-y-2">
+          <h3 className="text-xs font-medium text-muted">Releases · {repo}</h3>
+          {view.changes
+            .filter((c) => c.release && c.repo === repo)
+            .map((c) => (
+              <div key={c.ref}>
+                <a
+                  href={c.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs hover:underline"
+                >
+                  {repo}#{c.number} {c.title} · {c.state} · {CHECK_LABELS[c.checks]}
+                </a>
+                {c.release && <ReleaseDetails release={c.release} repo={repo} />}
+              </div>
+            ))}
+        </div>
+      ))}
       {groups.map(([state, label]) => {
-        const changes = view.changes.filter((c) => c.state === state);
+        const changes = view.changes.filter((c) => c.state === state && !c.release);
         if (!changes.length) return null;
         return (
           <div key={state} className="flex flex-col gap-1">
@@ -302,28 +323,58 @@ function Repo({
       {open && (
         <div className="ml-4 flex flex-col gap-1 py-1">
           {repo.pulls.length === 0 && <Muted>No open pull requests</Muted>}
-          {repo.pulls.map((p) => (
-            <div key={p.number} className="flex items-center gap-2 text-xs">
-              {onDiscuss ? (
-                <ChatAbout onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}>
-                  <CheckDot state={p.checks} />
-                </ChatAbout>
-              ) : (
-                <CheckDot state={p.checks} />
-              )}
-              <a
-                href={p.url}
-                target="_blank"
-                rel="noreferrer"
-                className="min-w-0 truncate hover:underline"
-              >
-                <span className="truncate">
-                  #{p.number} {p.title}
-                </span>
-              </a>
-              {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
+          {repo.pulls.some((p) => p.release) && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-medium text-muted">Releases</h3>
+              {repo.pulls
+                .filter((p) => p.release)
+                .map((p) => (
+                  <div key={p.number}>
+                    <div className="flex items-center gap-2 text-xs">
+                      {onDiscuss && (
+                        <ChatAbout
+                          onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}
+                        >
+                          <CheckDot state={p.checks} />
+                        </ChatAbout>
+                      )}
+                      <a href={p.url} target="_blank" rel="noreferrer" className="hover:underline">
+                        #{p.number} {p.title}
+                      </a>
+                    </div>
+                    {p.release && (
+                      <ReleaseDetails release={p.release} repo={`${repo.owner}/${repo.name}`} />
+                    )}
+                  </div>
+                ))}
             </div>
-          ))}
+          )}
+          {repo.pulls
+            .filter((p) => !p.release)
+            .map((p) => (
+              <div key={p.number} className="flex items-center gap-2 text-xs">
+                {onDiscuss ? (
+                  <ChatAbout
+                    onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}
+                  >
+                    <CheckDot state={p.checks} />
+                  </ChatAbout>
+                ) : (
+                  <CheckDot state={p.checks} />
+                )}
+                <a
+                  href={p.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-w-0 truncate hover:underline"
+                >
+                  <span className="truncate">
+                    #{p.number} {p.title}
+                  </span>
+                </a>
+                {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
+              </div>
+            ))}
           <span className="text-xs text-muted">
             {repo.default_branch} · pushed {relativeTime(Date.parse(repo.pushed_at))}
           </span>

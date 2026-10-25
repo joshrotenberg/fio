@@ -13,6 +13,7 @@ import {
   type Profile,
   type WorkerClaim,
   type WorkerInfo,
+  type WorkerView,
 } from "../shared/jobs.ts";
 
 const SCHEMA = `
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, created_at);
+CREATE INDEX IF NOT EXISTS jobs_worker ON jobs (worker, finished_at);
 CREATE TABLE IF NOT EXISTS job_events (
   id INTEGER PRIMARY KEY,
   job_id TEXT NOT NULL,
@@ -97,6 +99,9 @@ export class JobStore {
     const cols = this.db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "harness"))
       this.db.exec("ALTER TABLE jobs ADD COLUMN harness TEXT");
+    const workerCols = this.db.prepare("PRAGMA table_info(workers)").all() as { name: string }[];
+    if (!workerCols.some((c) => c.name === "restart_requested_at"))
+      this.db.exec("ALTER TABLE workers ADD COLUMN restart_requested_at INTEGER");
   }
 
   enqueue(input: JobInput, now = Date.now()): Job {
@@ -215,13 +220,20 @@ export class JobStore {
    */
   claim(workerId: string, w: WorkerClaim, now = Date.now()): Job | undefined {
     this.touchWorker(workerId, w, now);
-    if (w.running >= w.max_jobs) return undefined;
+    if (w.updating || this.restartRequested(workerId) !== null || w.running >= w.max_jobs)
+      return undefined;
     const rows = this.db
       .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT 200")
       .all() as JobRow[];
     const locals =
       w.place === "sprite"
-        ? this.liveWorkers(now).filter((x) => x.place === "local" && x.id !== workerId)
+        ? this.liveWorkers(now).filter(
+            (x) =>
+              x.place === "local" &&
+              x.id !== workerId &&
+              !x.updating &&
+              this.restartRequested(x.id) === null,
+          )
         : [];
     for (const row of rows) {
       if (!w.kinds.includes(row.kind)) continue;
@@ -361,12 +373,96 @@ export class JobStore {
 
   private touchWorker(id: string, w: WorkerClaim, now: number) {
     const { wait_ms: _wait, ...info } = w;
+    if (w.details?.started_at != null) {
+      this.db
+        .prepare(
+          "UPDATE workers SET restart_requested_at = NULL WHERE id = ? AND json_extract(info, '$.details.started_at') IS NOT ?",
+        )
+        .run(id, w.details.started_at);
+    }
     this.db
       .prepare(
         `INSERT INTO workers (id, info, last_seen) VALUES (?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET info = excluded.info, last_seen = excluded.last_seen`,
       )
       .run(id, JSON.stringify(info), now);
+  }
+
+  restartRequested(id: string): number | null {
+    const row = this.db.prepare("SELECT restart_requested_at FROM workers WHERE id = ?").get(id) as
+      | { restart_requested_at: number | null }
+      | undefined;
+    return row?.restart_requested_at ?? null;
+  }
+
+  requestRestart(id: string, now = Date.now()): void {
+    const worker = this.workers().find((w) => w.id === id);
+    if (!worker) throw new Error("worker not found");
+    if (now - worker.last_seen >= this.freshMs) throw new Error("worker is offline");
+    if (worker.control_version !== 1 || worker.details?.started_at == null)
+      throw new Error("worker needs an upgrade to accept restarts");
+    this.db
+      .prepare(
+        "UPDATE workers SET restart_requested_at = COALESCE(restart_requested_at, ?) WHERE id = ?",
+      )
+      .run(now, id);
+    this.events.emit("job", null);
+  }
+
+  /** One view for the API and capo. History is per worker, independent of the Jobs page limit. */
+  workerViews(now = Date.now()): WorkerView[] {
+    return this.workers().map((w) => {
+      const select = (where: string, limit: number) =>
+        (
+          this.db
+            .prepare(
+              `SELECT * FROM jobs WHERE worker = ? AND ${where} ORDER BY COALESCE(finished_at, claimed_at, created_at) DESC LIMIT ?`,
+            )
+            .all(w.id, limit) as JobRow[]
+        ).map(fromRow);
+      const current_jobs = select("status = 'running'", 200).map((job) => {
+        const row = this.db
+          .prepare(
+            "SELECT * FROM job_events WHERE job_id = ? AND type IN ('progress', 'status') AND text != '' ORDER BY id DESC LIMIT 1",
+          )
+          .get(job.id) as EventRow | undefined;
+        return {
+          ...job,
+          elapsed_ms: Math.max(0, now - (job.claimed_at ?? now)),
+          last_progress: row ? { ...row, data: JSON.parse(row.data) } : null,
+        };
+      });
+      const since = now - 24 * 3600_000;
+      const counts = this.db
+        .prepare(
+          "SELECT status, COUNT(*) AS n FROM jobs WHERE worker = ? AND finished_at >= ? GROUP BY status",
+        )
+        .all(w.id, since) as { status: string; n: number }[];
+      const restart_requested_at = this.restartRequested(w.id);
+      const live = now - w.last_seen < this.freshMs;
+      return {
+        ...w,
+        state: !live
+          ? "offline"
+          : w.updating || restart_requested_at !== null
+            ? "updating"
+            : current_jobs.length || w.running
+              ? "busy"
+              : "idle",
+        uptime_ms:
+          live && w.details?.started_at != null ? Math.max(0, now - w.details.started_at) : null,
+        current_jobs,
+        history: select("status IN ('done', 'failed', 'cancelled')", 10),
+        recent: {
+          since,
+          done: counts.find((x) => x.status === "done")?.n ?? 0,
+          failed: counts.find((x) => x.status === "failed")?.n ?? 0,
+        },
+        last_failure: select("status = 'failed'", 1)[0] ?? null,
+        restarts: select("kind = 'restart'", 5),
+        restart_requested_at,
+      };
+    });
   }
 
   /** Jobs per harness created in [since, until), for round robin and the panel. */

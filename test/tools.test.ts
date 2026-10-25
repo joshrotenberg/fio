@@ -364,14 +364,15 @@ describe("job tools", () => {
     jobs.touch("mac", mac);
     jobs.touch("old", { ...mac, place: "sprite" }, Date.now() - 3600_000);
     const r = await run(jobTools(jobs), "list_workers", {});
-    expect(r).toEqual([
+    expect(r.live).toEqual(["mac"]);
+    expect(r.workers).toEqual([
       expect.objectContaining({
         id: "mac",
-        live: true,
+        state: "idle",
         credentials: ["gh", "claude"],
         tools: ["node"],
       }),
-      expect.objectContaining({ id: "old", live: false, place: "sprite" }),
+      expect.objectContaining({ id: "old", state: "offline", place: "sprite" }),
     ]);
   });
 
