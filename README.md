@@ -228,6 +228,9 @@ outgrows the context window, a summary of the earlier part is kept as a record a
 the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
 messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
 
+Research as its own kind of work, with one revisable document per question, is designed in
+[docs/research.md](docs/research.md) and not built yet.
+
 Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
 with their relative path, size, update time, and download link. `GET /api/outputs` returns
 `outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
