@@ -65,6 +65,33 @@ export type Candidate = {
   decision: Decision;
 };
 
+/** How close an action is to done; lower goes first when acts compete for a repo's slot. */
+const STAGE: Record<Action, number> = {
+  merge_pr: 0,
+  ready_pr: 0,
+  resolve_conflicts: 1,
+  fix_checks: 1,
+  address_review: 1,
+  regenerate_release: 1,
+  check_pr: 2,
+  check_release: 2,
+  review_pr: 2,
+  implement_issue: 3,
+};
+
+/**
+ * Candidates in the order they get a repo's one act: work in progress before new work, the
+ * PR closest to done first, and the oldest PR first within a step, so a newer PR's next step
+ * never starves an older one. Implement candidates keep their priority order from `plan`.
+ */
+export function finishFirst(candidates: Candidate[]): Candidate[] {
+  return [...candidates].sort(
+    (a, b) =>
+      STAGE[a.action] - STAGE[b.action] ||
+      (a.action === "implement_issue" ? 0 : a.number - b.number),
+  );
+}
+
 export type Check = {
   repo: string;
   number: number;
@@ -453,7 +480,7 @@ export class Watch {
       touched.push(this.get(w.id) ?? w);
     }
     const limits = newLimits();
-    for (const c of candidates) touched.push(...(await this.consider(c, now, limits)));
+    for (const c of finishFirst(candidates)) touched.push(...(await this.consider(c, now, limits)));
     return touched;
   }
 

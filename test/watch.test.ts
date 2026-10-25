@@ -714,3 +714,47 @@ describe("stale proposals", () => {
     expect(w.findProposal("id-0")?.id).toBe("id-0");
   });
 });
+
+describe("act order", () => {
+  it("gives the slot to an older PR's conflict over a newer PR's check", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", {
+      // Newest first, as the dashboard lists them.
+      pulls: [
+        pull(114, { checks: "none", body: "Built by fio (claude-code)" }),
+        pull(84, { mergeable: "conflicting" }),
+      ],
+      issues: [],
+    });
+    const first = await w.tick(dash([r]), 1000);
+    expect(first.filter((x) => x.status === "queued").map((x) => [x.action, x.number])).toEqual([
+      ["resolve_conflicts", 84],
+    ]);
+  });
+
+  it("finishes a PR's step before starting an issue", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", {
+      pulls: [pull(40, { checks: "failure" })],
+      issues: [
+        {
+          number: 50,
+          title: "feat: new",
+          url: "u50",
+          author: "josh",
+          labels: ["p1", "size/small"],
+          linked_prs: [],
+          updated_at: "",
+        },
+      ],
+    });
+    const first = await w.tick(dash([r]), 1000);
+    expect(first.filter((x) => x.status === "queued").map((x) => [x.action, x.number])).toEqual([
+      ["fix_checks", 40],
+    ]);
+  });
+});
