@@ -350,6 +350,8 @@ export type WatchDeps = {
   settings?: RepoSettingsStore;
   /** Repos whose building work goes to a resident lane (#134); all cold without it. */
   lanes?: Lanes;
+  /** While true, a pass decides nothing: the global pause. */
+  paused?: () => boolean;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -450,6 +452,8 @@ export class Watch {
 
   private async pass(d: Dashboard, now: number): Promise<Work[]> {
     const candidates = this.preview(d, now);
+    // Paused: the plan is still read (the dashboard shows it), but nothing is decided or queued.
+    if (this.deps.paused?.()) return [];
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
     const live = new Map(

@@ -34,10 +34,11 @@ import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
-import { healthChecks } from "./health.ts";
+import { type HealthCheck, healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import { LANE_MODES, type Lanes } from "./lanes.ts";
 import { OutputFiles } from "./outputs.ts";
+import type { Pause } from "./pause.ts";
 import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
@@ -56,6 +57,7 @@ import {
   healthTools,
   jobTools,
   limitResult,
+  pauseTools,
   recordTools,
   researchTools,
   settingsTools,
@@ -85,6 +87,8 @@ export type AppOptions = {
   watch: Watch;
   /** Resident lanes and repo profiles (#134); routes answer empty without it. */
   lanes?: Lanes;
+  /** The global pause; without it fio is never paused. */
+  pause?: Pause;
   actions: ActionStore;
   records: RecordStore;
   /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
@@ -178,8 +182,21 @@ export function createApp(store: Store, o: AppOptions) {
     }
   >();
 
-  const health = () =>
-    healthChecks({
+  const pausedCheck = (): HealthCheck[] => {
+    const p = o.pause?.state();
+    if (!p?.paused) return [];
+    const until = p.until ? `, until ${new Date(p.until).toISOString()}` : ", until resumed";
+    return [
+      {
+        level: "warn",
+        check: "pause",
+        message: `paused since ${new Date(p.since ?? 0).toISOString()}${until}${p.reason ? `: ${p.reason}` : ""}`,
+      },
+    ];
+  };
+  const health = () => [
+    ...pausedCheck(),
+    ...healthChecks({
       capo: { provider: o.capo.id, model: o.capo.model },
       messages: store.count(),
       watch: o.watch,
@@ -189,7 +206,8 @@ export function createApp(store: Store, o: AppOptions) {
         process.env.FIO_HEALTH_TICK_MIN ?? 2.5 * Number(process.env.FIO_WATCH_MINUTES ?? 10),
       ),
       queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
-    });
+    }),
+  ];
   const settings = o.settings ?? new RepoSettingsStore(store.db, { records: o.records });
   /** From the last dashboard, else GitHub; unknown counts as public, whose defaults ask more. */
   const privateOf = async (repo: string): Promise<boolean> => {
@@ -210,6 +228,7 @@ export function createApp(store: Store, o: AppOptions) {
     ...researchTools(research),
     ...tagTools(tags),
     ...healthTools(health),
+    ...(o.pause ? pauseTools(o.pause) : []),
   ];
   const contextBudget = o.contextBudget ?? 60_000;
 
@@ -396,6 +415,7 @@ export function createApp(store: Store, o: AppOptions) {
       records: o.records.count(),
       github: githubIdentity,
       build: o.build ? await o.build.status() : null,
+      pause: o.pause?.state() ?? null,
     };
     return c.json(status);
   });
@@ -849,6 +869,40 @@ export function createApp(store: Store, o: AppOptions) {
           },
     );
     return c.json(job, 201);
+  });
+
+  // --- the global pause (#150) ---
+
+  app.get("/api/pause", (c) =>
+    c.json({ ...(o.pause?.state() ?? { paused: false }), history: o.pause?.history() ?? [] }),
+  );
+
+  app.post("/api/pause", async (c) => {
+    if (!o.pause) return c.json({ error: "pause is not configured" }, 404);
+    const body = z
+      .object({
+        hours: z.number().positive().max(168).optional(),
+        until: z.number().int().positive().optional(),
+        reason: z.string().max(200).default(""),
+        by: z.string().max(50).default("api"),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const until =
+      body.data.until ?? (body.data.hours ? Date.now() + body.data.hours * 3_600_000 : null);
+    try {
+      return c.json(o.pause.pause({ until, reason: body.data.reason, by: body.data.by }));
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
+  app.post("/api/resume", async (c) => {
+    if (!o.pause) return c.json({ error: "pause is not configured" }, 404);
+    const body = z
+      .object({ by: z.string().max(50).default("api") })
+      .safeParse(await c.req.json().catch(() => ({})));
+    return c.json(o.pause.resume(body.success ? body.data.by : "api"));
   });
 
   // --- lanes: resident sessions per repo (#134) ---

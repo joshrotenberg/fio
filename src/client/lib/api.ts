@@ -8,6 +8,7 @@ import type {
   ChatRequest,
   Dashboard,
   Message,
+  PauseInfo,
   Reaction,
   Status,
 } from "../../shared/schema.ts";
@@ -175,6 +176,13 @@ export const api = {
     req<RepoSettingsView>(`/api/repos/${repo}/settings`, json("PUT", { key, value })),
   resetRepoSettings: (repo: string) =>
     req<RepoSettingsView>(`/api/repos/${repo}/settings`, { method: "DELETE" }),
+  pause: (o: { hours?: number; reason?: string } = {}) =>
+    req<PauseInfo>("/api/pause", {
+      method: "POST",
+      body: JSON.stringify({ ...o, by: "dashboard" }),
+    }),
+  resume: () =>
+    req<PauseInfo>("/api/resume", { method: "POST", body: JSON.stringify({ by: "dashboard" }) }),
 };
 
 /** Send one message, optionally a reply, and receive the turn's events until done. */
