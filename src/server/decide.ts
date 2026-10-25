@@ -39,8 +39,12 @@ export type DecideContext = {
   self_repo?: string;
 };
 
-const RELEASE = /\b(release|publish|version bump|bump version|changelog)\b/i;
+const RELEASE_ISSUE_TITLE = /\b(release|publish|version bump|bump version|changelog)\b/i;
+const RELEASE_TITLE = /^(?:release\b|chore:\s*release\b|chore\(release\)(?=:|\s|$)|publish\b)/i;
 const RELEASE_BRANCH = /^(release|publish)\//i;
+// PullSummary has paths, not diffs, so any edit to these manifests counts for now.
+const RELEASE_FILES =
+  /(?:^|\/)(?:CHANGELOG\.md|CHANGES\.md|package\.json|Cargo\.toml|mix\.exs|pyproject\.toml|build\.zig\.zon)$/;
 /**
  * A dependency statement that points at something: the phrase followed by an issue or PR
  * reference. Only the title and lines that start with the phrase count, so description that
@@ -148,10 +152,13 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     };
   }
   if (
-    RELEASE.test(text) ||
-    /BREAKING[ -]CHANGE\s*:/i.test(text) ||
-    (pull && RELEASE_BRANCH.test(pull.branch)) ||
-    labels.includes("release")
+    (pull
+      ? RELEASE_TITLE.test(pull.title) ||
+        RELEASE_BRANCH.test(pull.branch) ||
+        labels.includes("release") ||
+        pull.files.some((f) => RELEASE_FILES.test(f))
+      : RELEASE_ISSUE_TITLE.test(issue?.title ?? "")) ||
+    /BREAKING[ -]CHANGE\s*:/i.test(text)
   ) {
     return { verdict: "ask", rule: "release", reason: "looks release-bearing" };
   }
