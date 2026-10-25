@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { messageText } from "../../shared/schema.ts";
@@ -14,11 +17,25 @@ import type {
 } from "./types.ts";
 import { ProviderError } from "./types.ts";
 
+/** Run `claude` with these arguments, writing `stdin` to it; resolves with its output. */
 export type Exec = (
   args: string[],
   cwd?: string,
   signal?: AbortSignal,
+  stdin?: string,
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+/**
+ * The system prompt in a file for `--system-prompt-file`, removed by `done`. The conversation
+ * goes to `claude -p` on stdin. Neither rides on the command line, where Linux caps a single
+ * argument at 128 KiB (spawn E2BIG) and a long conversation or a big dashboard crosses it.
+ */
+function systemFile(system: string): { path: string; done: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "fio-claude-"));
+  const path = join(dir, "system.md");
+  writeFileSync(path, system);
+  return { path, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
 
 /** What one turn with tools asks the model for: text for the person, and calls to make. */
 const Turn = z.object({
@@ -50,14 +67,14 @@ export class ClaudeCodeProvider implements Provider {
     this.command = o.command ?? "claude";
   }
 
-  private baseArgs(prompt: string, system: string): string[] {
+  /** The flags every call shares; the prompt comes on stdin and the system prompt from a file. */
+  private baseArgs(systemPath: string): string[] {
     return [
       "-p",
-      prompt,
       "--model",
       this.model,
-      "--system-prompt",
-      system,
+      "--system-prompt-file",
+      systemPath,
       "--tools",
       "",
       "--strict-mcp-config",
@@ -75,17 +92,24 @@ export class ClaudeCodeProvider implements Provider {
       yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
       return;
     }
-    const prompt = renderConversation(req.messages);
+    const input = conversationInput(req.messages);
     const native = Boolean(req.tools?.length && req.bridge);
+    const sys = systemFile(req.system);
     const args = [
-      ...this.baseArgs(prompt, req.system),
+      ...this.baseArgs(sys.path),
+      ...input.args,
       "--output-format",
       "stream-json",
       "--verbose",
       "--include-partial-messages",
       ...(native ? nativeToolArgs(req.bridge as { url: string; token: string }) : []),
     ];
-    const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // A process that exits before reading its stdin must not take the server down with EPIPE.
+    child.stdin.on("error", () => {});
+    child.stdin.end(input.stdin);
+    child.on("close", sys.done);
+    child.on("error", sys.done);
     req.signal?.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {
@@ -145,7 +169,11 @@ export class ClaudeCodeProvider implements Provider {
   private async *toolTurn(req: StreamRequest, tools: ToolSpec[]): AsyncIterable<StreamEvent> {
     const system = `${req.system}\n\n${renderTools(tools)}`;
     const prompt = renderConversation(req.messages);
-    const { data, usage } = await this.json({ system, prompt, signal: req.signal }, Turn);
+    const { data, usage } = await this.structured(
+      { system, prompt, signal: req.signal },
+      Turn,
+      conversationInput(req.messages),
+    );
     if (data.text) yield { type: "text", text: data.text };
     for (const call of data.tool_calls) {
       yield {
@@ -159,15 +187,30 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }> {
+    return this.structured(req, schema, { args: [], stdin: req.prompt });
+  }
+
+  private async structured<T>(
+    req: JsonRequest,
+    schema: z.ZodType<T>,
+    input: { args: string[]; stdin: string },
+  ): Promise<{ data: T; usage: Usage }> {
+    const sys = systemFile(req.system);
     const args = [
-      ...this.baseArgs(req.prompt, req.system),
+      ...this.baseArgs(sys.path),
+      ...input.args,
       "--output-format",
       "json",
       "--json-schema",
       // claude --json-schema validates against draft-07; zod defaults to 2020-12.
       JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" })),
     ];
-    const { stdout, stderr, code } = await this.exec(args, this.cwd, req.signal);
+    const { stdout, stderr, code } = await this.exec(
+      args,
+      this.cwd,
+      req.signal,
+      input.stdin,
+    ).finally(sys.done);
     let res: {
       is_error?: boolean;
       result?: string;
@@ -277,6 +320,8 @@ export function renderConversation(messages: ProviderMessage[]): string {
     for (const p of m.parts) {
       if (p.type === "tool_call") {
         lines.push(`fio called ${p.name} with ${JSON.stringify(p.input)}`);
+      } else if (p.type === "document") {
+        lines.push(`${who} attached document ${p.name}:\n${p.data}`);
       } else if (p.type === "tool_result") {
         const body =
           p.content.length > RESULT_IN_PROMPT
@@ -289,6 +334,26 @@ export function renderConversation(messages: ProviderMessage[]): string {
   const last = messages.at(-1);
   if (last?.role !== "user") lines.push("User: (continue)");
   return `${lines.join("\n\n")}\n\nfio:`;
+}
+
+/** JSON input carries actual image blocks, including on the structured tool path. */
+export function conversationInput(messages: ProviderMessage[]): { args: string[]; stdin: string } {
+  const transcript = renderConversation(messages);
+  const images = messages.flatMap((m) =>
+    m.parts.flatMap((p) =>
+      p.type === "image"
+        ? [
+            { type: "text", text: `${m.role} attached image: ${p.name}` },
+            { type: "image", source: { type: "base64", media_type: p.media_type, data: p.data } },
+          ]
+        : [],
+    ),
+  );
+  if (!images.length) return { args: [], stdin: transcript };
+  return {
+    args: ["--input-format", "stream-json"],
+    stdin: `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: transcript }, ...images] }, parent_tool_use_id: null })}\n`,
+  };
 }
 
 /** The tool catalog for the system prompt, with each input schema. */
@@ -310,9 +375,11 @@ export function renderTools(tools: ToolSpec[]): string {
   ].join("\n");
 }
 
-const run: Exec = (args, cwd, signal) => {
+const run: Exec = (args, cwd, signal, stdin = "") => {
   return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
-    const child = spawn("claude", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {});
+    child.stdin.end(stdin);
     signal?.addEventListener("abort", () => child.kill());
     let stdout = "";
     let stderr = "";

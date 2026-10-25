@@ -1,5 +1,8 @@
+import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
-import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
+import type { Outputs } from "../../shared/outputs.ts";
+import type { Release } from "../../shared/releases.ts";
 import type {
   ChatEvent,
   ChatRequest,
@@ -8,6 +11,7 @@ import type {
   Reaction,
   Status,
 } from "../../shared/schema.ts";
+import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
 
@@ -40,6 +44,7 @@ export type WatchView = {
     }[];
   } | null;
   work: {
+    tags?: string[];
     id: string;
     repo: string;
     action: string;
@@ -51,12 +56,17 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    release?: Release;
+    release_check?: string;
+    /** Why the last attempt did not land, with GitHub's status and message. */
+    error: string | null;
     updated_at: number;
   }[];
 };
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
 export type ActionView = {
+  tags?: string[];
   id: string;
   kind: string;
   summary: string;
@@ -91,8 +101,16 @@ export type RecordHit = {
 };
 
 export const api = {
+  tags: (tags: string[] = [], expand = 0) =>
+    req<TagView>(`/api/tags?tags=${encodeURIComponent(JSON.stringify(tags))}&expand=${expand}`),
+  upload: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return req<{ attachment: Attachment }>("/api/uploads", { method: "POST", body });
+  },
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
-  status: () => req<Status>("/api/status"),
+  status: (refresh = false) => req<Status>(`/api/status${refresh ? "?refresh=1" : ""}`),
+  outputs: () => req<Outputs>("/api/outputs"),
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
   react: (id: number, reaction: Reaction | null) =>
@@ -109,6 +127,12 @@ export const api = {
       usage: Record<string, number>;
       harnesses: string[];
     }>("/api/jobs?limit=30"),
+  workers: () => req<WorkersView>("/api/workers"),
+  restartWorker: (id: string) =>
+    req<{ requested: boolean }>(
+      `/api/workers/${encodeURIComponent(id)}/restart`,
+      json("POST", { request: true }),
+    ),
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),
@@ -122,7 +146,7 @@ export const api = {
       actions: ActionView[];
       open: ActionView[];
     }>("/api/actions"),
-  action: (id: string, what: "confirm" | "dismiss") =>
+  action: (id: string, what: "confirm" | "dismiss" | "retry") =>
     req<{
       id: string;
       status: string;

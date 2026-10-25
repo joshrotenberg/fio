@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { tagsFor } from "./tags.ts";
 
 /**
  * Everything fio learns, in one table with a full-text index: notes and research it writes,
  * job reports, conversation messages, and summaries of the conversation's earlier part. The
- * capo searches it as a tool and before every turn; notes are also files on disk.
+ * capo searches it as a tool and before every turn; notes are also files on disk. A research
+ * record is the current revision of a research document, which mirrors itself (research.ts).
  */
 
 export const RECORD_KINDS = ["note", "research", "summary", "job_report", "message"] as const;
@@ -124,21 +126,28 @@ export class RecordStore {
     const r = this.get(id);
     if (!r) return undefined;
     const next = { ...r, ...patch, updated_at: now };
+    // Keep caller-supplied tags separate from the derived vocabulary assignments.
+    const supplied =
+      patch.tags ??
+      JSON.parse(
+        (this.db.prepare("SELECT tags FROM records WHERE id = ?").get(r.id) as { tags: string })
+          .tags,
+      );
     this.db
       .prepare(
         "UPDATE records SET title = ?, text = ?, tags = ?, project = ?, updated_at = ? WHERE id = ?",
       )
-      .run(next.title, next.text, JSON.stringify(next.tags), next.project, now, id);
-    this.writeFile(next);
-    return this.get(id);
+      .run(next.title, next.text, JSON.stringify(supplied), next.project, now, r.id);
+    const updated = this.get(r.id);
+    if (updated) this.writeFile(updated);
+    return updated;
   }
 
   remove(id: string): boolean {
     const r = this.get(id);
     if (!r) return false;
     this.db.prepare("DELETE FROM records WHERE id = ?").run(id);
-    if (this.notesDir && (r.kind === "note" || r.kind === "research"))
-      rmSync(this.filePath(r), { force: true });
+    if (this.notesDir && r.kind === "note") rmSync(this.filePath(r), { force: true });
     return true;
   }
 
@@ -146,7 +155,7 @@ export class RecordStore {
     const row = this.db
       .prepare("SELECT * FROM records WHERE id = ? OR id LIKE ?")
       .get(id, `${id}%`) as Row | undefined;
-    return row ? fromRow(row) : undefined;
+    return row ? fromRow(row, this.db) : undefined;
   }
 
   list(o: { kind?: RecordKind; project?: string; limit?: number } = {}): Record[] {
@@ -161,7 +170,9 @@ export class RecordStore {
       args.push(o.project);
     }
     const sql = `SELECT * FROM records ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY updated_at DESC LIMIT ?`;
-    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as Row[]).map(fromRow);
+    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as Row[]).map((r) =>
+      fromRow(r, this.db),
+    );
   }
 
   /** The newest record of a kind, for the current summary. */
@@ -169,7 +180,7 @@ export class RecordStore {
     const row = this.db
       .prepare("SELECT * FROM records WHERE kind = ? ORDER BY created_at DESC LIMIT 1")
       .get(kind) as Row | undefined;
-    return row ? fromRow(row) : undefined;
+    return row ? fromRow(row, this.db) : undefined;
   }
 
   /** Does a record from this source exist already (a job, a message)? */
@@ -198,7 +209,7 @@ export class RecordStore {
          WHERE ${where.join(" AND ")} ORDER BY rank LIMIT ?`,
       )
       .all(...args, o.limit ?? 10) as (Row & { rank: number; snippet: string })[];
-    return rows.map((row) => ({ ...fromRow(row), rank: row.rank, snippet: row.snippet }));
+    return rows.map((row) => ({ ...fromRow(row, this.db), rank: row.rank, snippet: row.snippet }));
   }
 
   count(): number {
@@ -216,7 +227,7 @@ export class RecordStore {
   }
 
   private writeFile(r: Record) {
-    if (!this.notesDir || (r.kind !== "note" && r.kind !== "research")) return;
+    if (!this.notesDir || r.kind !== "note") return;
     const head = [
       `# ${r.title}`,
       "",
@@ -228,6 +239,6 @@ export class RecordStore {
   }
 }
 
-function fromRow(r: Row): Record {
-  return { ...r, tags: JSON.parse(r.tags) };
+function fromRow(r: Row, db: DatabaseSync): Record {
+  return { ...r, tags: tagsFor(db, `record:${r.id}`) ?? JSON.parse(r.tags) };
 }

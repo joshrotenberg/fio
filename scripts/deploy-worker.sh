@@ -12,7 +12,8 @@ cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$tmp/worker.tgz" src skills scripts package.json package-lock.json
+git rev-parse HEAD > "$tmp/fio.commit"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$tmp/worker.tgz" src skills scripts package.json package-lock.json -C "$tmp" fio.commit
 
 sprite exec -s "$sprite_name" --no-stdin \
   --file "$tmp/worker.tgz:/home/sprite/worker.tgz" \

@@ -77,6 +77,7 @@ same shape for every kind:
       "kind": "approval",
       "text": "merge?",
       "options": ["yes", "no"],
+      "recommended": "yes",
       "answer": null
     }
   ],
@@ -86,7 +87,8 @@ same shape for every kind:
 
 Each `attention` item requires an `id`, which should be unique within the job because
 `POST /api/jobs/{job id}/answer` matches items by it. `attention` kinds are `question`,
-`approval`, `choice` and `discuss`. Two conventions ride on `done`: a review job puts
+`approval`, `choice` and `discuss`. `recommended` is optional: one of the options, which the
+dashboard shows as the primary button, first in the row. Two conventions ride on `done`: a review job puts
 `VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
 
@@ -111,3 +113,55 @@ the Jobs panel shows it with the rest. It answers 201 with the job.
 
 `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/workers` and `GET /api/watch` are the same
 reads the panels use; `POST /api/jobs` enqueues. All with `Authorization: Bearer <token>`.
+
+## Worker details and restart requests
+
+Claims may include `details`, `control_version: 1`, and `updating: true`. These fields are
+optional so older workers and other protocol implementations can keep claiming unchanged.
+`details` contains only observations:
+
+```json
+{
+  "name": "Joshs-MacBook-Pro",
+  "platform": "darwin 25.0.0 arm64",
+  "commit": "abcdef1234567890",
+  "started_at": 1792800000000,
+  "versions": { "claude-code": "2.0.0", "codex": "codex-cli 1.0.0" },
+  "checkouts": {
+    "repos": ["joshrotenberg/fio"],
+    "worktrees": [{ "repo": "joshrotenberg/fio", "job_id": "job-id" }],
+    "disk_mb": 1024,
+    "observed_at": 1792800000000
+  }
+}
+```
+
+Times are Unix milliseconds. Identity and CLI versions describe the process at startup.
+The reference worker refreshes checkout observations at most once a minute. Disk usage covers
+its work directory, including clones, worktrees, and caches. An unavailable measurement is
+`null`. Credential declarations remain names only, never tokens or other credential values.
+The credential names reflect the existing probes: `gh` authentication, CLI availability for
+`claude`, `codex`, and `sprite`, and configured API keys. CLI availability does not verify a
+subscription login. `FIO_WORKER_PLACE=sprite` selects Sprite placement; the Sprite installer
+sets it. Packaged Sprite workers read their commit from the deployment's `fio.commit` file.
+
+`GET /api/workers` retains `workers`, `live`, and `sprites`. Each worker adds `state` (`idle`,
+`busy`, `updating`, `offline`), `uptime_ms`, `current_jobs` (with `elapsed_ms` and the latest
+progress or status event), `history` (ten finished jobs), `recent` (done/failed counts over
+24 hours), `last_failure`, `restarts` (five restart results), and `restart_requested_at`.
+The timeout remains 90 seconds; offline workers retain their last observations and assignments,
+but uptime is unknown. Missing details from older workers are unknown. The capo's
+`list_workers` tool reads this same view. Per-worker history does not depend on the Jobs
+panel's global limit.
+
+`POST /api/workers/{id}/restart` with `{"request":true}` requests a restart and returns 202.
+It requires a live worker advertising `control_version: 1` and `details.started_at`; unsupported, unknown, or offline
+workers return 409. The request persists in SQLite. Repeating it is idempotent. This is distinct
+from the existing `{project, from, to, error?}` body, which continues recording restart results.
+
+A requested worker receives `{"job":null,"restart":true}` on its next claim, including an
+already waiting poll. The capo stops assigning it jobs. The worker waits for its running jobs
+to finish, keeps heartbeats flowing with `updating: true`, records the restart result, then
+exits 75 for the existing supervisor or service manager. Its first claim with a changed
+`details.started_at` acknowledges the restart and clears the request, independent of clock
+skew between the worker and capo. A self-update also reports `updating: true` before applying.

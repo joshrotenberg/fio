@@ -40,11 +40,50 @@ describe("Checkouts", () => {
     // A second job gets its own worktree; the base is fetched, not recloned.
     const wt2 = await c.worktree("josh/demo", "job-bbbbbbbb-2");
     expect(wt2).not.toBe(wt);
+    const observation = await c.observations();
+    expect(observation.repos).toEqual(["josh/demo"]);
+    expect(observation.worktrees).toEqual([
+      { repo: "josh/demo", job_id: "job-aaaaaaaa-1" },
+      { repo: "josh/demo", job_id: "job-bbbbbbbb-2" },
+    ]);
+    expect(observation.disk_mb).toBeGreaterThanOrEqual(0);
+    expect(await c.observations()).toBe(observation);
     await c.release("josh/demo", "job-aaaaaaaa-1");
     expect(existsSync(wt)).toBe(false);
     expect(git(c.basePath("josh/demo"), "branch", "--list", "job/job-aaaa")).toBe("");
     expect(existsSync(wt2)).toBe(true);
     await c.release("josh/demo", "job-bbbbbbbb-2");
+  });
+
+  it("captures committed and unfinished paths without ignored outputs", async () => {
+    const c = new Checkouts({ workDir: join(root, "tag-work"), urlFor: () => origin });
+    const wt = await c.worktree("josh/demo", "tag-job");
+    writeFileSync(join(wt, "README.md"), "changed\n");
+    git(wt, "add", "README.md");
+    git(
+      wt,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-q",
+      "-m",
+      "feat: change readme",
+    );
+    writeFileSync(join(wt, "staged.txt"), "staged");
+    git(wt, "add", "staged.txt");
+    writeFileSync(join(wt, "untracked file.txt"), "new");
+    writeFileSync(join(wt, ".gitignore"), "ignored.txt\n");
+    writeFileSync(join(wt, "ignored.txt"), "output");
+    expect(await c.changedFiles("josh/demo", "tag-job")).toEqual([
+      ".gitignore",
+      "README.md",
+      "staged.txt",
+      "untracked file.txt",
+    ]);
+    await c.release("josh/demo", "tag-job");
+    expect(await c.changedFiles("josh/demo", "tag-job")).toEqual([]);
   });
 
   it("serializes concurrent worktrees on one repo", async () => {

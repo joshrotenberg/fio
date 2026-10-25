@@ -28,6 +28,15 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Reactions: a thumbs up beside Reply on the last bubble of a capo reply, stored per message
   (`POST /api/messages/:id/reaction` with `{"reaction": "+1"}`, or `null` to clear). The capo
   sees a note ahead of a reply that has one, as feedback.
+- Attachments: the paperclip in the composer accepts up to four images or UTF-8 text files,
+  including messages with no text. Remove a preview before sending, or open a thumbnail or
+  file chip in the conversation. PNG, JPEG, GIF, and WebP images are limited to 5 MiB each;
+  text and source files to 256 KiB each. Uploads stay under `data/uploads` (`FIO_DATA/uploads`
+  when configured), with attachment references in SQLite. Uploads and downloads use the app's
+  authentication. Anthropic receives image and document blocks, OpenAI-compatible endpoints
+  receive image data URLs and named text blocks, and Claude Code receives images on JSON stdin
+  and text documents in its transcript. Image support depends on the selected model. Removing
+  a preview does not delete the uploaded file; uploads are kept until removed from disk.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
@@ -36,14 +45,44 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   open a pull request, merge one. Each tool call only records a proposal and shows a card;
   Confirm runs the write and notes the result in the conversation, Dismiss records the
   decline. A merge proposal pins the head it was made against, so GitHub refuses it if the
-  branch moved.
+  branch moved. Merges read the PR's mergeability fresh first, in the chat and in the watch
+  loop: a PR that conflicts or that GitHub has not computed yet never reaches the merge call.
+  In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
+  attempt, a moved head retires the merge proposal, and the GitHub status and message of a
+  failed attempt show on the Watch card and in `list_work`.
+- The dashboard's actions from the chat: confirm or dismiss a pending card by id ("yes, file
+  it"; a card is never confirmed in the reply that proposed it), answer a job's attention item,
+  cancel or retry a job (both behind a card; a retry may move to the other harness or another
+  profile), run the watch loop or show its plan, and read `health` (the capo-side checks of
+  `bb health`), the workers, a job's event stream, and jobs and tokens by harness and model
+  for a month.
+- Deeper GitHub reads from the chat: a PR's diff (whole or one file, capped), its reviews and
+  line comments beside fio's own verdicts per head, check runs and statuses on a ref beside
+  fio's own check results with the failing output, a file or directory at a ref, code search,
+  issue and PR conversation comments, closed issues and text search in `list_issues`, and
+  commits, releases, and tags.
 - The repo list from the chat: `add_repo` and `remove_repo` propose a card the same way, and
   the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
   the database is created; after that the table is the list. A worker reads the list when it
   starts, so a running worker picks up an added repo on its next restart.
+- The running build: the Environment panel shows the commit the capo runs (linked), when it
+  was deployed and from which PR, when the process started, and how many commits `main` has
+  past it, from GitHub's compare API, checked once a minute. The header shows the short
+  commit, the capo's system prompt has the same line, and the Jobs panel shows each worker's
+  commit. `scripts/deploy.sh` writes `build.json` (commit, time, `FIO_DEPLOY_PR`) into the
+  build; a checkout run with `npm start` uses `git rev-parse HEAD`; with neither it is unknown.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
   the conversation or reported by workers, grouped by status with links and check results.
+- Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
+  provider configuration and observed calls, and downloads of files under `data/outputs`.
+  Both panels fit the phone and desktop dashboard.
+- Workers: the worker count opens an inline section on wide screens and a sheet on phones.
+  It shows identity, state, current jobs and progress, capabilities, checkout usage, and recent
+  results and self-updates. Job links open reports and events. Restart when idle stops new
+  assignments and waits for running work before restarting. The capo reads the same facts
+  with `list_workers`. Older workers show unknown observations and need an upgrade for restart
+  requests.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
@@ -101,7 +140,7 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 
 | File            |                                                                   |
 | --------------- | ----------------------------------------------------------------- |
-| `fio.db`        | the conversation, the repo list, jobs, and records                |
+| `fio.db`        | the conversation, the repo list, jobs, records, and research      |
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
@@ -151,6 +190,35 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
+On the Mac, install a launchd user agent from a persistent checkout with `npm install`
+already run. Use a clean `main` checkout for self-update, rather than a job worktree. Stop
+any worker started by hand first so it does not compete with the agent:
+
+```sh
+FIO_URL=https://<capo-url> bb worker install
+bb worker status
+tail -f ~/Library/Logs/fio-worker.log
+bb worker uninstall
+```
+
+Without bb, run `scripts/install-mac-worker.sh install|uninstall|status`. Installation writes
+`~/Library/LaunchAgents/com.joshrotenberg.fio-worker.plist` and starts it in the current
+user's login session, without sudo. It starts again at login after a reboot and restarts
+after any exit, including a self-update. The Mac must be awake and the user logged in;
+the worker reconnects when the capo sleeps or the network drops.
+
+The installer saves `FIO_URL` (default `http://localhost:8080`, or the bb target), `FIO_TOKEN`
+(otherwise read from this checkout's `fio.token`, then `FIO_DATA/fio.token`), and
+`FIO_WORKER_JOBS` (default 2). It also saves the installing shell's `PATH`, the resolved Node
+executable, and absolute `FIO_DATA` and `FIO_WORK_DIR` paths, so `gh`, `claude`, `codex`, and
+toolchains remain available outside the shell. Sign those tools in before installing. Both
+stdout and stderr append to `~/Library/Logs/fio-worker.log`; set `FIO_WORKER_LOG` at install
+time to choose another path. The plist is readable only by its owner because it contains the
+token. Re-run install to replace the configuration or refresh paths after changing Node;
+changes to shell variables or the token file do not alter an installed agent. Status shows
+the PID and last exit code without printing the token, and exits 1 when the agent is not
+loaded. Uninstall stops and removes the agent, keeping logs, clones, and caches.
+
 Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
 running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
 commit the worker started from, and the checkout is on `main` with no local changes and
@@ -183,17 +251,80 @@ and conflicts mid at medium, marking ready and merging cheap at low, research mi
 to models per harness (claude-code: haiku, sonnet, opus; codex: the configured model with the
 effort setting, or `FIO_CODEX_MODELS="strong=...,mid=...,cheap=..."`). A job's input can
 override the profile, a retry after a failure moves one step up, and the Jobs panel shows it. Every job ends in the same report: done, next, blockers, decisions, snippet,
-and attention items (questions, approvals, choices) answered in the Jobs panel.
+and attention items (questions, approvals, choices) answered in the Jobs panel. An item can
+name one option as `recommended`, shown as the primary button.
 
 ## Records and memory
 
-Everything fio keeps is one table with a full-text index: notes and research it writes
-(`write_note`, also saved as Markdown under `data/outputs/notes`), every job's report, the
-conversation's messages, and summaries. The capo searches it as a tool, and before each turn
-the person's message is searched so related records land in the prompt. When the conversation
-outgrows the context window, a summary of the earlier part is kept as a record and shown to
-the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
-messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+Everything fio keeps is one table with a full-text index: notes it writes (`write_note`, also
+saved as Markdown under `data/outputs/notes`), the current revision of each research document,
+every job's report, the conversation's messages, and summaries. The capo searches it as a tool,
+and before each turn the person's message is searched so related records land in the prompt.
+When the conversation outgrows the context window, a summary of the earlier part is kept as a
+record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20)
+newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
+do the same.
+
+Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
+a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
+`write_note` with `kind: "research"` creates a document, or adds a revision when the name
+exists; the title is the question. Only the current revision is in the records index, so
+search and retrieval see one entry per question. Issue and PR references in a revision join
+its links. `list_research`, `get_research`, `set_research_status`, and `link_research` are
+the capo's tools; `GET /api/research` (with `status`, `project`, and `q`) and
+`GET /api/research/:name` (with every revision) serve the same. Each document is mirrored as
+`data/outputs/research/<name>.md` (a header with the question, status, links, and revision
+list, then the current text) and `data/outputs/research/<name>/<n>.md` per revision. Research
+records written before documents existed become documents with one revision each on startup.
+The research job, the Home view, and promotion are not built yet.
+
+Tags share one vocabulary across records, conversation messages, jobs, watch work and proposals,
+pending actions, and mirrored GitHub issues and PRs. Existing rows are indexed on startup once;
+SQLite captures subsequent writes durably. Deterministic tags use namespaces: `repo:owner/name`,
+`kind:research`, `harness:codex`, `tier:cheap`, `model:...`, `label:...`, `file:src/server/tags.ts`,
+and `dir:src/server`. Workers collect changed paths before releasing a job's worktree. Manual
+tags survive automatic updates. Record APIs expose canonical tags; the legacy `records.tags`
+column retains tags supplied by the caller.
+
+A background topic subagent processes one item at a time with the `tag_topics` cheap/low
+profile. It sees the existing vocabulary, including aliases and descriptions, before adding
+new topics. `FIO_TAG_MODEL` overrides the classifier model on the capo's provider. Providers
+with a tier map use its cheap model; OpenAI-compatible and local endpoints otherwise use
+their configured model, so set `FIO_TAG_MODEL` to select a cheaper classifier there. Calls
+have a 30-second timeout and three persisted attempts with backoff. Failures leave writes
+and chat available; `list_tags` reports pending work and errors, and `retry_tagging` retries
+after a provider problem is fixed. A response for an older revision is discarded.
+
+The home filter bar selects tags alongside repo and kind. An item chip opens its tag view:
+canonical description, aliases, weighted neighbors, and stored items grouped by kind. Exact
+queries require every selected tag. Expansion includes items up to three graph hops away,
+ranked by direct tag matches, edge weight, and recency. Co-occurrence weights count distinct
+shared items, and explicit relations such as `elixir` under `beam` add edges in both query
+directions. The graph is computed from current assignments so updates, deletes, and merges
+do not leave stale counts. GitHub mirrors retain items after they leave the dashboard.
+
+The capo has `search_by_tags(tags, expand)`, `list_tags`, `tag_item`, `merge_tags`, `rename_tag`,
+`describe_tag`, and `relate_tags`. Merges retain the old names as aliases; model suggestions
+appear in `list_tags` and do not merge tags automatically. Retrieval before each chat turn
+combines full-text results with graph results for tags or aliases mentioned in the message.
+`GET /api/tags?tags=sprites,elixir&expand=1` returns the vocabulary, neighbors, ranked items,
+and pending/error counts. The `tags` parameter also accepts a JSON array for names containing
+commas. Item keys have the form `record:<id>`, `message:<id>`, `job:<id>`, `work:<id>`,
+`action:<id>`, `issue:owner/name#N`, or `pr:owner/name#N`.
+
+Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note` and
+the research mirror, with their relative path, size, update time, and download link. `GET
+/api/outputs` returns `outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and
+`download_url`. Downloads use the app's existing authentication and cannot follow symlinks or
+leave that directory. An absent directory is an empty list. The panel refreshes with the
+dashboard.
+
+Connectors reads `GET /api/status`. GitHub identity and scopes are cached for one minute;
+`?refresh=1` refreshes them. Scopes are shown as not reported when GitHub omits the OAuth
+scope header, including for fine-grained tokens. Provider `last_call_at`, `last_latency_ms`,
+and `last_error` describe the latest completed call made by this process, including streams
+and structured requests. A successful call clears its error. Observations reset on restart;
+configuration alone does not indicate reachability, and no model calls are made to probe it.
 
 ## Places
 
@@ -263,6 +394,7 @@ src/server     Hono app, SQLite store, GitHub client, tools, prompts
 src/client     React PWA: App shell, Chat, Panels
 src/worker     the worker loop and the job kinds (shell, claude-code, subagent)
 test           Vitest, with fakes for the provider and GitHub; no model calls
+e2e            the screenshot server, its fixture, and the Playwright screens
 skills         work-style rules every agent job gets
 scripts        deploy.sh and install.sh for a Fly Sprite
 bb.edn         babashka tasks for develop, deploy, observe, data, and auth
@@ -304,3 +436,45 @@ Mac points at it with `FIO_URL=https://<url> FIO_TOKEN=<token> npm run worker`.
 
 Actions minutes on this private repo are limited, so checks run locally: `lefthook.yml` runs
 `npm run check` and `npm run build` before every push.
+
+## Screenshots
+
+`docs/screenshots` holds the dashboard drawn from fixed data, so a PR can show what a change
+does to it and a design review can run again later. `bb screenshots` builds the client, starts
+`e2e/server.ts` (the real server on a temporary database seeded from `e2e/fixture.ts`, a fixture
+GitHub, no model calls, the clock at 2026-10-24 15:00 UTC), and rewrites only the images that
+changed. `bb screenshots-check` reports differences without writing. Both install Playwright's
+Chromium first when it is missing.
+
+There is one folder per size: `phone` and `phone-dark` (390x844), `tablet` (820x1180), and
+`desktop` (1440x900, chat open). Each has `home`, then `home-1`, `home-2`, ... one screen at a
+time down the dashboard (it scrolls inside `main`, so a full-page capture would show one
+screen), `chat`, `filter-<kind>` for each kind chip, and `filter-repo` for one repo. When the
+dashboard gets shorter, delete the folder and retake it, since an unused `home-N` is not
+removed.
+
+## Release pull requests
+
+Generated release PRs have `kind: release` and parsed release metadata in `repo_dashboard`
+and `/api/repos`. fio detects `release-plz-*`, `release-please--*`, and
+`changeset-release/*` branches, and bodies identifying those generators. Ordinary PRs with
+release-bearing changes, including `BREAKING CHANGE:` footers, retain their existing rule.
+`FIO_RELEASE_PRS` accepts a JSON object of per-repo overrides: for example,
+`{"owner/repo":{"branches":["ship/"]},"owner/manual":false}` adds a branch prefix for one
+repo and disables detection for another. Prefixes augment the known tool patterns.
+
+Releases have their own dashboard section and per-repo groups in Repos and Changes. They
+show per-package versions, changelog entries, shipped PRs, CI and semver results, and approved
+PRs waiting to merge. Metadata that cannot be fetched is shown as incomplete. A cheap
+`check_release` job verifies the bump against commits since each package's previous tag,
+changelog coverage of merged PRs, and CI and configured semver checks. Without CI it runs
+the repository's checks. Its verdict is tied to both the head and base commits.
+
+Release PRs receive no code review or conflict-fixing job. Failed checks or conflicts need
+regeneration by the release tool. Release merges always require confirmation, including on
+private repos. The confirmation re-reads the release and refuses a changed head, base, check
+state, or pending-work list. Approved PRs must merge first so the release tool can regenerate
+the release. Superseded release proposals become stale. After a merge made by fio or discovered in Changes, fio records
+that publication is pending, then checks for GitHub releases each minute and notes the
+published versions and tags with links when they appear. Pending publication checks survive
+a restart.

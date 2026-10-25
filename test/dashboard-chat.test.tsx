@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/client/App.tsx";
 import { Chat } from "../src/client/components/Chat.tsx";
 import { DISCUSS_PROMPT } from "../src/client/lib/discussion.ts";
-import { type ChatRequest, ItemContext, Message } from "../src/shared/schema.ts";
+import { type ChatRequest, ItemContext, Message, Status } from "../src/shared/schema.ts";
 import { actions, dashboard, jobs, watch } from "./dashboard-fixtures.ts";
 
 let root: Root;
@@ -98,10 +98,30 @@ beforeEach(() => {
           }),
         );
       if (path === "/api/status")
+        return Response.json(
+          Status.parse({
+            turn: null,
+            capo: { provider: "fake", model: "fake-1", tools: true },
+            providers: [{ id: "fake", model: "fake-1", configured: true, last_latency_ms: 12 }],
+            github: { configured: true, login: "josh", scopes: ["repo"] },
+            repos: ["josh/fio"],
+            messages: 0,
+            context_tokens: 0,
+          }),
+        );
+      if (path === "/api/outputs")
         return Response.json({
-          turn: null,
-          capo: { provider: "fake", model: "fake-1", tools: true },
+          outputs: [
+            {
+              path: "notes/decision.md",
+              bytes: 42,
+              updated_at: Date.now(),
+              download_url: "/api/outputs/download?path=notes%2Fdecision.md",
+            },
+          ],
+          error: null,
         });
+      if (path.startsWith("/api/records")) return Response.json({ records: [], total: 0 });
       if (path === "/api/repos") return Response.json(dashboard);
       if (path.startsWith("/api/jobs")) return Response.json(jobs);
       if (path === "/api/watch") return Response.json(watch);
@@ -121,6 +141,26 @@ afterEach(async () => {
 });
 
 describe("dashboard discussions", () => {
+  it("loads connectors and output downloads into the dashboard details", async () => {
+    await act(async () => root.render(<App />));
+    await flush();
+    await click(
+      Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.startsWith("Details:"),
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain("Connectors");
+    expect(container.textContent).toContain("Login: josh");
+    expect(container.textContent).toContain("Scopes: repo");
+    expect(container.textContent).toContain("12 ms");
+    expect(container.textContent).toContain("Outputs");
+    expect(container.querySelector("a[download]")?.getAttribute("href")).toBe(
+      "/api/outputs/download?path=notes%2Fdecision.md",
+    );
+    expect(fetch).toHaveBeenCalledWith("/api/outputs", expect.anything());
+  });
+
   it("keeps a failed request's context available for a retry", async () => {
     reject = true;
     await act(async () => root.render(<App />));
@@ -146,12 +186,34 @@ describe("dashboard discussions", () => {
   it("starts a context turn from every item icon and opens the chat pane", async () => {
     await act(async () => root.render(<App />));
     await flush();
+    // The note from a job (a discuss item with nothing to choose) starts folded away.
+    await click(
+      Array.from(container.querySelectorAll("main button")).find((b) =>
+        b.textContent?.startsWith("Show notes from jobs"),
+      ),
+    );
+    await flush();
     const icons = Array.from(
       container.querySelectorAll('main button[aria-label="Chat about this"]'),
     );
-    // Four attention items, two writes, a failed job, a proposal, a PR and running job,
-    // the repository and its PR, then a completed write and job.
-    expect(icons).toHaveLength(14);
+    // Four attention items; one card for josh/fio#3 (the waiting write, with the failed write
+    // and the failed job as lines under it); a proposal; a PR and running job; the repository
+    // and its PR; then a completed write and job.
+    expect(icons).toHaveLength(12);
+    const text = container.querySelector("main")?.textContent ?? "";
+    expect(text).toContain("comment failed, just now: 403 denied");
+    expect(text).toContain("codex failed, just now: failed command");
+    // The health line counts the failed write with the failed job, as the cards do.
+    expect(text).toContain("2 failed today");
+    expect(
+      Array.from(container.querySelectorAll("main button")).filter((b) => b.textContent === "Done"),
+    ).toHaveLength(4);
+    // The choice recommends B: it is the one primary answer, ahead of A in its row.
+    const primary = Array.from(container.querySelectorAll("main button.bg-accent")).filter(
+      (b) => b.textContent === "B",
+    );
+    expect(primary).toHaveLength(1);
+    expect(primary[0]?.nextElementSibling?.textContent).toBe("A");
     for (const icon of icons) {
       await click(icon);
       await flush();
@@ -159,7 +221,7 @@ describe("dashboard discussions", () => {
         true,
       );
     }
-    expect(requests).toHaveLength(14);
+    expect(requests).toHaveLength(12);
     for (const request of requests) {
       expect(request.text).toBe(DISCUSS_PROMPT);
       expect(ItemContext.safeParse(request.context).success).toBe(true);
@@ -177,7 +239,7 @@ describe("dashboard discussions", () => {
       "Which approach?",
     ])
       expect(contexts).toContain(text);
-    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+    expect(container.querySelectorAll("details summary")).toHaveLength(12);
     expect(
       container.querySelector('details a[href="https://github.com/josh/fio/pull/7"]'),
     ).not.toBeNull();
@@ -195,7 +257,7 @@ describe("dashboard discussions", () => {
     // Stored snapshots are rendered again after remounting the chat.
     await act(async () => root.render(<Chat />));
     await flush();
-    expect(container.querySelectorAll("details summary")).toHaveLength(14);
+    expect(container.querySelectorAll("details summary")).toHaveLength(12);
   });
 
   it("queues clicks during a running turn and preserves the composer's draft", async () => {

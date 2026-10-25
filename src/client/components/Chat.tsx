@@ -1,4 +1,14 @@
-import { ArrowDown, ArrowUp, Reply, Square, ThumbsUp, Wrench, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  FileText,
+  Paperclip,
+  Reply,
+  Square,
+  ThumbsUp,
+  Wrench,
+  X,
+} from "lucide-react";
 import {
   type ReactElement,
   type ReactNode,
@@ -8,6 +18,12 @@ import {
   useState,
 } from "react";
 import Markdown from "react-markdown";
+import {
+  ATTACHMENT_ACCEPT,
+  type Attachment,
+  attachmentUrl,
+  MAX_ATTACHMENTS,
+} from "../../shared/attachments.ts";
 import { splitBubbles } from "../../shared/bubbles.ts";
 import {
   type ChatEvent,
@@ -19,6 +35,7 @@ import {
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
+import { TagChips } from "./Tags.tsx";
 
 type Activity = {
   id: string;
@@ -28,6 +45,7 @@ type Activity = {
   error: boolean;
 };
 type Proposal = {
+  tags?: string[];
   id: string;
   kind: string;
   summary: string;
@@ -59,6 +77,10 @@ export function Chat({
   const [activity, setActivity] = useState<Activity[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const uploadingRef = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -146,7 +168,14 @@ export function Chat({
             ? p
             : [
                 ...p,
-                { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
+                {
+                  id: e.id,
+                  kind: e.kind,
+                  summary: e.summary,
+                  input: e.input,
+                  tags: e.tags,
+                  status: "proposed",
+                },
               ],
         );
         break;
@@ -196,13 +225,21 @@ export function Chat({
     onTurnEnd?.();
   };
 
-  const send = async (request: ChatRequest = { text: input.trim(), reply_to: replyTo?.id }) => {
+  const send = async (
+    request: ChatRequest = {
+      text: input.trim(),
+      reply_to: replyTo?.id,
+      ...(attachments.length ? { attachments: attachments.map((a) => a.id) } : {}),
+    },
+  ) => {
     const { text } = request;
-    if (!text || busyRef.current) return false;
+    if ((!text && !request.attachments?.length) || busyRef.current || uploadingRef.current)
+      return false;
     busyRef.current = true;
     if (!request.context) {
       setInput("");
       setReplyTo(null);
+      setAttachments([]);
     }
     setError("");
     setFailedDiscussion(undefined);
@@ -211,17 +248,28 @@ export function Chat({
     stopped.current = false;
     abort.current = new AbortController();
     let retry = false;
+    let accepted = false;
+    const restore = () => {
+      if (request.context || accepted) return;
+      setInput(text);
+      setReplyTo(replyTo);
+      setAttachments(attachments);
+    };
     try {
-      await streamChat(request, onEvent, abort.current.signal);
+      await streamChat(
+        request,
+        (event) => {
+          if (event.type === "user") accepted = true;
+          onEvent(event);
+        },
+        abort.current.signal,
+      );
     } catch (e) {
       if (e instanceof Dropped || e instanceof TurnRunning) {
         // The turn carries on without us; pick it up again.
         if (e instanceof TurnRunning) {
           if (request.context) retry = true;
-          else {
-            setInput(text);
-            setReplyTo(replyTo);
-          }
+          else restore();
         }
         setReconnecting(e instanceof Dropped);
         try {
@@ -230,6 +278,7 @@ export function Chat({
           if (!stopped.current) setError(err instanceof Error ? err.message : String(err));
         }
       } else if (!stopped.current) {
+        restore();
         setError(e instanceof Error ? e.message : String(e));
         setFailedDiscussion(request.context);
       }
@@ -242,13 +291,14 @@ export function Chat({
   const sendingDiscussion = useRef<ItemContext | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: send uses the current render; only a new item or an idle chat triggers it
   useEffect(() => {
-    if (!discussion || !loaded || busy || busyRef.current || sendingDiscussion.current) return;
+    if (!discussion || !loaded || busy || uploading || busyRef.current || sendingDiscussion.current)
+      return;
     sendingDiscussion.current = discussion;
     void send({ text: DISCUSS_PROMPT, context: discussion }).then((consumed) => {
       sendingDiscussion.current = undefined;
       if (consumed) onDiscussed?.();
     });
-  }, [discussion, loaded, busy]);
+  }, [discussion, loaded, busy, uploading]);
 
   const stop = () => {
     stopped.current = true;
@@ -299,6 +349,29 @@ export function Chat({
       set(m.reaction);
       setError(e instanceof Error ? e.message : String(e));
     });
+  };
+
+  const upload = async (files: File[]) => {
+    if (uploadingRef.current || busyRef.current) return;
+    if (attachments.length + files.length > MAX_ATTACHMENTS) {
+      setError(`Attach up to ${MAX_ATTACHMENTS} files per message.`);
+      return;
+    }
+    uploadingRef.current = true;
+    setUploading(true);
+    setError("");
+    try {
+      for (const file of files) {
+        const { attachment } = await api.upload(file);
+        setAttachments((all) => [...all, attachment]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
+      box.current?.focus();
+    }
   };
 
   return (
@@ -388,6 +461,35 @@ export function Chat({
         }}
         className="border-t border-line bg-paper px-4 pt-2 pb-[max(10px,env(safe-area-inset-bottom))]"
       >
+        {attachments.length > 0 && (
+          <fieldset
+            className="mx-auto mb-2 flex max-w-2xl flex-wrap gap-2"
+            aria-label="Attachments"
+          >
+            {attachments.map((attachment) => (
+              <div
+                key={attachment.id}
+                className="flex min-w-0 items-center gap-1 rounded-lg border border-line bg-card p-1"
+              >
+                <AttachmentView attachment={attachment} compact />
+                <button
+                  type="button"
+                  aria-label={`Remove ${attachment.name}`}
+                  disabled={uploading || busy}
+                  onClick={() => setAttachments((all) => all.filter((a) => a.id !== attachment.id))}
+                  className="shrink-0 rounded-full p-1 text-muted hover:bg-panel disabled:opacity-40"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </fieldset>
+        )}
+        {uploading && (
+          <p role="status" className="mx-auto mb-2 max-w-2xl text-xs text-muted">
+            Uploading attachments…
+          </p>
+        )}
         {replyTo && (
           <div className="mx-auto mb-2 flex max-w-2xl items-center gap-2 text-xs text-muted">
             <Reply size={12} className="shrink-0" />
@@ -405,6 +507,28 @@ export function Chat({
           </div>
         )}
         <div className="mx-auto flex max-w-2xl items-end gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            accept={ATTACHMENT_ACCEPT}
+            className="hidden"
+            aria-label="Choose attachments"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              void upload(files);
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Attach files"
+            disabled={busy || uploading || attachments.length >= MAX_ATTACHMENTS}
+            onClick={() => fileInput.current?.click()}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-line text-muted disabled:opacity-40"
+          >
+            <Paperclip size={18} />
+          </button>
           <textarea
             ref={box}
             value={input}
@@ -438,7 +562,7 @@ export function Chat({
           ) : (
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={uploading || (!input.trim() && !attachments.length)}
               aria-label="Send"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white disabled:opacity-40"
             >
@@ -524,11 +648,67 @@ function MessageView({
         );
         first = false;
       });
+    } else if (p.type === "image" || p.type === "document") {
+      items.push(
+        <Bubble
+          key={key}
+          from={message.role}
+          id={first ? `message-${message.id}` : undefined}
+          quote={first && message.reply_to ? { id: message.reply_to, message: quoted } : undefined}
+          context={first ? message.context : undefined}
+          onReply={() => onReply(message)}
+        >
+          <AttachmentView attachment={p} />
+        </Bubble>,
+      );
+      first = false;
     } else if (p.type === "tool_call") {
       items.push(<ActivityLine key={key} name={p.name} input={p.input} done error={false} />);
     }
   });
-  return <>{items}</>;
+  return (
+    <>
+      {items}
+      <TagChips tags={message.tags} />
+    </>
+  );
+}
+
+function AttachmentView({
+  attachment,
+  compact = false,
+}: {
+  attachment: Attachment;
+  compact?: boolean;
+}) {
+  return (
+    <a
+      href={attachmentUrl(attachment.id)}
+      target="_blank"
+      rel="noreferrer"
+      className="flex min-w-0 flex-col gap-1 text-sm underline"
+    >
+      {attachment.type === "image" ? (
+        <img
+          src={attachmentUrl(attachment.id)}
+          alt={attachment.name}
+          className={
+            compact
+              ? "h-16 max-w-32 rounded object-contain"
+              : "max-h-64 max-w-full rounded object-contain"
+          }
+        />
+      ) : (
+        <span className="flex items-center gap-2">
+          <FileText size={16} className="shrink-0" />
+          <span className="max-w-48 truncate">{attachment.name}</span>
+        </span>
+      )}
+      {attachment.type === "image" && (
+        <span className="max-w-48 truncate text-xs">{attachment.name}</span>
+      )}
+    </a>
+  );
 }
 
 /**
@@ -678,6 +858,7 @@ export function ProposalCard({
         {proposal.kind.replaceAll("_", " ")}
       </p>
       <p className="font-medium">{proposal.summary}</p>
+      <TagChips tags={proposal.tags} />
       {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body}</p>}
       {proposal.status === "proposed" ? (
         <div className="mt-2 flex gap-2">

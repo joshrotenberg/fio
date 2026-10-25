@@ -1,12 +1,15 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Change, Changes } from "../../shared/changes.ts";
-import type { Dashboard, ItemContext, RepoStatus, Status } from "../../shared/schema.ts";
+import type { Outputs } from "../../shared/outputs.ts";
+import type { Build, Dashboard, ItemContext, RepoStatus, Status } from "../../shared/schema.ts";
 import type { JobsView, WatchView } from "../lib/api.ts";
 import { pullContext, repoContext } from "../lib/discussion.ts";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
+import { ReleaseDetails } from "./ReleaseDetails.tsx";
+import { TagChips } from "./Tags.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
 /** Facts about the running environment and conversation. */
@@ -24,11 +27,15 @@ export function EnvironmentPanels({ status }: { status: Status | null }) {
                 status.github.login ?? (status.github.configured ? "token set" : "not configured"),
               ],
               ["Repos", String(status.repos.length)],
+              ...buildRows(status.build),
             ]}
           />
         ) : (
           <Muted>Loading</Muted>
         )}
+      </Panel>
+      <Panel title="Connectors">
+        {status ? <ConnectorsPanel status={status} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel title="Context">
         {status ? (
@@ -63,6 +70,7 @@ export function ActivityPanels({
   status,
   dashboard,
   changes,
+  outputs,
   jobs,
   watch,
   onRefresh,
@@ -71,6 +79,7 @@ export function ActivityPanels({
   status: Status | null;
   dashboard: Dashboard | null;
   changes: Changes | null;
+  outputs?: Outputs | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   onRefresh: () => void;
@@ -95,6 +104,9 @@ export function ActivityPanels({
       </Panel>
       <Panel title="Records">
         {status ? <RecordsPanel total={status.records} /> : <Muted>Loading</Muted>}
+      </Panel>
+      <Panel title="Outputs">
+        {outputs ? <OutputsPanel view={outputs} /> : <Muted>Loading</Muted>}
       </Panel>
       <Panel
         title="Changes"
@@ -131,6 +143,65 @@ export function ActivityPanels({
   );
 }
 
+export function ConnectorsPanel({ status }: { status: Status }) {
+  const github = status.github;
+  return (
+    <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
+      <div>
+        <h3 className="font-medium">GitHub</h3>
+        <p>{github.configured ? "Token configured" : "Not configured"}</p>
+        <p className="text-muted">Login: {github.login ?? "unknown"}</p>
+        <p className="text-muted">
+          Scopes:{" "}
+          {github.scopes == null ? "not reported" : github.scopes.join(", ") || "none reported"}
+        </p>
+        {github.error && <p className="text-bad">Last error: {github.error}</p>}
+      </div>
+      {status.providers.map((p) => (
+        <div key={p.id}>
+          <h3 className="font-medium">{p.id}</h3>
+          <p>
+            {p.configured ? "Configured" : "Not configured"}
+            {p.model ? ` / ${p.model}` : ""}
+          </p>
+          <p className="text-muted">
+            Last call: {p.last_call_at == null ? "none observed" : relativeTime(p.last_call_at)}
+          </p>
+          <p className="text-muted">
+            Last latency: {p.last_latency_ms == null ? "not measured" : `${p.last_latency_ms} ms`}
+          </p>
+          <p className={p.last_error ? "text-bad" : "text-muted"}>
+            Last error: {p.last_error ?? "none recorded"}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function OutputsPanel({ view }: { view: Outputs }) {
+  return (
+    <div className="space-y-2 text-sm">
+      {view.error && <p className="text-bad [overflow-wrap:anywhere]">{view.error}</p>}
+      {!view.outputs.length && !view.error && <Muted>No outputs yet</Muted>}
+      {view.outputs.map((file) => (
+        <div key={file.path} className="min-w-0">
+          <a
+            href={file.download_url}
+            download
+            className="text-brand hover:underline [overflow-wrap:anywhere]"
+          >
+            {file.path}
+          </a>
+          <p className="text-xs text-muted">
+            {file.bytes.toLocaleString()} bytes · {relativeTime(file.updated_at)}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ChangesPanel({ view }: { view: Changes }) {
   const groups: [Change["state"], string][] = [
     ["draft", "Draft"],
@@ -144,8 +215,28 @@ export function ChangesPanel({ view }: { view: Changes }) {
     <div className="flex flex-col gap-2">
       {view.error && <p className="text-xs text-wait">Refresh unavailable: {view.error}</p>}
       {!view.changes.length && <Muted>No changes referenced yet</Muted>}
+      {[...new Set(view.changes.filter((c) => c.release).map((c) => c.repo))].map((repo) => (
+        <div key={repo} className="space-y-2">
+          <h3 className="text-xs font-medium text-muted">Releases · {repo}</h3>
+          {view.changes
+            .filter((c) => c.release && c.repo === repo)
+            .map((c) => (
+              <div key={c.ref}>
+                <a
+                  href={c.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs hover:underline"
+                >
+                  {repo}#{c.number} {c.title} · {c.state} · {CHECK_LABELS[c.checks]}
+                </a>
+                {c.release && <ReleaseDetails release={c.release} repo={repo} />}
+              </div>
+            ))}
+        </div>
+      ))}
       {groups.map(([state, label]) => {
-        const changes = view.changes.filter((c) => c.state === state);
+        const changes = view.changes.filter((c) => c.state === state && !c.release);
         if (!changes.length) return null;
         return (
           <div key={state} className="flex flex-col gap-1">
@@ -234,28 +325,60 @@ function Repo({
       {open && (
         <div className="ml-4 flex flex-col gap-1 py-1">
           {repo.pulls.length === 0 && <Muted>No open pull requests</Muted>}
-          {repo.pulls.map((p) => (
-            <div key={p.number} className="flex items-center gap-2 text-xs">
-              {onDiscuss ? (
-                <ChatAbout onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}>
-                  <CheckDot state={p.checks} />
-                </ChatAbout>
-              ) : (
-                <CheckDot state={p.checks} />
-              )}
-              <a
-                href={p.url}
-                target="_blank"
-                rel="noreferrer"
-                className="min-w-0 truncate hover:underline"
-              >
-                <span className="truncate">
-                  #{p.number} {p.title}
-                </span>
-              </a>
-              {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
+          {repo.pulls.some((p) => p.release) && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-medium text-muted">Releases</h3>
+              {repo.pulls
+                .filter((p) => p.release)
+                .map((p) => (
+                  <div key={p.number}>
+                    <div className="flex items-center gap-2 text-xs">
+                      {onDiscuss && (
+                        <ChatAbout
+                          onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}
+                        >
+                          <CheckDot state={p.checks} />
+                        </ChatAbout>
+                      )}
+                      <a href={p.url} target="_blank" rel="noreferrer" className="hover:underline">
+                        #{p.number} {p.title}
+                      </a>
+                    </div>
+                    <TagChips tags={p.tags} />
+                    {p.release && (
+                      <ReleaseDetails release={p.release} repo={`${repo.owner}/${repo.name}`} />
+                    )}
+                  </div>
+                ))}
             </div>
-          ))}
+          )}
+          {repo.pulls
+            .filter((p) => !p.release)
+            .map((p) => (
+              <div key={p.number} className="flex items-center gap-2 text-xs">
+                {onDiscuss ? (
+                  <ChatAbout
+                    onClick={() => onDiscuss(pullContext(`${repo.owner}/${repo.name}`, p))}
+                  >
+                    <CheckDot state={p.checks} />
+                  </ChatAbout>
+                ) : (
+                  <CheckDot state={p.checks} />
+                )}
+                <a
+                  href={p.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-w-0 truncate hover:underline"
+                >
+                  <span className="truncate">
+                    #{p.number} {p.title}
+                  </span>
+                </a>
+                <TagChips tags={p.tags} />
+                {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
+              </div>
+            ))}
           <span className="text-xs text-muted">
             {repo.default_branch} · pushed {relativeTime(Date.parse(repo.pushed_at))}
           </span>
@@ -324,7 +447,53 @@ export function Panel({
   );
 }
 
-function Rows({ rows }: { rows: [string, string][] }) {
+export function commitUrl(b: Pick<Build, "repo">, sha: string): string {
+  return `https://github.com/${b.repo}/commit/${sha}`;
+}
+
+/** The commit the capo runs, when it was deployed and started, and whether main moved past it. */
+function buildRows(b: Build | null): [string, ReactNode][] {
+  if (!b) return [];
+  const link = (href: string, text: string) => (
+    <a href={href} target="_blank" rel="noreferrer" className="hover:underline">
+      {text}
+    </a>
+  );
+  const deployed =
+    b.source === "deploy" && b.deployed_at ? (
+      <>
+        {relativeTime(b.deployed_at)}
+        {b.pr ? (
+          <>
+            {" from "}
+            {link(`https://github.com/${b.repo}/pull/${b.pr}`, `#${b.pr}`)}
+          </>
+        ) : null}
+      </>
+    ) : b.source === "checkout" ? (
+      "run from a checkout"
+    ) : (
+      "unknown"
+    );
+  const behind =
+    b.behind === null ? (
+      "unknown"
+    ) : b.behind === 0 ? (
+      "up to date"
+    ) : (
+      <span className="text-wait">
+        {b.behind} commit{b.behind === 1 ? "" : "s"} ahead
+      </span>
+    );
+  return [
+    ["Commit", b.commit ? link(commitUrl(b, b.commit), b.commit.slice(0, 7)) : "unknown"],
+    ["Deployed", deployed],
+    ["Started", relativeTime(b.started_at)],
+    [b.branch, behind],
+  ];
+}
+
+function Rows({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
       {rows.map(([k, v]) => (

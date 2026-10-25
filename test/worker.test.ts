@@ -22,7 +22,9 @@ const echo: JobKind = {
       blockers: "",
       decisions: "",
       snippet: String(input.what),
-      attention: input.ask ? [{ kind: "approval", text: "ok?", options: ["yes", "no"] }] : [],
+      attention: input.ask
+        ? [{ kind: "approval", text: "ok?", options: ["yes", "no"], recommended: "yes" }]
+        : [],
     };
   },
 };
@@ -98,6 +100,7 @@ describe("runWorker", () => {
     expect(ja?.result?.attention[0]).toMatchObject({
       kind: "approval",
       id: `${a.id.slice(0, 8)}-1`,
+      recommended: "yes",
       answer: null,
     });
     expect(jobs.eventsOf(a.id).map((e) => e.text)).toEqual(["echoing hi"]);
@@ -205,7 +208,11 @@ describe("worktrees per job", () => {
     jobs.enqueue({ project: "x", kind: "look", input: { repo: "other/repo" }, needs: {} });
     await runWorker(
       { ...cfg, repos: ["josh/fio"] },
-      { kinds: [kind], fetch, checkouts },
+      {
+        kinds: [kind],
+        fetch,
+        checkouts: { ...checkouts, changedFiles: async () => ["src/changed.ts"] },
+      },
       { stopWhenIdle: true },
     );
     expect(seen[0]).toEqual({
@@ -216,6 +223,8 @@ describe("worktrees per job", () => {
       ["josh/fio", ok.id, false],
       ["josh/fio", bad.id, true],
     ]);
+    expect(jobs.get(ok.id)?.result?.artifacts.files).toEqual(["src/changed.ts"]);
+    expect(jobs.get(ok.id)?.tags).toContain("dir:src");
     expect(jobs.get(bad.id)?.status).toBe("failed");
     expect(jobs.list({ status: "failed" }).map((j) => j.error)).toContain(
       "repo other/repo is not one this worker handles",
@@ -362,5 +371,64 @@ describe("repo list refresh", () => {
     expect(calls).toBeGreaterThan(0);
     expect(jobs.get(j.id)?.status).toBe("done");
     expect(log).toContain("now handling josh/adrs");
+  });
+});
+
+describe("worker restart requests", () => {
+  it("stops claiming, keeps checking in, and waits for work to finish before restarting", async () => {
+    const { jobs, cfg, fetch, checkouts } = harness();
+    let release!: () => void;
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: JobKind = {
+      name: "slow",
+      async run() {
+        started();
+        await held;
+        return {
+          done: "finished",
+          next: "",
+          blockers: "",
+          decisions: "",
+          snippet: "",
+          attention: [],
+        };
+      },
+    };
+    const job = jobs.enqueue({ project: "p", kind: "slow", input: {}, needs: {} });
+    let restarting = false;
+    let returned = false;
+    const run = runWorker(
+      { ...cfg, maxJobs: 1, heartbeatMs: 10, details: { started_at: Date.now() - 1000 } },
+      {
+        kinds: [slow],
+        fetch,
+        checkouts,
+        onRestart: () => {
+          restarting = true;
+        },
+      },
+      { stopWhenIdle: true },
+    ).then((n) => {
+      returned = true;
+      return n;
+    });
+    await began;
+    jobs.requestRestart(cfg.id);
+    const queued = jobs.enqueue({ project: "p", kind: "slow", input: {}, needs: {} });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(restarting).toBe(true);
+    expect(returned).toBe(false);
+    expect(jobs.workers()[0]?.updating).toBe(true);
+    expect(jobs.workers()[0]?.last_seen).toBeGreaterThan(jobs.restartRequested(cfg.id) ?? 0);
+    release();
+    expect(await run).toBe(1);
+    expect(jobs.get(job.id)?.status).toBe("done");
+    expect(jobs.get(queued.id)?.status).toBe("queued");
   });
 });

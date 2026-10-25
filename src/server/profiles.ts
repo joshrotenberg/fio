@@ -7,6 +7,7 @@ import { EFFORTS, type Effort, type Profile, TIERS, type Tier } from "../shared/
  */
 export const PROFILES: Record<string, Profile> = {
   implement_issue: { tier: "strong", effort: "high" },
+  check_release: { tier: "cheap", effort: "low" },
   review_pr: { tier: "strong", effort: "high" },
   address_review: { tier: "mid", effort: "medium" },
   fix_checks: { tier: "mid", effort: "medium" },
@@ -14,6 +15,7 @@ export const PROFILES: Record<string, Profile> = {
   ready_pr: { tier: "cheap", effort: "low" },
   merge_pr: { tier: "cheap", effort: "low" },
   subagent: { tier: "mid", effort: "medium" },
+  tag_topics: { tier: "cheap", effort: "low" },
   self_review: { tier: "mid", effort: "medium" },
   default: { tier: "mid", effort: "medium" },
 };

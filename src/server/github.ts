@@ -1,12 +1,20 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckState, Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
+import type {
+  CheckState,
+  Dashboard,
+  GitHubIdentity,
+  PullSummary,
+  RepoStatus,
+} from "../shared/schema.ts";
+import { classifyRelease, enrichRelease, pendingReleases, releaseOverrides } from "./releases.ts";
 
 /** What the app needs from GitHub. Tests fake this; `GitHubApi` is the real one. */
 export interface GitHub {
   readonly configured: boolean;
   login(): Promise<string | null>;
+  identity?(): Promise<GitHubIdentity>;
   dashboard(repos: string[]): Promise<RepoStatus[]>;
   rest<T = unknown>(path: string, params?: Record<string, string | number>): Promise<T>;
   /** A write: POST with a JSON body. Only called after a confirmed action. */
@@ -44,7 +52,7 @@ fragment RepoFields on Repository {
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid mergeable reviewDecision additions deletions body
+      number title url isDraft updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
       author { login }
       labels(first: 10) { nodes { name } }
       files(first: 100) { nodes { path } }
@@ -77,6 +85,8 @@ type RepoNode = {
       updatedAt: string;
       headRefName: string;
       headRefOid: string;
+      baseRefOid?: string;
+      baseRefName?: string;
       mergeable: string;
       reviewDecision: string | null;
       additions: number;
@@ -106,6 +116,7 @@ type RepoNode = {
 
 export class GitHubApi implements GitHub {
   private token: string;
+  private releaseConfig = releaseOverrides();
   readonly configured: boolean;
 
   constructor(token: string) {
@@ -186,6 +197,24 @@ export class GitHubApi implements GitHub {
     return data.viewer.login;
   }
 
+  async identity(): Promise<GitHubIdentity> {
+    if (!this.configured) return { login: null, scopes: null };
+    const res = await fetch("https://api.github.com/user", { headers: this.headers() });
+    if (!res.ok) throw new GitHubError(`GitHub ${res.status} for /user`);
+    const data = (await res.json()) as { login: string };
+    const scopes = res.headers.get("x-oauth-scopes");
+    return {
+      login: data.login,
+      scopes:
+        scopes === null
+          ? null
+          : scopes
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+    };
+  }
+
   /** One GraphQL request for every repo: open PRs with check state, open issues, last push. */
   async dashboard(repos: string[]): Promise<RepoStatus[]> {
     if (!repos.length) return [];
@@ -196,10 +225,26 @@ export class GitHubApi implements GitHub {
     const data = await this.graphql<Record<string, RepoNode | null>>(
       `${REPO_FIELDS}\nquery { ${parts.join("\n")} }`,
     );
-    return repos.flatMap((_full, i) => {
+    const statuses = repos.flatMap((_full, i) => {
       const node = data[`r${i}`];
       return node ? [toStatus(node)] : [];
     });
+    return Promise.all(
+      statuses.map(async (r) => {
+        const full = `${r.owner}/${r.name}`;
+        const pulls = await Promise.all(
+          r.pulls.map((p) =>
+            enrichRelease(
+              this,
+              full,
+              r.default_branch,
+              classifyRelease(p, this.releaseConfig[full]),
+            ),
+          ),
+        );
+        return pendingReleases({ ...r, pulls });
+      }),
+    );
   }
 }
 
@@ -227,9 +272,11 @@ function toStatus(n: RepoNode): RepoStatus {
       deletions: p.deletions,
       labels: p.labels.nodes.map((l) => l.name),
       files: (p.files?.nodes ?? []).map((f) => f.path),
-      body: (p.body ?? "").slice(0, 4000),
+      body: (p.body ?? "").slice(0, 60000),
       commits: p.commits.totalCount,
       head_sha: p.headRefOid,
+      base_sha: p.baseRefOid,
+      base_branch: p.baseRefName,
       updated_at: p.updatedAt,
     })),
     issues: n.openIssues.nodes.map((i) => ({
@@ -288,6 +335,13 @@ export class DashboardCache {
   private gh: GitHub;
   private repos: () => string[];
   private ttlMs: number;
+  private observers = new Set<(dashboard: Dashboard) => void>();
+
+  observe(listener: (dashboard: Dashboard) => void) {
+    this.observers.add(listener);
+    if (this.last) listener(this.last);
+    return () => this.observers.delete(listener);
+  }
 
   /** `repos` is read on every call, so a change to the list never serves or joins a fetch for the old one. */
   constructor(gh: GitHub, repos: () => string[], ttlMs = 60_000) {
@@ -332,6 +386,7 @@ export class DashboardCache {
     }
     // A fetch for a list that has since changed must not replace a newer result.
     if (this.latestKey === key) {
+      for (const observe of this.observers) observe(result);
       this.last = result;
       this.lastKey = key;
     }

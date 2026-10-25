@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
@@ -6,12 +9,20 @@ import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
+import { jobTools } from "../src/server/tools.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
 
 function build(
-  o: { token?: string; provider?: FakeProvider; github?: FakeGitHub; store?: Store } = {},
+  o: {
+    token?: string;
+    provider?: FakeProvider;
+    github?: FakeGitHub;
+    store?: Store;
+    outputsDir?: string;
+    uploadsDir?: string;
+  } = {},
 ) {
   const store = o.store ?? new Store(":memory:");
   const github = o.github ?? new FakeGitHub([repo("fio"), repo("parole")]);
@@ -19,7 +30,9 @@ function build(
   const jobs = new JobStore(store.db);
   const watch = new Watch(store.db, jobs, "josh");
   const actions = new ActionStore(store.db);
-  const records = new RecordStore(store.db);
+  const records = new RecordStore(store.db, {
+    notesDir: o.outputsDir ? join(o.outputsDir, "notes") : undefined,
+  });
   const repos = new RepoList(store.db, ["josh/fio", "josh/parole"]);
   const app = createApp(store, {
     token: o.token ?? "",
@@ -27,6 +40,8 @@ function build(
     watch,
     actions,
     records,
+    outputsDir: o.outputsDir,
+    uploadsDir: o.uploadsDir,
     summarizeEvery: 0,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
@@ -49,6 +64,199 @@ async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
 }
 
 describe("app", () => {
+  it("persists authenticated uploads and sends their contents while storing only references", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-uploads-"));
+    const path = join(dir, "fio.db");
+    let store = new Store(path);
+    const provider = new FakeProvider([
+      [text("Seen."), done()],
+      [text("Still here."), done()],
+    ]);
+    const options = { token: "secret", provider, uploadsDir: join(dir, "uploads") };
+    let app = build({ ...options, store }).app;
+    const headers = { Authorization: "Bearer secret" };
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGd8AAAAASUVORK5CYII=",
+      "base64",
+    );
+    const upload = (file: File, auth: Record<string, string> = headers) => {
+      const form = new FormData();
+      form.append("file", file);
+      return app.request("/api/uploads", { method: "POST", headers: auth, body: form });
+    };
+    const chat = (body: unknown) =>
+      app.request("/api/chat", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      expect(
+        (await upload(new File(["hello"], "note.txt", { type: "text/plain" }), {})).status,
+      ).toBe(401);
+      const imageResponse = await upload(new File([png], "image.png", { type: "image/png" }));
+      expect(imageResponse.status).toBe(201);
+      const image = (await imageResponse.json()).attachment;
+      const doc = (
+        await (await upload(new File(["hello café"], "résumé.txt", { type: "text/plain" }))).json()
+      ).attachment;
+      expect((await app.request(`/api/uploads/${image.id}`)).status).toBe(401);
+      await sse(await chat({ text: "", attachments: [image.id, doc.id] }));
+      expect(provider.requests[0]?.messages[0]?.parts).toEqual([
+        { type: "text", text: "" },
+        { ...image, data: png.toString("base64") },
+        { ...doc, data: "hello café" },
+      ]);
+      expect(store.list()[0]?.parts).toEqual([{ type: "text", text: "" }, image, doc]);
+      expect(JSON.stringify(store.list())).not.toContain("hello café");
+      store.close();
+      store = new Store(path);
+      app = build({ ...options, store }).app;
+      expect(
+        (await (await app.request("/api/messages", { headers })).json()).messages[0].parts,
+      ).toHaveLength(3);
+      const download = await app.request(`/api/uploads/${doc.id}`, { headers });
+      expect(download.headers.get("content-type")).toBe("text/plain");
+      expect(download.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download.headers.get("cache-control")).toBe("no-store");
+      expect(await download.text()).toBe("hello café");
+      expect(
+        Buffer.from(
+          await (await app.request(`/api/uploads/${image.id}`, { headers })).arrayBuffer(),
+        ),
+      ).toEqual(png);
+      await sse(await chat({ text: "remember?" }));
+      expect(provider.requests[1]?.messages[0]?.parts[2]).toEqual({ ...doc, data: "hello café" });
+      for (const file of [
+        new File(["bad"], "fake.png", { type: "image/png" }),
+        new File(["pdf"], "file.pdf", { type: "application/pdf" }),
+        new File([new Uint8Array([0, 255])], "bad.txt", { type: "text/plain" }),
+        new File(["x".repeat(256 * 1024 + 1)], "large.txt", { type: "text/plain" }),
+        new File([], "empty.txt", { type: "text/plain" }),
+      ])
+        expect((await upload(file)).status).toBe(400);
+      expect(
+        (
+          await upload(
+            new File([new Uint8Array(6 * 1024 * 1024)], "huge.png", { type: "image/png" }),
+          )
+        ).status,
+      ).toBe(413);
+      const before = store.count();
+      for (const body of [
+        { text: "" },
+        { text: "", attachments: ["../../secret"] },
+        { text: "", attachments: ["00000000-0000-4000-8000-000000000000"] },
+        { text: "", attachments: Array(5).fill(image.id) },
+      ])
+        expect((await chat(body)).status).toBe(400);
+      expect(store.count()).toBe(before);
+      rmSync(join(dir, "uploads", image.id));
+      symlinkSync(join(dir, "fio.db"), join(dir, "uploads", image.id));
+      expect((await app.request(`/api/uploads/${image.id}`, { headers })).status).toBe(404);
+      expect((await app.request("/api/uploads/..%2Ffio.db", { headers })).status).toBe(404);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists write_note files and downloads bytes behind authentication", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-outputs-"));
+    const provider = new FakeProvider([
+      [
+        call("note", "write_note", { title: "Design notes", text: "A saved decision." }),
+        done("tool_calls"),
+      ],
+      [text("Saved."), done()],
+    ]);
+    const { app, store } = build({ token: "secret", provider, outputsDir: join(dir, "outputs") });
+    try {
+      const auth = { Authorization: "Bearer secret" };
+      expect((await app.request("/api/outputs")).status).toBe(401);
+      expect((await app.request("/api/outputs/download?path=notes/test.md")).status).toBe(401);
+      expect(await (await app.request("/api/outputs", { headers: auth })).json()).toEqual({
+        outputs: [],
+        error: null,
+      });
+      await sse(
+        await app.request("/api/chat", {
+          method: "POST",
+          headers: { ...auth, "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "Keep these notes" }),
+        }),
+      );
+      mkdirSync(join(dir, "outputs", "drafts"));
+      writeFileSync(join(dir, "outputs", "drafts", "résumé #1.txt"), "Draft text");
+      writeFileSync(join(dir, "secret"), "private");
+      symlinkSync(join(dir, "secret"), join(dir, "outputs", "secret-link"));
+      symlinkSync(dir, join(dir, "outputs", "dir-link"));
+      const listing = await (await app.request("/api/outputs", { headers: auth })).json();
+      expect(listing.error).toBeNull();
+      expect(listing.outputs).toHaveLength(2);
+      const note = listing.outputs.find((f: { path: string }) => f.path.startsWith("notes/"));
+      const file = await app.request(note.download_url, { headers: auth });
+      expect(file.status).toBe(200);
+      expect(file.headers.get("content-type")).toBe("application/octet-stream");
+      expect(file.headers.get("content-disposition")).toContain("attachment;");
+      expect(file.headers.get("cache-control")).toBe("no-store");
+      expect(await file.text()).toContain("A saved decision.");
+      const draft = listing.outputs.find((f: { path: string }) => f.path.startsWith("drafts/"));
+      const download = await app.request(draft.download_url, { headers: auth });
+      expect(download.headers.get("content-disposition")).toContain("r%C3%A9sum%C3%A9%20%231.txt");
+      expect(await download.text()).toBe("Draft text");
+      for (const path of [
+        "../secret",
+        "/secret",
+        "drafts/../../secret",
+        "secret-link",
+        "dir-link/secret",
+        "notes",
+        "missing",
+        "notes\\secret",
+        "a\u0000b",
+      ]) {
+        expect(
+          (
+            await app.request(`/api/outputs/download?path=${encodeURIComponent(path)}`, {
+              headers: auth,
+            })
+          ).status,
+        ).toBe(404);
+      }
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caches connector identity, reports failures, and retries on refresh", async () => {
+    const { app, github } = build();
+    const identity = vi.fn().mockResolvedValue({ login: "josh", scopes: ["repo", "read:org"] });
+    Object.assign(github, { identity });
+    const read = async (refresh = false) =>
+      (await app.request(`/api/status${refresh ? "?refresh=1" : ""}`)).json();
+    expect((await read()).github).toEqual({
+      configured: true,
+      login: "josh",
+      scopes: ["repo", "read:org"],
+      error: null,
+    });
+    await read();
+    expect(identity).toHaveBeenCalledTimes(1);
+    identity.mockRejectedValueOnce(new Error("GitHub 401 for /user"));
+    expect((await read(true)).github).toMatchObject({
+      login: "josh",
+      error: "GitHub 401 for /user",
+    });
+    identity.mockResolvedValueOnce({ login: "new-login", scopes: null });
+    expect((await read(true)).github).toMatchObject({
+      login: "new-login",
+      scopes: null,
+      error: null,
+    });
+  });
+
   it("requires the token when one is set, by query, cookie, or bearer", async () => {
     const { app } = build({ token: "secret" });
     expect((await app.request("/api/status")).status).toBe(401);
@@ -250,6 +458,53 @@ describe("jobs endpoints", () => {
     expect(list.jobs).toHaveLength(1);
   });
 
+  it("shares worker details with chat, validates metadata, and wakes a poll for restart", async () => {
+    const { app, jobs } = build({ token: "secret" });
+    expect((await app.request("/api/workers")).status).toBe(401);
+    const auth = { Authorization: "Bearer secret" };
+    const request = (path: string, body: unknown) =>
+      app.request(path, {
+        ...post("", body),
+        headers: { ...auth, "Content-Type": "application/json" },
+      });
+    const declaration = {
+      ...claim,
+      control_version: 1,
+      wait_ms: 0,
+      details: {
+        name: "Mac",
+        started_at: Date.now() - 1000,
+        versions: { codex: "codex 1.0", token: "do not expose" },
+        secret: "do not expose",
+      },
+    };
+    await request("/api/workers/mac/claim", declaration);
+    const apiView = await (await app.request("/api/workers", { headers: auth })).json();
+    expect(apiView.workers[0]).toMatchObject({
+      state: "idle",
+      details: { name: "Mac", versions: { codex: "codex 1.0" } },
+    });
+    expect(JSON.stringify(apiView)).not.toContain("do not expose");
+    const tool = jobTools(jobs).find((t) => t.spec.name === "list_workers");
+    if (!tool) throw new Error("list_workers is missing");
+    const chatView = JSON.parse(await tool.run({}));
+    expect(chatView.workers[0]).toMatchObject({
+      ...apiView.workers[0],
+      uptime_ms: expect.any(Number),
+      recent: { ...apiView.workers[0].recent, since: expect.any(Number) },
+    });
+    const waiting = request("/api/workers/mac/claim", { ...declaration, wait_ms: 2000 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await request("/api/workers/mac/restart", { request: true })).status).toBe(202);
+    expect(await (await waiting).json()).toEqual({ job: null, restart: true });
+    expect(jobs.workerViews()[0]?.state).toBe("updating");
+    expect((await request("/api/workers/mac/restart", {})).status).toBe(400);
+    expect((await request("/api/workers/missing/restart", { request: true })).status).toBe(409);
+    expect(
+      (await app.request("/api/workers/mac/restart", post("", { request: true }))).status,
+    ).toBe(401);
+  });
+
   it("holds a claim open until a matching job is enqueued", async () => {
     const { app } = build();
     const waiting = app.request("/api/workers/mac/claim", post("", { ...claim, wait_ms: 2000 }));
@@ -280,7 +535,16 @@ describe("jobs endpoints", () => {
         blockers: "",
         decisions: "",
         snippet: "",
-        attention: [{ id: "a1", kind: "approval", text: "merge?", options: [], answer: null }],
+        attention: [
+          {
+            id: "a1",
+            kind: "approval",
+            text: "merge?",
+            options: [],
+            recommended: null,
+            answer: null,
+          },
+        ],
         artifacts: { commits: [], prs: [], files: [] },
       },
     });
@@ -301,7 +565,16 @@ describe("jobs endpoints", () => {
         blockers: "",
         decisions: "",
         snippet: "",
-        attention: [{ id: "q1", kind: "question", text: "Which?", options: [], answer: null }],
+        attention: [
+          {
+            id: "q1",
+            kind: "question",
+            text: "Which?",
+            options: [],
+            recommended: null,
+            answer: null,
+          },
+        ],
         artifacts: { commits: [], prs: [], files: [] },
       },
     });
@@ -335,6 +608,33 @@ describe("confirmed writes", () => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+
+  it("confirms a card from the chat with the tool result as the record", async () => {
+    const store = new Store(":memory:");
+    const card = new ActionStore(store.db).propose(
+      "file_issue",
+      { repo: "josh/fio", title: "fix: thing" },
+      "File issue on josh/fio: fix: thing",
+    );
+    const provider = new FakeProvider([
+      [call("c1", "confirm_action", { id: card.id.slice(0, 8) }), done("tool_calls")],
+      [text("Filed it."), done()],
+    ]);
+    const { app, github } = build({ provider, store });
+    await sse(await app.request("/api/chat", post({ text: "yes, file it" })));
+    expect(github.posts.map((p) => p.path)).toEqual(["/repos/josh/fio/issues"]);
+    const parts = store.list().map((m) => m.parts[0]);
+    // The call is followed directly by its result: no note lands between them.
+    const at = parts.findIndex((p) => p?.type === "tool_call");
+    expect(parts[at + 1]).toMatchObject({ type: "tool_result", name: "confirm_action" });
+    expect(parts[at + 1]?.type === "tool_result" && parts[at + 1]).toMatchObject({
+      is_error: false,
+    });
+    expect(JSON.stringify(parts[at + 1])).toContain(
+      "Filed https://github.com/josh/fio/issues/99: fix: thing",
+    );
+    expect(parts.at(-1)).toMatchObject({ type: "text", text: "Filed it." });
   });
 
   it("proposes an issue from the chat, files it only on confirm, and notes it in the conversation", async () => {
@@ -399,6 +699,34 @@ describe("confirmed writes", () => {
     ).toBe("dismissed");
     expect(github.posts).toEqual([]);
   });
+
+  it("dismisses a failed write, or proposes it again to confirm once more", async () => {
+    const { app, actions } = build();
+    const fail = async () => {
+      const a = actions.propose(
+        "file_issue",
+        { repo: "josh/fio", title: "feat: x" },
+        "File issue on josh/fio: feat: x",
+      );
+      await actions.confirm(a.id, async () => {
+        throw new Error("GitHub 502 for POST /repos/josh/fio/issues: {}");
+      });
+      return a;
+    };
+    const first = await fail();
+    expect(
+      (await (await app.request(`/api/actions/${first.id}/dismiss`, { method: "POST" })).json())
+        .status,
+    ).toBe("dismissed");
+    const second = await fail();
+    const again = await (
+      await app.request(`/api/actions/${second.id}/retry`, { method: "POST" })
+    ).json();
+    expect(again.status).toBe("proposed");
+    expect(again.id).not.toBe(second.id);
+    expect(again.input).toEqual(second.input);
+    expect(actions.get(second.id)?.status).toBe("dismissed");
+  });
 });
 
 describe("GitHub writes behind confirmation", () => {
@@ -413,6 +741,8 @@ describe("GitHub writes behind confirmation", () => {
     title: "feat: thing 7",
     state: "open",
     merged: false,
+    mergeable: true,
+    mergeable_state: "clean",
     head: { sha: "head7", ref: "feat/thing-7", repo: { full_name: "josh/fio" } },
   };
   const gh = () =>
@@ -566,24 +896,94 @@ describe("GitHub writes behind confirmation", () => {
     expect(store.list().length).toBe(before + 1);
   });
 
+  it("uses an allowed method after confirming a mergeable pull request", async () => {
+    const github = gh();
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const { app, actions } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "head7", method: "squash" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "done",
+      result: { merged: true, method: "rebase" },
+    });
+    expect(github.requests).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "head7" },
+      },
+    ]);
+  });
+
   it("records a failed write and says so in the conversation", async () => {
     const github = gh();
     github.request = async () => {
-      throw new Error("GitHub 409 for PUT: head moved");
+      throw new Error(
+        'GitHub 405 for PUT /repos/josh/fio/pulls/7/merge: {"message":"Pull Request is not mergeable"}',
+      );
     };
     const { app, actions, store } = build({ github });
     const a = actions.propose(
       "merge_pull_request",
-      { repo: "josh/fio", number: 7, sha: "old" },
+      { repo: "josh/fio", number: 7, sha: "head7" },
       "Merge josh/fio#7",
     );
     expect(await confirm(app, a.id)).toMatchObject({
       status: "failed",
-      error: "GitHub 409 for PUT: head moved",
+      error: "not merged: 405 Pull Request is not mergeable",
     });
     expect(store.list().at(-1)?.parts[0]).toMatchObject({
-      text: "Merge josh/fio#7: failed (GitHub 409 for PUT: head moved)",
+      text: "Merge josh/fio#7: failed (not merged: 405 Pull Request is not mergeable)",
     });
+  });
+
+  it("never calls merge on a conflicting, uncomputed, or moved pull request", async () => {
+    const cases = [
+      [
+        { mergeable: false, mergeable_state: "dirty" },
+        "head7",
+        "merge conflicts; resolve them first",
+      ],
+      [
+        { mergeable: null, mergeable_state: "unknown" },
+        "head7",
+        "GitHub has not computed mergeability yet; try again shortly",
+      ],
+      [{}, "old", "head moved from old to head7 since the proposal; propose the merge again"],
+    ] as const;
+    for (const [state, sha, error] of cases) {
+      const github = new FakeGitHub([repo("fio")], {
+        "/repos/josh/fio/pulls/7": { ...openPull, ...state },
+      });
+      const { app, actions } = build({ github });
+      const a = actions.propose("merge_pull_request", { repo: "josh/fio", number: 7, sha }, "m");
+      expect(await confirm(app, a.id)).toMatchObject({
+        status: "failed",
+        error: `not merged: ${error}`,
+      });
+      expect(github.requests).toEqual([]);
+    }
+  });
+
+  it("does not propose merging a pull request GitHub reports as conflicting", async () => {
+    const provider = new FakeProvider([
+      [call("c1", "merge_pull_request", { repo: "josh/fio", number: 7 }), done("tool_calls")],
+      [text("It conflicts."), done()],
+    ]);
+    const github = new FakeGitHub([repo("fio")], {
+      "/repos/josh/fio/pulls/7": { ...openPull, mergeable: false, mergeable_state: "dirty" },
+    });
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "merge #7" })));
+    expect(events.find((e) => e.event === "tool_result")?.data).toMatchObject({ is_error: true });
+    expect(actions.list()).toEqual([]);
   });
 
   it("does not propose merging a pull request that is already merged", async () => {
@@ -621,11 +1021,13 @@ describe("self knowledge", () => {
       wait_ms: 0,
     });
     jobs.finish(failed.id, { error: "exit 1: boom" });
-    await app.request("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "hi" }),
-    });
+    await sse(
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hi" }),
+      }),
+    );
     const system = provider.requests[0]?.system ?? "";
     expect(system).toContain("About fio itself");
     expect(system).toContain("shell on josh/fio");
@@ -649,6 +1051,90 @@ describe("firstLine", () => {
       ),
     ).toBe("Invalid input: expected string");
     expect(firstLine("exit 1: boom\nmore\nlines")).toBe("exit 1: boom more lines");
+  });
+});
+
+describe("research in the app", () => {
+  it("writes research documents from write_note and serves them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-research-app-"));
+    const provider = new FakeProvider([
+      [
+        call("r1", "write_note", {
+          kind: "research",
+          title: "OTP on Sprites",
+          name: "otp-sprites",
+          text: "## Answer\n\nYes. See josh/fio#72.",
+        }),
+        done("tool_calls"),
+      ],
+      [text("Written."), done()],
+      [
+        call("r2", "write_note", {
+          kind: "research",
+          title: "OTP on Sprites at five nodes",
+          name: "otp-sprites",
+          text: "## Answer\n\nFive times the cost.",
+        }),
+        done("tool_calls"),
+      ],
+      [text("Revised."), done()],
+    ]);
+    const { app, store, records } = build({ provider, outputsDir: join(dir, "outputs") });
+    const post = (t: string) => ({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t }),
+    });
+    try {
+      await sse(await app.request("/api/chat", post("look into OTP on Sprites")));
+      await sse(await app.request("/api/chat", post("what about five nodes?")));
+      expect(provider.requests[0]?.tools?.map((t) => t.name)).toEqual(
+        expect.arrayContaining([
+          "get_research",
+          "list_research",
+          "set_research_status",
+          "link_research",
+          "search_by_tags",
+          "list_tags",
+          "health",
+        ]),
+      );
+      expect(records.list({ kind: "research" })).toHaveLength(1);
+      const tagged = await (await app.request("/api/tags?tags=kind:research")).json();
+      expect(tagged.items).toHaveLength(1);
+      expect(tagged.items[0]).toMatchObject({
+        key: `record:${records.list({ kind: "research" })[0]?.id}`,
+        text: "## Answer\n\nFive times the cost.",
+      });
+      const list = await (await app.request("/api/research?status=answered")).json();
+      expect(list.research).toHaveLength(1);
+      expect(list.research[0]).toMatchObject({
+        name: "otp-sprites",
+        question: "OTP on Sprites",
+        status: "answered",
+        links: ["josh/fio#72"],
+        revisions: 2,
+      });
+      expect((await (await app.request("/api/research?status=open")).json()).research).toEqual([]);
+      expect((await (await app.request("/api/research?q=five")).json()).research).toHaveLength(1);
+      const one = await (await app.request("/api/research/otp-sprites")).json();
+      expect(one.revisions.map((v: { n: number; prompt: string }) => [v.n, v.prompt])).toEqual([
+        [1, "OTP on Sprites"],
+        [2, "OTP on Sprites at five nodes"],
+      ]);
+      expect((await app.request("/api/research/missing")).status).toBe(404);
+      const outputs = (await (await app.request("/api/outputs")).json()).outputs.map(
+        (f: { path: string }) => f.path,
+      );
+      expect(outputs.sort()).toEqual([
+        "research/otp-sprites.md",
+        "research/otp-sprites/1.md",
+        "research/otp-sprites/2.md",
+      ]);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

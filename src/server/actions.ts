@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { Profile } from "../shared/jobs.ts";
 
 /**
  * Writes behind confirmation. A tool proposes an action; nothing happens until the person
@@ -65,6 +66,17 @@ export const MergePull = z.object({
 
 export const RepoRef = z.object({ repo: Repo });
 
+export const CancelJob = z.object({ id: z.string().min(1).describe("Job id or a unique prefix.") });
+
+export const RetryJob = z.object({
+  id: z.string().min(1).describe("Job id or a unique prefix."),
+  harness: z
+    .enum(["claude-code", "codex"])
+    .optional()
+    .describe("Run an agent job on this harness instead."),
+  profile: Profile.partial().optional().describe("Override the model tier, effort, or model."),
+});
+
 export const PullRef = z.object({
   repo: z.string(),
   number: z.number().int().positive(),
@@ -80,6 +92,8 @@ export const ACTION_KINDS = {
   merge_pull_request: MergePull,
   add_repo: RepoRef,
   remove_repo: RepoRef,
+  cancel_job: CancelJob,
+  retry_job: RetryJob,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;
@@ -145,6 +159,20 @@ export class ActionStore {
     return r ? fromRow(r) : undefined;
   }
 
+  /** An action by id or a unique prefix of it; throws when the prefix is ambiguous. */
+  find(idOrPrefix: string): Action | undefined {
+    const exact = this.get(idOrPrefix);
+    if (exact) return exact;
+    const rows = this.db
+      .prepare("SELECT * FROM pending_actions WHERE id LIKE ? ORDER BY created_at DESC LIMIT 3")
+      .all(`${idOrPrefix}%`) as Row[];
+    if (rows.length > 1)
+      throw new Error(
+        `${idOrPrefix} matches ${rows.length} actions: ${rows.map((r) => r.id).join(", ")}`,
+      );
+    return rows[0] ? fromRow(rows[0]) : undefined;
+  }
+
   list(status?: ActionStatus, limit = 50): Action[] {
     const rows = (
       status
@@ -203,13 +231,26 @@ export class ActionStore {
     return this.get(id);
   }
 
+  /** Set aside a proposal, or a failed write the person has seen; it stops showing either way. */
   dismiss(id: string): Action | undefined {
     this.db
       .prepare(
-        "UPDATE pending_actions SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status = 'proposed'",
+        "UPDATE pending_actions SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status IN ('proposed', 'failed')",
       )
       .run(Date.now(), id);
     return this.get(id);
+  }
+
+  /**
+   * Propose a failed write again, unchanged, and set the failed one aside. The new proposal
+   * still needs confirming; a write that did not fail is returned as it is.
+   */
+  retry(id: string, now = Date.now()): Action | undefined {
+    const a = this.get(id);
+    if (a?.status !== "failed") return a;
+    const again = this.propose(a.kind as ActionKind, a.input, a.summary, now);
+    this.dismiss(id);
+    return again;
   }
 }
 

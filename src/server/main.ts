@@ -1,16 +1,23 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
+import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
+import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
+import { Deployment, readBuild } from "./build.ts";
 import { Store } from "./db.ts";
 import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
+import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
+import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
+import { ResearchStore } from "./research.ts";
 import { Sprites } from "./sprites.ts";
+import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -39,14 +46,39 @@ const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, () => repos.list());
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const actions = new ActionStore(store.db);
+// The commit this capo runs: build.json from deploy.sh, or the checkout's HEAD.
+const selfRepo = process.env.FIO_SELF_REPO?.trim() || "joshrotenberg/fio";
+const buildInfo = readBuild(root);
+const build = new Deployment(buildInfo, { repo: selfRepo, github });
 // Deploy on merge: a merge to fio's own repo queues a deploy job when FIO_DEPLOY_SPRITE is set.
 const deploy = deployConfig();
-const afterMerge = (merged: { repo: string; number: number; sha: string }) => {
+const publications = new Publications(store.db, github, (text) => {
+  store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
+});
+setInterval(
+  () => void publications.refresh().catch((e) => console.error("publication refresh:", e)),
+  60_000,
+).unref();
+const afterMerge = (merged: { repo: string; number: number; sha: string; release?: Release }) => {
+  void publications
+    .track(merged.repo, merged.number, merged.release)
+    .catch((e) => console.error("release publication:", e));
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
 const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const research = new ResearchStore(store.db, records, {
+  dir: join(dataDir, "outputs", "research"),
+});
+const tags = new TagStore(store.db);
+const cheapModel = process.env.FIO_TAG_MODEL ?? modelFor(capo.id, profileFor("tag_topics"));
+const tagger = new TopicTagger(tags, cheapModel ? providers.withModel(capo.id, cheapModel) : capo);
+// A tick drains one item; writes and chat never wait on a classifier call.
+setInterval(
+  () => void tagger.tick().catch((e) => console.error("tagging failed:", e)),
+  1000,
+).unref();
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -74,10 +106,16 @@ const app = createApp(store, {
   watch,
   actions,
   records,
+  research,
+  tags,
+  outputsDir: join(dataDir, "outputs"),
+  uploadsDir: join(dataDir, "uploads"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
   afterMerge,
+  build,
+  publications,
   distDir: existsSync(dist) ? dist : undefined,
 });
 
@@ -102,6 +140,6 @@ if (watchMinutes > 0) {
 
 serve({ fetch: app.fetch, port }, () => {
   console.error(
-    `fio on :${port} (capo ${capo.id}/${capo.model}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
+    `fio on :${port} (capo ${capo.id}/${capo.model}, commit ${buildInfo.commit?.slice(0, 7) ?? "unknown"}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
   );
 });
