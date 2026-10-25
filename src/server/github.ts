@@ -53,6 +53,7 @@ fragment RepoFields on Repository {
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
       number title url isDraft updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
+      autoMergeRequest { enabledAt }
       author { login }
       labels(first: 10) { nodes { name } }
       files(first: 100) { nodes { path } }
@@ -82,6 +83,7 @@ type RepoNode = {
       title: string;
       url: string;
       isDraft: boolean;
+      autoMergeRequest?: { enabledAt: string } | null;
       updatedAt: string;
       headRefName: string;
       headRefOid: string;
@@ -263,6 +265,7 @@ function toStatus(n: RepoNode): RepoStatus {
       title: p.title,
       url: p.url,
       draft: p.isDraft,
+      auto_merge: Boolean(p.autoMergeRequest),
       author: p.author?.login ?? "",
       branch: p.headRefName,
       checks: checkState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
@@ -436,4 +439,27 @@ export async function mergePull(
     { merge_method: method, ...(p.sha ? { sha: p.sha } : {}) },
   );
   return { merged: merged.merged, sha: merged.sha, method };
+}
+
+/** Enable auto-merge against the confirmed head with a method the repository permits. */
+export async function enableAutoMerge(
+  gh: GitHub,
+  p: { repo: string; number: number; sha: string },
+) {
+  const method = (await allowedMergeMethods(gh, p.repo))[0];
+  if (!method) throw new GitHubError(`${p.repo} allows no merge method fio can use`);
+  const [owner, name] = p.repo.split("/");
+  const found = await gh.graphql<{
+    repository: { pullRequest: { id: string; headRefOid: string } };
+  }>(
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id headRefOid } } }",
+    { owner, name, number: p.number },
+  );
+  if (found.repository.pullRequest.headRefOid !== p.sha)
+    throw new Error("head branch was modified");
+  await gh.graphql(
+    "mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) { pullRequest { number } } }",
+    { id: found.repository.pullRequest.id, sha: p.sha, method: method.toUpperCase() },
+  );
+  return { auto_merge: true, method };
 }

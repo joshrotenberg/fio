@@ -96,6 +96,7 @@ export const REVIEW = ["approved", "changes_requested", "review_required", "none
 export const PullSummary = z.object({
   tags: z.array(z.string()).optional(),
 
+  auto_merge: z.boolean().optional(),
   kind: z.enum(["pull", "release"]).optional(),
   release: Release.optional(),
   base_sha: z.string().optional(),

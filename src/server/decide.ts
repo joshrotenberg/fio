@@ -1,3 +1,4 @@
+import { dependencyOf } from "../shared/dependencies.ts";
 import { releaseTool } from "../shared/releases.ts";
 import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts";
 
@@ -8,6 +9,8 @@ import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts"
  */
 
 export const ACTIONS = [
+  "rebase_dependency",
+  "dependency_status",
   "implement_issue",
   "check_release",
   "regenerate_release",
@@ -101,7 +104,76 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       reason: "the title or body says it waits on something",
     };
   }
-  if (pull && (pull.kind === "release" || (pull.kind !== "pull" && releaseTool(pull)))) {
+  const dependency = pull && dependencyOf(pull);
+  if (dependency) {
+    if (
+      [
+        "review_pr",
+        "address_review",
+        "fix_checks",
+        "resolve_conflicts",
+        "implement_issue",
+        "check_release",
+        "regenerate_release",
+      ].includes(action)
+    )
+      return {
+        verdict: "skip",
+        rule: "dependency-agent",
+        reason: "dependency updates use repository checks and bot regeneration",
+      };
+    if (action === "dependency_status")
+      return {
+        verdict: "skip",
+        rule: "dependency-status",
+        reason: `checks ${pull.checks}; ${pull.mergeable}`,
+      };
+    if (action === "check_pr")
+      return {
+        verdict: pull.checks === "none" ? "act" : "skip",
+        rule: "dependency-check",
+        reason: "dependency updates use CI, or repository checks when CI is absent",
+      };
+    if (action === "rebase_dependency")
+      return {
+        verdict: "act",
+        rule: "dependency-rebase",
+        reason: "ask the dependency bot to rebase this head",
+      };
+    if (action === "merge_pr") {
+      if (
+        pull.draft ||
+        !["success", "none"].includes(pull.checks) ||
+        pull.mergeable !== "mergeable" ||
+        pull.review === "changes_requested"
+      )
+        return {
+          verdict: "skip",
+          rule: "dependency-wait",
+          reason: "dependency update is not ready to merge",
+        };
+      const reach = pull.files.filter((f) => REACH_FILES.test(f));
+      if (reach.length)
+        return { verdict: "ask", rule: "reach-files", reason: `changes ${listFiles(reach)}` };
+      if (REACH_TEXT.test(text))
+        return {
+          verdict: "ask",
+          rule: "reach",
+          reason: "touches CI, secrets, deploy, or permissions",
+        };
+      if (dependency.major)
+        return {
+          verdict: "ask",
+          rule: "dependency-major",
+          reason: "dependency major version changes",
+        };
+    }
+  }
+  if (
+    !dependency &&
+    pull &&
+    (pull.kind === "release" || (pull.kind !== "pull" && releaseTool(pull)))
+  ) {
     if (
       [
         "resolve_conflicts",
@@ -152,13 +224,14 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     };
   }
   if (
-    (pull
+    !dependency &&
+    ((pull
       ? RELEASE_TITLE.test(pull.title) ||
         RELEASE_BRANCH.test(pull.branch) ||
         labels.includes("release") ||
         pull.files.some((f) => RELEASE_FILES.test(f))
       : RELEASE_ISSUE_TITLE.test(issue?.title ?? "")) ||
-    /BREAKING[ -]CHANGE\s*:/i.test(text)
+      /BREAKING[ -]CHANGE\s*:/i.test(text))
   ) {
     return { verdict: "ask", rule: "release", reason: "looks release-bearing" };
   }
@@ -186,7 +259,12 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       return { verdict: "ask", rule: "reach-files", reason: `changes ${listFiles(reach)}` };
     }
   }
-  if (pull && pull.additions + pull.deletions > LARGE_DIFF && action === "merge_pr") {
+  if (
+    !dependency &&
+    pull &&
+    pull.additions + pull.deletions > LARGE_DIFF &&
+    action === "merge_pr"
+  ) {
     return {
       verdict: "ask",
       rule: "large-diff",
@@ -227,14 +305,14 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     case "address_review":
     case "ready_pr": {
       if (!pull) return { verdict: "skip", rule: "no-pr", reason: "no PR given" };
-      if (!own(pull.author)) {
+      if (!dependency && !own(pull.author)) {
         return { verdict: "ask", rule: "contributor-pr", reason: `PR by ${pull.author}` };
       }
       break;
     }
     case "merge_pr": {
       if (!pull) return { verdict: "skip", rule: "no-pr", reason: "no PR given" };
-      if (!own(pull.author)) {
+      if (!dependency && !own(pull.author)) {
         return {
           verdict: "ask",
           rule: "contributor-pr",
@@ -254,5 +332,9 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     }
   }
 
-  return { verdict: "act", rule: "default", reason: "own work on a private repo" };
+  return {
+    verdict: "act",
+    rule: "default",
+    reason: dependency ? "dependency update on a private repo" : "own work on a private repo",
+  };
 }

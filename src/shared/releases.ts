@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { dependencyBot } from "./dependencies.ts";
 
 export const Release = z.object({
   tool: z.string(),
@@ -28,10 +29,10 @@ const TOOLS = [
 
 /** Generated release PRs have a separate lifecycle from release-bearing code changes. */
 export function releaseTool(
-  p: { branch: string; body: string },
+  p: { branch: string; body: string; author?: string },
   override?: ReleaseOverride,
 ): string | null {
-  if (override === false) return null;
+  if (override === false || dependencyBot(p)) return null;
   if (override?.branches.some((prefix) => p.branch.startsWith(prefix))) return "configured";
   for (const [tool, prefix] of TOOLS) {
     if (p.branch.startsWith(prefix)) return tool;

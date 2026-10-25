@@ -758,3 +758,236 @@ describe("act order", () => {
     ]);
   });
 });
+
+describe("dependency bot lifecycle", () => {
+  const dep = (n: number, extra: Parameters<typeof pull>[1] = {}) =>
+    pull(n, {
+      author: "dependabot[bot]",
+      branch: `dependabot/npm/pkg-${n}`,
+      title: "chore(deps): bump pkg from 1.0.0 to 1.0.1",
+      files: ["package.json"],
+      ...extra,
+    });
+  const setup = (pulls = [dep(1)], privateRepo = true) => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", { pulls, private: privateRepo });
+    const github = new FakeGitHub([r]);
+    for (const p of pulls)
+      github.setRest(`/repos/josh/fio/pulls/${p.number}`, livePull(p.head_sha, { body: p.body }));
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+      allow_auto_merge: false,
+    });
+    const actions = new ActionStore(db);
+    const w = new Watch(db, jobs, "josh", { github, actions });
+    return { db, jobs, r, github, actions, w, state: dash([r]) };
+  };
+  const merges = (github: FakeGitHub) => github.requests.filter((r) => r.method === "PUT");
+
+  it("merges every green private update directly without agent review", async () => {
+    const { w, jobs, github, state } = setup([dep(1), dep(2)]);
+    expect((await w.tick(state)).map((w) => [w.action, w.status])).toEqual([
+      ["merge_pr", "done"],
+      ["merge_pr", "done"],
+    ]);
+    expect(jobs.list()).toHaveLength(0);
+    expect(merges(github).map((r) => r.body)).toEqual([
+      { merge_method: "rebase", sha: "sha1" },
+      { merge_method: "rebase", sha: "sha2" },
+    ]);
+  });
+
+  it("proposes public updates and merges the displayed batch without jobs", async () => {
+    const { w, jobs, github, state } = setup([dep(1), dep(2)], false);
+    const rows = await w.tick(state);
+    expect(rows.map((w) => w.status)).toEqual(["proposed", "proposed"]);
+    expect(await w.approveDependencies(rows.map((w) => w.id))).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: "done" })]),
+    );
+    expect(merges(github)).toHaveLength(2);
+    expect(jobs.list()).toHaveLength(0);
+  });
+
+  it("enables pinned auto-merge for Merge all when the repository allows it", async () => {
+    const { w, jobs, github, state } = setup([dep(1), dep(2)], false);
+    github.setRest("/repos/josh/fio", {
+      allow_auto_merge: true,
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const original = github.graphql.bind(github);
+    github.graphql = async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
+      if (query.includes("pullRequest(number"))
+        return {
+          repository: {
+            pullRequest: { id: `PR_${variables?.number}`, headRefOid: `sha${variables?.number}` },
+          },
+        } as T;
+      return original<T>(query, variables);
+    };
+    const rows = await w.tick(state);
+    const results = await w.approveDependencies(rows.map((w) => w.id));
+    expect(results.every((w) => w.status === "done")).toBe(true);
+    expect(merges(github)).toHaveLength(0);
+    expect(github.requests.filter((r) => r.method === "GRAPHQL").map((r) => r.body)).toEqual([
+      { id: "PR_1", sha: "sha1", method: "REBASE" },
+      { id: "PR_2", sha: "sha2", method: "REBASE" },
+    ]);
+    expect(jobs.list()).toHaveLength(0);
+    expect(
+      await w.tick(
+        dash([
+          {
+            ...repo("fio", { private: false }),
+            pulls: [dep(1, { auto_merge: true }), dep(2, { auto_merge: true })],
+          },
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps majors and workflow updates out of Merge all", async () => {
+    const { w, github, state } = setup(
+      [
+        dep(1, { title: "bump pkg from 1.9.0 to 2.0.0" }),
+        dep(2, { files: [".github/workflows/ci.yml"] }),
+      ],
+      false,
+    );
+    const rows = await w.tick(state);
+    expect(rows.map((w) => [w.status, w.rule])).toEqual([
+      ["proposed", "dependency-major"],
+      ["proposed", "reach-files"],
+    ]);
+    await expect(w.approveDependencies(rows.map((w) => w.id))).rejects.toThrow(
+      "expected dependency merge proposals",
+    );
+    expect((await w.approve(rows[0]?.id ?? ""))?.status).toBe("done");
+    expect(merges(github)).toHaveLength(1);
+  });
+
+  it("requests a Dependabot rebase once per head, surviving restarts", async () => {
+    const { db, w, jobs, github, actions, state, r } = setup(
+      [dep(1, { mergeable: "conflicting" })],
+      false,
+    );
+    expect((await w.tick(state))[0]).toMatchObject({ action: "rebase_dependency", status: "done" });
+    expect(await new Watch(db, jobs, "josh", { github, actions }).tick(state)).toEqual([]);
+    expect(github.posts).toEqual([
+      { path: "/repos/josh/fio/issues/1/comments", body: { body: "@dependabot rebase" } },
+    ]);
+    const first = r.pulls[0];
+    if (!first) throw new Error("missing dependency fixture");
+    first.head_sha = "sha2";
+    github.setRest("/repos/josh/fio/pulls/1", livePull("sha2"));
+    await w.tick(state);
+    expect(github.posts).toHaveLength(2);
+    expect(jobs.list()).toHaveLength(0);
+  });
+
+  it("ticks only Renovate's rebase checkbox on the fresh body", async () => {
+    const { w, jobs, github, state } = setup([
+      dep(1, { author: "renovate[bot]", branch: "renovate/pkg", mergeable: "conflicting" }),
+    ]);
+    github.setRest(
+      "/repos/josh/fio/pulls/1",
+      livePull("sha1", {
+        body: "New text\n- [ ] unrelated\n- [ ] <!-- rebase-check -->rebase/retry this PR\n",
+      }),
+    );
+    expect((await w.tick(state))[0]?.status).toBe("done");
+    expect(github.requests).toEqual([
+      {
+        method: "PATCH",
+        path: "/repos/josh/fio/pulls/1",
+        body: {
+          body: "New text\n- [ ] unrelated\n- [x] <!-- rebase-check -->rebase/retry this PR\n",
+        },
+      },
+    ]);
+    expect(jobs.list()).toHaveLength(0);
+  });
+
+  it.each([false, true])(
+    "keeps failing CI visible and never queues repairs (auto-merge: %s)",
+    async (auto_merge) => {
+      const { w, jobs, state } = setup([dep(1, { checks: "failure", auto_merge })]);
+      expect((await w.tick(state))[0]).toMatchObject({
+        action: "dependency_status",
+        status: "skipped",
+        reason: "checks failure; mergeable",
+      });
+      expect(jobs.list()).toHaveLength(0);
+    },
+  );
+
+  it("runs repository checks without CI and merges only a passing head", async () => {
+    const { db, w, jobs, state } = setup([dep(1, { checks: "none" })]);
+    const [check] = await w.tick(state);
+    expect(check?.action).toBe("check_pr");
+    const jobId = check?.job_id ?? "";
+    expect(jobs.get(jobId)?.kind).toBe("check");
+    jobs.claim("mac", {
+      place: "local",
+      kinds: ["check"],
+      credentials: ["gh"],
+      repos: ["josh/fio"],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    });
+    jobs.finish(jobId, { result: JobResult.parse({ done: "CHECKS: fail" }) });
+    expect((await w.tick(state))[0]).toMatchObject({
+      action: "dependency_status",
+      reason: "repository checks failed",
+    });
+    db.prepare("UPDATE checks SET result = 'pass' WHERE job_id = ?").run(jobId);
+    expect((await w.tick(state))[0]).toMatchObject({ action: "merge_pr", status: "done" });
+  });
+
+  it("refuses changed or failing heads at confirmation", async () => {
+    for (const extra of [
+      { head_sha: "moved" },
+      { checks: "failure" as const },
+      { review: "changes_requested" as const },
+    ]) {
+      const { w, github, state, r } = setup([dep(1)], false);
+      const [row] = await w.tick(state);
+      r.pulls[0] = dep(1, extra);
+      const result = await w.approve(row?.id ?? "");
+      expect(["stale", "failed"]).toContain(result?.status);
+      expect(merges(github)).toHaveLength(0);
+    }
+  });
+
+  it("routes newly discovered conflicts to the bot, never an agent", async () => {
+    const { w, github, jobs, state } = setup();
+    github.setRest(
+      "/repos/josh/fio/pulls/1",
+      livePull("sha1", { mergeable: false, mergeable_state: "dirty" }),
+    );
+    const rows = await w.tick(state);
+    expect(rows.some((w) => w.action === "rebase_dependency" && w.status === "done")).toBe(true);
+    expect(github.posts).toHaveLength(1);
+    expect(jobs.list()).toHaveLength(0);
+  });
+});
+
+it("does not count a blocked dependency as a rebase attempt", async () => {
+  const db = new DatabaseSync(":memory:");
+  const jobs = new JobStore(db);
+  const p = pull(1, { author: "dependabot", mergeable: "conflicting", labels: ["blocked"] });
+  const r = repo("fio", { pulls: [p] });
+  const gh = new FakeGitHub([r], { "/repos/josh/fio/pulls/1": livePull("sha1") });
+  const w = new Watch(db, jobs, "josh", { github: gh, actions: new ActionStore(db) });
+  expect((await w.tick(dash([r])))[0]?.status).toBe("skipped");
+  p.labels = [];
+  expect((await w.tick(dash([r])))[0]?.status).toBe("done");
+  expect(gh.posts).toHaveLength(1);
+});

@@ -12,7 +12,7 @@ import { RepoList } from "../src/server/repos.ts";
 import { jobTools } from "../src/server/tools.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
-import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
+import { call, done, FakeGitHub, FakeProvider, pull, repo, text } from "./fakes.ts";
 
 function build(
   o: {
@@ -1457,4 +1457,33 @@ describe("GET /api/ref", () => {
     expect((await app.request("/api/ref?repo=nope&number=1")).status).toBe(400);
     expect((await app.request("/api/ref?repo=josh/fio&number=1")).status).toBe(404);
   });
+});
+
+it("validates dependency batch confirmation and returns dependency metadata", async () => {
+  const github = new FakeGitHub([
+    repo("fio", {
+      private: false,
+      pulls: [pull(7, { author: "dependabot[bot]", title: "bump hono from 4.1.0 to 4.2.0" })],
+    }),
+  ]);
+  const { app } = build({ github });
+  const plan = await app.request("/api/watch", { method: "POST" });
+  const view = await plan.json();
+  const id = view.work[0]?.id;
+  expect(view.work[0]?.dependency).toMatchObject({ bot: "dependabot", major: false });
+  const confirm = await app.request("/api/work/dependencies/approve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: [id] }),
+  });
+  expect(confirm.status).toBe(200);
+  expect((await confirm.json()).work[0]?.id).toBe(id);
+  for (const body of [{ ids: [] }, { ids: ["missing"] }, { repo: "josh/fio" }]) {
+    const res = await app.request("/api/work/dependencies/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(400);
+  }
 });

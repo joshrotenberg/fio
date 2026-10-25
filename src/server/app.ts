@@ -1043,6 +1043,18 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ touched, ...watchView() });
   });
 
+  app.post("/api/work/dependencies/approve", async (c) => {
+    const body = z
+      .object({ ids: z.array(z.string().min(1)).min(1).max(100) })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "expected dependency proposal ids" }, 400);
+    try {
+      return c.json({ work: await o.watch.approveDependencies(body.data.ids) });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
   app.post("/api/work/:id/approve", async (c) => {
     const w = await o.watch.approve(c.req.param("id"));
     return w ? c.json(w) : c.json({ error: "not found" }, 404);

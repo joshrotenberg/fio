@@ -484,3 +484,20 @@ the release. Superseded release proposals become stale. After a merge made by fi
 that publication is pending, then checks for GitHub releases each minute and notes the
 published versions and tags with links when they appear. Pending publication checks survive
 a restart.
+
+## Dependency pull requests
+
+The watch loop recognizes Dependabot and Renovate by author (`dependabot`, `dependabot[bot]`,
+`renovate`, or `renovate[bot]`) or a `dependabot/` or `renovate/` branch. These PRs are never
+release-bearing and skip agent review and repair work. Repository CI supplies the check
+result; without CI, fio runs the repository's checks against the head as usual. Failing
+checks stay on the dependency card with a checks link. Conflicts request a bot rebase once
+per head: `@dependabot rebase`, or Renovate's rebase checkbox on the current PR body.
+
+Passing, mergeable updates on private repos merge directly using an allowed method. Public
+updates share one card per repo with per-PR Merge and Merge all controls. Merge all enables
+GitHub auto-merge when the repo allows it, otherwise it merges each PR directly. Confirmation
+covers only the displayed proposals and rechecks their heads, checks, and mergeability.
+Major version changes detected from version transitions in titles or Renovate tables, and
+explicitly marked major updates, always ask separately. Workflow changes still ask under the
+reach rule. Unavailable version details fall back to the PR title on the card.
