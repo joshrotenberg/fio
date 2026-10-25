@@ -48,6 +48,31 @@ body {
   overscroll-behavior: none;
 }
 
+/* Repo tags: the color comes from repoColors() as --tag and --tag-dark, picked for 4.5:1. */
+.repo-tag {
+  color: var(--tag);
+  background-color: color-mix(in srgb, var(--tag) 12%, transparent);
+}
+.repo-tag-text {
+  color: var(--tag);
+}
+@media (prefers-color-scheme: dark) {
+  .repo-tag {
+    color: var(--tag-dark);
+    background-color: color-mix(in srgb, var(--tag-dark) 16%, transparent);
+  }
+  .repo-tag-text {
+    color: var(--tag-dark);
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .prose-chat p {
   margin: 0 0 0.6em;
 }
