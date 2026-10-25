@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { Attachment } from "../../shared/attachments.ts";
 import type { Part, Role } from "../../shared/schema.ts";
 
 /**
@@ -7,7 +8,8 @@ import type { Part, Role } from "../../shared/schema.ts";
  * OpenAI-compatible endpoints (OpenAI itself, local models).
  */
 
-export type ProviderMessage = { role: Role; parts: Part[] };
+export type ProviderPart = Exclude<Part, Attachment> | (Attachment & { data: string });
+export type ProviderMessage = { role: Role; parts: ProviderPart[] };
 
 export type ToolSpec = {
   name: string;

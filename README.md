@@ -25,6 +25,15 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   reply of several short paragraphs shown as one bubble per paragraph.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
+- Attachments: the paperclip in the composer accepts up to four images or UTF-8 text files,
+  including messages with no text. Remove a preview before sending, or open a thumbnail or
+  file chip in the conversation. PNG, JPEG, GIF, and WebP images are limited to 5 MiB each;
+  text and source files to 256 KiB each. Uploads stay under `data/uploads` (`FIO_DATA/uploads`
+  when configured), with attachment references in SQLite. Uploads and downloads use the app's
+  authentication. Anthropic receives image and document blocks, OpenAI-compatible endpoints
+  receive image data URLs and named text blocks, and Claude Code receives images on JSON stdin
+  and text documents in its transcript. Image support depends on the selected model. Removing
+  a preview does not delete the uploaded file; uploads are kept until removed from disk.
 - Providers: Anthropic through the official SDK (with GitHub tools), and `claude -p`
   for a Claude subscription without an API key (no tools; the capo gets a repo status
   snapshot in its system prompt instead), and any OpenAI-compatible endpoint: OpenAI itself,
