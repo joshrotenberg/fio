@@ -26,10 +26,12 @@ describe("repo tag colors", () => {
     "joshrotenberg/parole",
     "joshrotenberg/snodo",
     "a/b",
-  ])("%s reads at 4.5:1 on a light and a dark card", (repo) => {
+  ])("%s reads at 4.5:1 on cards and paper in both themes", (repo) => {
     const c = repoColors(repo);
     expect(contrastOf(c["--tag"], [255, 255, 255], 0.12)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastOf(c["--tag"], [0xf7, 0xf7, 0xf5], 0.12)).toBeGreaterThanOrEqual(4.5);
     expect(contrastOf(c["--tag-dark"], [0x1c, 0x1d, 0x21], 0.16)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastOf(c["--tag-dark"], [0x11, 0x12, 0x14], 0.16)).toBeGreaterThanOrEqual(4.5);
   });
 });
 

@@ -409,14 +409,15 @@ export function RepoTag({
 /**
  * The repo's hue at the lightness that reads at 4.5:1 on its chip, for light and dark themes. The
  * chip background is the color itself at 12% (light) or 16% (dark) over the card, so the contrast
- * is measured against that blend. Yellows and greens need a darker shade than blues.
+ * is measured against that blend. Light mode uses the darker paper background to cover chips
+ * outside cards too. Yellows and greens need a darker shade than blues.
  */
 export function repoColors(repo: string): Record<"--tag" | "--tag-dark", string> {
   let h = 0;
   for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
   const light = [...Array(40).keys()]
     .map((i) => 48 - i)
-    .find((l) => chipContrast(h, l, [255, 255, 255], 0.12) >= 4.6);
+    .find((l) => chipContrast(h, l, [0xf7, 0xf7, 0xf5], 0.12) >= 4.6);
   const dark = [...Array(40).keys()]
     .map((i) => 58 + i)
     .find((l) => chipContrast(h, l, [0x1c, 0x1d, 0x21], 0.16) >= 4.6);

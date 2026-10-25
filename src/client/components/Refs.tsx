@@ -94,7 +94,7 @@ export function Refs({ text, repo }: { text: string; repo?: string }) {
           x
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: parts of one string, in order.
-          <RefLink key={i} repo={x.repo} number={x.number}>
+          <RefLink key={i} repo={x.repo} number={x.number} href={x.url}>
             {x.text}
           </RefLink>
         ),
