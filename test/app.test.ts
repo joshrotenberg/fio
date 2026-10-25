@@ -572,6 +572,33 @@ describe("confirmed writes", () => {
     body: JSON.stringify(body),
   });
 
+  it("confirms a card from the chat with the tool result as the record", async () => {
+    const store = new Store(":memory:");
+    const card = new ActionStore(store.db).propose(
+      "file_issue",
+      { repo: "josh/fio", title: "fix: thing" },
+      "File issue on josh/fio: fix: thing",
+    );
+    const provider = new FakeProvider([
+      [call("c1", "confirm_action", { id: card.id.slice(0, 8) }), done("tool_calls")],
+      [text("Filed it."), done()],
+    ]);
+    const { app, github } = build({ provider, store });
+    await sse(await app.request("/api/chat", post({ text: "yes, file it" })));
+    expect(github.posts.map((p) => p.path)).toEqual(["/repos/josh/fio/issues"]);
+    const parts = store.list().map((m) => m.parts[0]);
+    // The call is followed directly by its result: no note lands between them.
+    const at = parts.findIndex((p) => p?.type === "tool_call");
+    expect(parts[at + 1]).toMatchObject({ type: "tool_result", name: "confirm_action" });
+    expect(parts[at + 1]?.type === "tool_result" && parts[at + 1]).toMatchObject({
+      is_error: false,
+    });
+    expect(JSON.stringify(parts[at + 1])).toContain(
+      "Filed https://github.com/josh/fio/issues/99: fix: thing",
+    );
+    expect(parts.at(-1)).toMatchObject({ type: "text", text: "Filed it." });
+  });
+
   it("proposes an issue from the chat, files it only on confirm, and notes it in the conversation", async () => {
     const provider = new FakeProvider([
       [

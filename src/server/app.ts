@@ -17,7 +17,7 @@ import {
   WorkerRestart,
 } from "../shared/jobs.ts";
 import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared/schema.ts";
-import type { ActionStore } from "./actions.ts";
+import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
@@ -25,6 +25,7 @@ import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
+import { healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import { OutputFiles } from "./outputs.ts";
 import { profileFor } from "./profiles.ts";
@@ -37,7 +38,9 @@ import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
 import {
+  actionTools,
   githubTools,
+  healthTools,
   jobTools,
   limitResult,
   recordTools,
@@ -141,11 +144,24 @@ export function createApp(store: Store, o: AppOptions) {
     }
   >();
 
+  const health = () =>
+    healthChecks({
+      capo: { provider: o.capo.id, model: o.capo.model },
+      messages: store.count(),
+      watch: o.watch,
+      jobs: o.jobs,
+      actions: o.actions,
+      tickLimitMin: Number(
+        process.env.FIO_HEALTH_TICK_MIN ?? 2.5 * Number(process.env.FIO_WATCH_MINUTES ?? 10),
+      ),
+      queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
+    });
   const readTools = [
-    ...githubTools(o.github, o.dashboard),
+    ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
-    ...watchTools(o.watch),
+    ...watchTools(o.watch, o.dashboard),
     ...recordTools(o.records),
+    ...healthTools(health),
   ];
   const contextBudget = o.contextBudget ?? 60_000;
 
@@ -220,6 +236,36 @@ export function createApp(store: Store, o: AppOptions) {
       watch: o.watch,
     });
   const staleMs = o.staleMs ?? 120_000;
+
+  /**
+   * Confirm a proposed write, from its card or from the chat: run it and note the outcome. From
+   * the chat the tool result is the record, since a note added mid-turn would land between the
+   * tool call and its result.
+   */
+  const confirmAction = async (id: string, note = true): Promise<Action | undefined> => {
+    const a = await o.actions.confirm(id, (action) =>
+      performWrite(o.github, action, o.repos, o.jobs),
+    );
+    if (!a) return undefined;
+    // The conversation records what happened, so every device sees it.
+    if (a.status === "done" || a.status === "failed") {
+      if (note)
+        store.add("assistant", [{ type: "text", text: writeNote(a) }], {
+          provider: "fio",
+          model: "action",
+        });
+      // The dashboard shows the change on its next read.
+      if (a.status === "done") void o.dashboard.get(true);
+    }
+    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
+      o.afterMerge?.({
+        repo: String(a.input.repo),
+        number: Number(a.input.number),
+        sha: String(a.result.sha ?? ""),
+      });
+    if (a.status === "done" && a.kind === "retry_job") void o.sprites?.wakeIfNeeded(o.jobs);
+    return a;
+  };
   let githubIdentity: Status["github"] = {
     configured: o.github.configured,
     login: null,
@@ -395,13 +441,17 @@ export function createApp(store: Store, o: AppOptions) {
       t.events.push(e);
       for (const wake of t.listeners) wake();
     };
+    // Cards proposed in this turn wait for the person's next message to be confirmed.
+    const proposed = new Set<string>();
     const tools = [
       ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, (id) => {
+      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
+        proposed.add(id);
         const a = o.actions.get(id);
         if (a)
           emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
       }),
+      ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
     const maxCalls = nativeCallBudget();
     const executed: ExecutedCall[] = [];
@@ -737,26 +787,8 @@ export function createApp(store: Store, o: AppOptions) {
     const before = o.actions.get(c.req.param("id"));
     if (!before) return c.json({ error: "not found" }, 404);
     if (before.status !== "proposed") return c.json(before);
-    const a = await o.actions.confirm(before.id, (action) =>
-      performWrite(o.github, action, o.repos),
-    );
-    if (!a) return c.json({ error: "not found" }, 404);
-    // The conversation records what happened, so every device sees it.
-    if (a.status === "done" || a.status === "failed") {
-      store.add("assistant", [{ type: "text", text: writeNote(a) }], {
-        provider: "fio",
-        model: "action",
-      });
-      // The dashboard shows the change on its next read.
-      if (a.status === "done") void o.dashboard.get(true);
-    }
-    if (a.status === "done" && a.kind === "merge_pull_request" && a.result?.merged)
-      o.afterMerge?.({
-        repo: String(a.input.repo),
-        number: Number(a.input.number),
-        sha: String(a.result.sha ?? ""),
-      });
-    return c.json(a);
+    const a = await confirmAction(before.id);
+    return a ? c.json(a) : c.json({ error: "not found" }, 404);
   });
 
   app.post("/api/actions/:id/dismiss", (c) => {
