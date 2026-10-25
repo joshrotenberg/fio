@@ -18,6 +18,7 @@ import { type ChatEvent, ChatRequest, messageText, type Status } from "../shared
 import type { ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
+import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
@@ -75,6 +76,8 @@ export type AppOptions = {
   staleMs?: number;
   /** Called after a merge confirmed from the chat lands, so a merge to fio can queue a deploy. */
   afterMerge?: (merged: { repo: string; number: number; sha: string }) => void;
+  /** The commit this capo runs, for the Environment panel and the capo's own prompt. */
+  build?: Deployment;
 };
 
 function setAuthCookie(c: Context, token: string) {
@@ -277,6 +280,7 @@ export function createApp(store: Store, o: AppOptions) {
       turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
       records: o.records.count(),
       github: githubIdentity,
+      build: o.build ? await o.build.status() : null,
     };
     return c.json(status);
   });
@@ -388,7 +392,8 @@ export function createApp(store: Store, o: AppOptions) {
                 repos: o.repos.list(),
                 dashboard: await o.dashboard.get(),
                 tools: o.capo.capabilities.tools,
-                self: self(),
+                // With the running build, so the capo can say what is deployed.
+                self: o.build ? { ...self(), build: await o.build.status() } : self(),
                 memory: memoryFor(text),
               }),
           },

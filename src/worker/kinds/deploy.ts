@@ -11,6 +11,8 @@ const Input = z.object({
   /** The merge that asked for the deploy; the checkout must contain it. */
   sha: z.string().default(""),
   reason: z.string().default(""),
+  /** The merged pull request, recorded in the build so the capo can say where it came from. */
+  pr: z.number().int().positive().optional(),
   /** The capo's own settings, so the new version keeps them. */
   env: z.record(z.string(), z.string()).default({}),
 });
@@ -57,7 +59,12 @@ export function deployKind(deps: { exec?: Exec } = {}): JobKind {
     async run(raw, ctx): Promise<JobReport> {
       const input = Input.parse(raw);
       const cwd = ctx.repoPath(input.repo);
-      const env = { ...hermeticEnv(), ...ctx.env, ...input.env };
+      const env = {
+        ...hermeticEnv(),
+        ...ctx.env,
+        ...input.env,
+        ...(input.pr ? { FIO_DEPLOY_PR: String(input.pr) } : {}),
+      };
       const step = async (cmd: string, args: string[]) => {
         ctx.emit({ type: "status", text: `${cmd} ${args.join(" ")}`, data: {} });
         const r = await exec(cmd, args, { cwd, env }, ctx);

@@ -4,6 +4,7 @@ import { serve } from "@hono/node-server";
 import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
 import { createApp } from "./app.ts";
+import { Deployment, readBuild } from "./build.ts";
 import { Store } from "./db.ts";
 import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
@@ -41,6 +42,10 @@ const github = new GitHubApi(findGitHubToken(dataDir));
 const dashboard = new DashboardCache(github, () => repos.list());
 const me = process.env.FIO_GITHUB_LOGIN ?? (await github.login().catch(() => null)) ?? "";
 const actions = new ActionStore(store.db);
+// The commit this capo runs: build.json from deploy.sh, or the checkout's HEAD.
+const selfRepo = process.env.FIO_SELF_REPO?.trim() || "joshrotenberg/fio";
+const buildInfo = readBuild(root);
+const build = new Deployment(buildInfo, { repo: selfRepo, github });
 // Deploy on merge: a merge to fio's own repo queues a deploy job when FIO_DEPLOY_SPRITE is set.
 const deploy = deployConfig();
 const publications = new Publications(store.db, github, (text) => {
@@ -91,6 +96,7 @@ const app = createApp(store, {
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
   architecture,
   afterMerge,
+  build,
   publications,
   distDir: existsSync(dist) ? dist : undefined,
 });
@@ -116,6 +122,6 @@ if (watchMinutes > 0) {
 
 serve({ fetch: app.fetch, port }, () => {
   console.error(
-    `fio on :${port} (capo ${capo.id}/${capo.model}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
+    `fio on :${port} (capo ${capo.id}/${capo.model}, commit ${buildInfo.commit?.slice(0, 7) ?? "unknown"}, github ${me || "none"}, watch ${watchMinutes > 0 ? `every ${watchMinutes} min` : "off"}, data ${dataDir}${token ? ", token auth" : ", no auth"})`,
   );
 });

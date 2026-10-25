@@ -5,6 +5,7 @@ import type { Outputs } from "../shared/outputs.ts";
 import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Home } from "./components/Home.tsx";
+import { commitUrl } from "./components/Panels.tsx";
 import type { ActionView, JobsView, WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
@@ -129,6 +130,21 @@ export function App() {
       <main className={`flex min-w-0 flex-1 flex-col ${chatOpen ? "hidden md:flex" : "flex"}`}>
         <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
           <Lockup className="h-7 w-auto" />
+          {status?.build?.commit && (
+            <a
+              href={commitUrl(status.build, status.build.commit)}
+              target="_blank"
+              rel="noreferrer"
+              title={
+                status.build.behind
+                  ? `${status.build.branch} is ${status.build.behind} commits ahead`
+                  : undefined
+              }
+              className={`font-mono text-xs hover:underline ${status.build.behind ? "text-wait" : "text-muted"}`}
+            >
+              {status.build.commit.slice(0, 7)}
+            </a>
+          )}
           {!chatOpen && (
             <button
               type="button"
