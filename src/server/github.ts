@@ -313,6 +313,13 @@ export class DashboardCache {
   private gh: GitHub;
   private repos: () => string[];
   private ttlMs: number;
+  private observers = new Set<(dashboard: Dashboard) => void>();
+
+  observe(listener: (dashboard: Dashboard) => void) {
+    this.observers.add(listener);
+    if (this.last) listener(this.last);
+    return () => this.observers.delete(listener);
+  }
 
   /** `repos` is read on every call, so a change to the list never serves or joins a fetch for the old one. */
   constructor(gh: GitHub, repos: () => string[], ttlMs = 60_000) {
@@ -357,6 +364,7 @@ export class DashboardCache {
     }
     // A fetch for a list that has since changed must not replace a newer result.
     if (this.latestKey === key) {
+      for (const observe of this.observers) observe(result);
       this.last = result;
       this.lastKey = key;
     }

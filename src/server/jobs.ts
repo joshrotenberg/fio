@@ -13,6 +13,7 @@ import {
   type WorkerClaim,
   type WorkerInfo,
 } from "../shared/jobs.ts";
+import { tagsFor } from "./tags.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS jobs (
@@ -163,7 +164,7 @@ export class JobStore {
 
   get(id: string): Job | undefined {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
-    return row ? fromRow(row) : undefined;
+    return row ? fromRow(row, this.db) : undefined;
   }
 
   /** A job by id or a unique prefix of it; throws when the prefix is ambiguous. */
@@ -177,7 +178,7 @@ export class JobStore {
       throw new Error(
         `${idOrPrefix} matches ${rows.length} jobs: ${rows.map((r) => r.id).join(", ")}`,
       );
-    return rows[0] ? fromRow(rows[0]) : undefined;
+    return rows[0] ? fromRow(rows[0], this.db) : undefined;
   }
 
   list(o: { status?: JobStatus; project?: string; limit?: number } = {}): Job[] {
@@ -194,7 +195,9 @@ export class JobStore {
     const sql = `SELECT * FROM jobs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, created_at DESC
       LIMIT ?`;
-    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map(fromRow);
+    return (this.db.prepare(sql).all(...args, o.limit ?? 50) as JobRow[]).map((r) =>
+      fromRow(r, this.db),
+    );
   }
 
   /** Every finished job with an attention item still waiting on an answer, however old. */
@@ -204,7 +207,9 @@ export class JobStore {
         `SELECT * FROM jobs WHERE result LIKE '%"answer":null%' ORDER BY COALESCE(finished_at, created_at) DESC`,
       )
       .all() as JobRow[];
-    return rows.map(fromRow).filter((j) => j.result?.attention.some((a) => a.answer === null));
+    return rows
+      .map((r) => fromRow(r, this.db))
+      .filter((j) => j.result?.attention.some((a) => a.answer === null));
   }
 
   /**
@@ -224,7 +229,7 @@ export class JobStore {
         : [];
     for (const row of rows) {
       if (!w.kinds.includes(row.kind)) continue;
-      const job = fromRow(row);
+      const job = fromRow(row, this.db);
       if (!canRun(w, job.needs)) continue;
       if (
         w.place === "sprite" &&
@@ -377,8 +382,9 @@ export class JobStore {
   }
 }
 
-function fromRow(r: JobRow): Job {
+function fromRow(r: JobRow, db: DatabaseSync): Job {
   return {
+    tags: tagsFor(db, `job:${r.id}`),
     id: r.id,
     project: r.project,
     kind: r.kind,

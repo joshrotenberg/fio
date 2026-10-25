@@ -2,15 +2,18 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { ActionStore } from "./actions.ts";
+import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
 import { Store } from "./db.ts";
 import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
+import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
 import { Sprites } from "./sprites.ts";
+import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -47,6 +50,14 @@ const afterMerge = (merged: { repo: string; number: number; sha: string }) => {
 };
 const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const tags = new TagStore(store.db);
+const cheapModel = process.env.FIO_TAG_MODEL ?? modelFor(capo.id, profileFor("tag_topics"));
+const tagger = new TopicTagger(tags, cheapModel ? providers.withModel(capo.id, cheapModel) : capo);
+// A tick drains one item; writes and chat never wait on a classifier call.
+setInterval(
+  () => void tagger.tick().catch((e) => console.error("tagging failed:", e)),
+  1000,
+).unref();
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -74,6 +85,7 @@ const app = createApp(store, {
   watch,
   actions,
   records,
+  tags,
   outputsDir: join(dataDir, "outputs"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),

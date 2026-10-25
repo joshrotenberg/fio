@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { AttentionItem, Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
 import { api } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { TagChips } from "./Tags.tsx";
 
 /** The queue: what is running, what waits, what finished, and where each one ran. */
 export function JobsPanel({
@@ -111,6 +112,7 @@ function JobRow({ job }: { job: Job }) {
           {relativeTime(job.finished_at ?? job.claimed_at ?? job.created_at)}
         </span>
       </button>
+      <TagChips tags={job.tags} />
       {open && (
         <div className="ml-6 flex flex-col gap-1 py-1">
           {label ? <p className="truncate text-muted">{String(label)}</p> : null}

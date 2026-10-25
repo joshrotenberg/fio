@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type WatchView } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { TagChips } from "./Tags.tsx";
 
 const ACTION_LABEL: Record<string, string> = {
   implement_issue: "implement",
@@ -40,6 +41,7 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             </a>{" "}
             {w.title}
           </p>
+          <TagChips tags={w.tags} />
           <p className="text-muted">asks because: {w.reason}</p>
           {w.error && <p className="text-bad">last attempt: {w.error}</p>}
           <div className="mt-1 flex gap-1">
@@ -77,6 +79,7 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
               {w.repo.split("/")[1]}#{w.number} {w.title}
             </a>
           </div>
+          <TagChips tags={w.tags} />
           {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}
         </div>
       ))}
