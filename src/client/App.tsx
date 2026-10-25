@@ -6,6 +6,7 @@ import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Home } from "./components/Home.tsx";
 import { commitUrl } from "./components/Panels.tsx";
+import { PauseButton } from "./components/PauseControl.tsx";
 import { RefProvider } from "./components/Refs.tsx";
 import { TagNavigation } from "./components/Tags.tsx";
 import type { ActionView, JobsView, WatchView } from "./lib/api.ts";
@@ -158,12 +159,13 @@ export function App() {
                   {status.build.commit.slice(0, 7)}
                 </a>
               )}
+              <PauseButton pause={status?.pause} onChange={() => void load()} />
               {!chatOpen && (
                 <button
                   type="button"
                   onClick={() => toggleChat(true)}
                   aria-label="Open the chat"
-                  className="relative ml-auto flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm"
+                  className="relative flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm"
                 >
                   <MessageCircle size={16} />
                   Chat
