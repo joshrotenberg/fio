@@ -25,6 +25,9 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   reply of several short paragraphs shown as one bubble per paragraph.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
+- Reactions: a thumbs up beside Reply on the last bubble of a capo reply, stored per message
+  (`POST /api/messages/:id/reaction` with `{"reaction": "+1"}`, or `null` to clear). The capo
+  sees a note ahead of a reply that has one, as feedback.
 - Attachments: the paperclip in the composer accepts up to four images or UTF-8 text files,
   including messages with no text. Remove a preview before sending, or open a thumbnail or
   file chip in the conversation. PNG, JPEG, GIF, and WebP images are limited to 5 MiB each;

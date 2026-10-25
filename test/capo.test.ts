@@ -192,6 +192,31 @@ describe("runCapo", () => {
       },
     ]);
   });
+
+  it("shows the model a reaction on its reply without storing it in the text", async () => {
+    const store = new Store(":memory:");
+    store.add("user", [{ type: "text", text: "what is open on fio?" }]);
+    const answer = store.add("assistant", [
+      { type: "tool_call", id: "c1", name: "t", input: {} },
+      { type: "text", text: "Three issues." },
+    ]);
+    store.react(answer.id, "+1");
+    const mine = store.add("user", [{ type: "text", text: "thanks" }]);
+    store.react(mine.id, "+1");
+    const provider = new FakeProvider([[text("ok"), done()]]);
+    await runCapo({ provider, tools: [], store, system: async () => "" }, "next", () => {});
+    const history = provider.requests[0]?.messages ?? [];
+    expect(history[1]?.parts).toEqual([
+      { type: "tool_call", id: "c1", name: "t", input: {} },
+      {
+        type: "text",
+        text: "[The person reacted to this reply with a thumbs up]\n\nThree issues.",
+      },
+    ]);
+    // Only replies from the capo carry the note.
+    expect(history[2]?.parts).toEqual([{ type: "text", text: "thanks" }]);
+    expect(store.get(answer.id)?.parts.at(-1)).toEqual({ type: "text", text: "Three issues." });
+  });
 });
 
 describe("native tool budget", () => {

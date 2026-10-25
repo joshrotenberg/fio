@@ -32,6 +32,11 @@ export const ItemContext = z.object({
 });
 export type ItemContext = z.infer<typeof ItemContext>;
 
+/** Reactions a bubble can carry. A reaction on a capo reply is feedback the capo reads. */
+export const REACTIONS = ["+1"] as const;
+export const Reaction = z.enum(REACTIONS);
+export type Reaction = z.infer<typeof Reaction>;
+
 export const Message = z.object({
   tags: z.array(z.string()).optional(),
   id: z.number().int(),
@@ -44,6 +49,7 @@ export const Message = z.object({
   /** The earlier message this one replies to, shown quoted above it. */
   reply_to: z.number().int().nullable().default(null),
   context: ItemContext.optional(),
+  reaction: Reaction.nullable().default(null),
   created_at: z.number().int(),
 });
 export type Message = z.infer<typeof Message>;
@@ -59,6 +65,10 @@ export const ChatRequest = z
     message: "Add a message or an attachment.",
   });
 export type ChatRequest = z.infer<typeof ChatRequest>;
+
+/** Set a message's reaction, or clear it with null. */
+export const ReactionRequest = z.object({ reaction: Reaction.nullable() });
+export type ReactionRequest = z.infer<typeof ReactionRequest>;
 
 /** Events on the chat stream, in the order the client sees them. */
 export type ChatEvent =

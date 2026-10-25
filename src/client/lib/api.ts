@@ -3,7 +3,14 @@ import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Release } from "../../shared/releases.ts";
-import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
+import type {
+  ChatEvent,
+  ChatRequest,
+  Dashboard,
+  Message,
+  Reaction,
+  Status,
+} from "../../shared/schema.ts";
 import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
@@ -106,6 +113,8 @@ export const api = {
   outputs: () => req<Outputs>("/api/outputs"),
   messages: (before?: number) =>
     req<{ messages: Message[] }>(`/api/messages?limit=200${before ? `&before=${before}` : ""}`),
+  react: (id: number, reaction: Reaction | null) =>
+    req<Message>(`/api/messages/${id}/reaction`, json("POST", { reaction })),
   repos: (refresh = false) => req<Dashboard>(`/api/repos${refresh ? "?refresh=1" : ""}`),
   changes: (refresh = false) => req<Changes>(`/api/changes${refresh ? "?refresh=1" : ""}`),
   jobs: () =>

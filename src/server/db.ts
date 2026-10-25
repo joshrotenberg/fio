@@ -4,6 +4,7 @@ import {
   type ItemContext,
   type Message,
   type Part,
+  type Reaction,
   type Role,
 } from "../shared/schema.ts";
 import { tagsFor } from "./tags.ts";
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS messages (
   output_tokens INTEGER,
   reply_to INTEGER,
   context TEXT,
+  reaction TEXT,
   created_at INTEGER NOT NULL
 );
 `;
@@ -33,6 +35,7 @@ type Row = {
   output_tokens: number | null;
   reply_to: number | null;
   context: string | null;
+  reaction: string | null;
   created_at: number;
 };
 
@@ -45,7 +48,7 @@ export type MessageMeta = {
   context?: ItemContext;
 };
 
-/** The one conversation. Messages are append-only. */
+/** The one conversation. Messages are append-only; only a reaction changes afterwards. */
 export class Store {
   /** Shared with JobStore and the records index, which live in the same file. */
   readonly db: DatabaseSync;
@@ -59,6 +62,8 @@ export class Store {
       this.db.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
     if (!cols.some((c) => c.name === "context"))
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT");
+    if (!cols.some((c) => c.name === "reaction"))
+      this.db.exec("ALTER TABLE messages ADD COLUMN reaction TEXT");
   }
 
   add(role: Role, parts: Part[], meta: MessageMeta = {}, now = Date.now()): Message {
@@ -87,6 +92,12 @@ export class Store {
   get(id: number): Message | undefined {
     const row = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Row | undefined;
     return row ? fromRow(row, this.db) : undefined;
+  }
+
+  /** Set or clear a message's reaction. Undefined when there is no such message. */
+  react(id: number, reaction: Reaction | null): Message | undefined {
+    this.db.prepare("UPDATE messages SET reaction = ? WHERE id = ?").run(reaction, id);
+    return this.get(id);
   }
 
   /** The newest messages, oldest first. `before` pages backwards. */
@@ -188,6 +199,7 @@ function fromRow(r: Row, db: DatabaseSync): Message {
     output_tokens: r.output_tokens,
     reply_to: r.reply_to,
     ...(r.context ? { context: JSON.parse(r.context) as ItemContext } : {}),
+    reaction: r.reaction as Reaction | null,
     created_at: r.created_at,
   };
 }

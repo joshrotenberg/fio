@@ -70,6 +70,16 @@ describe("Store", () => {
     expect(first.reply_to).toBeNull();
   });
 
+  it("sets and clears a reaction, and says when there is no message", () => {
+    const s = new Store(":memory:");
+    const m = s.add("assistant", [{ type: "text", text: "a" }]);
+    expect(m.reaction).toBeNull();
+    expect(s.react(m.id, "+1")?.reaction).toBe("+1");
+    expect(s.list()[0]?.reaction).toBe("+1");
+    expect(s.react(m.id, null)?.reaction).toBeNull();
+    expect(s.react(999, "+1")).toBeUndefined();
+  });
+
   it("adds reply and dashboard context columns to an older database", () => {
     const path = join(mkdtempSync(join(tmpdir(), "fio-store-")), "fio.db");
     const old = new DatabaseSync(path);
@@ -80,6 +90,8 @@ describe("Store", () => {
     old.close();
     const s = new Store(path);
     expect(s.get(1)?.reply_to).toBeNull();
+    expect(s.get(1)?.reaction).toBeNull();
+    expect(s.react(1, "+1")?.reaction).toBe("+1");
     expect(s.add("user", [], { reply_to: 1 }).reply_to).toBe(1);
     const context = { title: "josh/fio", text: "Repo: josh/fio" };
     const message = s.add("user", [{ type: "text", text: "discuss" }], { context });

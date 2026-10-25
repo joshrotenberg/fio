@@ -1,4 +1,14 @@
-import { ArrowDown, ArrowUp, FileText, Paperclip, Reply, Square, Wrench, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  FileText,
+  Paperclip,
+  Reply,
+  Square,
+  ThumbsUp,
+  Wrench,
+  X,
+} from "lucide-react";
 import {
   type ReactElement,
   type ReactNode,
@@ -329,6 +339,18 @@ export function Chat({
     box.current?.focus();
   };
 
+  /** Toggle a thumbs up, showing it at once and putting it back if the server refuses. */
+  const react = (m: Message) => {
+    const next = m.reaction ? null : "+1";
+    const set = (reaction: Message["reaction"]) =>
+      setMessages((all) => all.map((x) => (x.id === m.id ? { ...x, reaction } : x)));
+    set(next);
+    api.react(m.id, next).catch((e) => {
+      set(m.reaction);
+      setError(e instanceof Error ? e.message : String(e));
+    });
+  };
+
   const upload = async (files: File[]) => {
     if (uploadingRef.current || busyRef.current) return;
     if (attachments.length + files.length > MAX_ATTACHMENTS) {
@@ -368,6 +390,7 @@ export function Chat({
               previous={messages[i - 1]}
               quoted={m.reply_to ? messages.find((x) => x.id === m.reply_to) : undefined}
               onReply={reply}
+              onReact={react}
             />
           ))}
           {activity.map((a) => (
@@ -578,12 +601,14 @@ function MessageView({
   previous,
   quoted,
   onReply,
+  onReact,
 }: {
   message: Message;
   previous?: Message;
   /** The message this one replies to, when it is loaded. */
   quoted?: Message;
   onReply: (m: Message) => void;
+  onReact: (m: Message) => void;
 }) {
   const items: ReactElement[] = [];
   if (!previous || message.created_at - previous.created_at > GROUP_GAP) {
@@ -593,6 +618,8 @@ function MessageView({
       </div>,
     );
   }
+  // A capo message's reaction sits on its last bubble.
+  const lastText = message.parts.findLastIndex((p) => p.type === "text" && p.text.trim());
   let first = true;
   message.parts.forEach((p, i) => {
     const key = `${message.id}-${i}`;
@@ -610,6 +637,11 @@ function MessageView({
             }
             context={first ? message.context : undefined}
             onReply={() => onReply(message)}
+            reaction={
+              message.role === "assistant" && i === lastText && j === bubbles.length - 1
+                ? { on: message.reaction === "+1", toggle: () => onReact(message) }
+                : undefined
+            }
           >
             {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
           </Bubble>,
@@ -682,6 +714,7 @@ function AttachmentView({
 /**
  * A chat bubble. With `quote`, the replied-to message sits above it as a small line that
  * scrolls to the original; with `onReply`, a reply action shows on hover (always on touch).
+ * With `reaction`, a thumbs up does the same, and stays shown once it is set.
  */
 function Bubble({
   from,
@@ -690,6 +723,7 @@ function Bubble({
   quote,
   context,
   onReply,
+  reaction,
 }: {
   from: Message["role"];
   children: ReactNode;
@@ -697,6 +731,7 @@ function Bubble({
   quote?: { id: number; message?: Message };
   context?: ItemContext;
   onReply?: () => void;
+  reaction?: { on: boolean; toggle: () => void };
 }) {
   const user = from === "user";
   const bubble = user ? (
@@ -735,6 +770,17 @@ function Bubble({
             className="shrink-0 rounded-full p-1.5 text-muted opacity-0 hover:bg-panel focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60"
           >
             <Reply size={14} />
+          </button>
+        )}
+        {reaction && (
+          <button
+            type="button"
+            onClick={reaction.toggle}
+            aria-label={reaction.on ? "Remove thumbs up" : "Thumbs up"}
+            aria-pressed={reaction.on}
+            className={`shrink-0 rounded-full p-1.5 hover:bg-panel ${reaction.on ? "text-accent" : "text-muted opacity-0 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60"}`}
+          >
+            <ThumbsUp size={14} fill={reaction.on ? "currentColor" : "none"} />
           </button>
         )}
       </div>
