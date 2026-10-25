@@ -134,7 +134,8 @@
                :task (let [[repo days] *command-line-args*
                            r (api (str "/api/lanes/report?repo=" repo (when days (str "&days=" days))))
                            rows [[:jobs "jobs"] [:items "items"] [:failed_items "failed items"]
-                                 [:tokens_per_item "tokens per item"] [:median_minutes "median minutes, queued to done"]
+                                 [:tokens_per_item "tokens per item"] [:fresh_tokens_per_item "fresh tokens per item"]
+                                 [:jobs_missing_cache "jobs without cache figures"] [:median_minutes "median minutes, queued to done"]
                                  [:conflicts_per_merge "conflict jobs per merge"] [:first_pass_rate "first-pass review approval"]]]
                        (println (:repo r) (:mode r))
                        (println (format "%-32s %12s %12s" "" "before" "lane"))
