@@ -27,6 +27,7 @@ import {
 } from "../shared/schema.ts";
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
+import { addResearchRevision } from "./agents/research.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
@@ -55,6 +56,7 @@ import {
   limitResult,
   recordTools,
   researchTools,
+  startResearchTool,
   type Tool,
   tagTools,
   watchTools,
@@ -208,14 +210,14 @@ export function createApp(store: Store, o: AppOptions) {
   };
   o.jobs.events.on(
     "finished",
-    (job: {
-      id: string;
-      kind: string;
-      project: string;
-      status: string;
-      result: JobResult | null;
-    }) => {
+    (job: Pick<Job, "id" | "kind" | "project" | "status" | "input" | "result">) => {
       if (job.result) changes.report(job.project, job.result);
+      // A research job's write-up is its document's next revision.
+      try {
+        addResearchRevision(research, job);
+      } catch (e) {
+        console.error(`research revision for job ${job.id} failed:`, e);
+      }
       if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
       const text = [
         job.result.done,
@@ -288,7 +290,7 @@ export function createApp(store: Store, o: AppOptions) {
    */
   const confirmAction = async (id: string, note = true): Promise<Action | undefined> => {
     const a = await o.actions.confirm(id, (action) =>
-      performWrite(o.github, action, o.repos, o.jobs),
+      performWrite(o.github, action, o.repos, o.jobs, research),
     );
     if (!a) return undefined;
     // The conversation records what happened, so every device sees it.
@@ -540,21 +542,23 @@ export function createApp(store: Store, o: AppOptions) {
     };
     // Cards proposed in this turn wait for the person's next message to be confirmed.
     const proposed = new Set<string>();
+    const onProposal = (id: string) => {
+      proposed.add(id);
+      const a = o.actions.get(id);
+      if (a)
+        emit({
+          type: "proposal",
+          id: a.id,
+          kind: a.kind,
+          summary: a.summary,
+          input: a.input,
+          tags: tagged("action", a).tags,
+        });
+    };
     const tools = [
       ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
-        proposed.add(id);
-        const a = o.actions.get(id);
-        if (a)
-          emit({
-            type: "proposal",
-            id: a.id,
-            kind: a.kind,
-            summary: a.summary,
-            input: a.input,
-            tags: tagged("action", a).tags,
-          });
-      }),
+      ...writeTools(o.actions, o.github, o.repos, o.jobs, onProposal),
+      startResearchTool(research, o.jobs, o.actions, onProposal),
       ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
     const maxCalls = nativeCallBudget();

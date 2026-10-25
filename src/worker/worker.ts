@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { LocalRunner } from "../server/runner/local.ts";
 import {
   type Job,
@@ -7,6 +9,7 @@ import {
   type WorkerClaim,
   type WorkerDetails,
 } from "../shared/jobs.ts";
+import { RESEARCH_FILE } from "../shared/research.ts";
 import type { JobKind } from "./kinds/types.ts";
 
 export type WorkerConfig = {
@@ -186,17 +189,22 @@ export async function runWorker(
           env: Object.assign({}, ...[...paths.keys()].map((r) => deps.checkouts.cacheEnv(r))),
         });
         const r = JobReport.parse(report);
+        // A research job on an agent harness leaves its write-up in the worktree.
+        const document =
+          r.document ??
+          (typeof job.input.research === "string" ? await researchFile(paths) : undefined);
         const files = new Set<string>();
         for (const repo of used) {
           try {
             for (const file of (await deps.checkouts.changedFiles?.(repo, job.id)) ?? [])
-              files.add(file);
+              if (!(document && file === RESEARCH_FILE)) files.add(file);
           } catch (e) {
             log(`changed files for ${job.id}: ${e}`);
           }
         }
         return {
           ...r,
+          ...(document ? { document } : {}),
           attention: r.attention.map((a, i) => ({
             ...a,
             id: `${job.id.slice(0, 8)}-${i + 1}`,
@@ -207,6 +215,16 @@ export async function runWorker(
       },
     });
     o.signal?.addEventListener("abort", handle.cancel);
+    // A research budget's minutes are a hard limit: the job is stopped when they run out.
+    const minutes = Number((job.input.budget as { minutes?: unknown } | undefined)?.minutes);
+    let overtime = false;
+    const limit =
+      minutes > 0
+        ? setTimeout(() => {
+            overtime = true;
+            handle.cancel();
+          }, minutes * 60_000)
+        : undefined;
     let failed = false;
     try {
       const result = await handle.result;
@@ -221,12 +239,17 @@ export async function runWorker(
       clearInterval(timer);
       clearInterval(pulse);
       await flush();
-      const error = e instanceof Error ? e.message : String(e);
+      const error = overtime
+        ? `stopped at its budget of ${minutes} minutes`
+        : e instanceof Error
+          ? e.message
+          : String(e);
       await api(`/api/jobs/${job.id}/finish`, { error }).catch((err) =>
         log(`finish ${job.id}: ${err}`),
       );
       log(`failed ${job.kind} ${job.id}: ${error.split("\n")[0]}`);
     } finally {
+      clearTimeout(limit);
       finished++;
       for (const repo of used) {
         await deps.checkouts
@@ -380,6 +403,15 @@ export async function runWorker(
   if (drainPulse) clearInterval(drainPulse);
   clearInterval(chores);
   return finished;
+}
+
+/** The first non-empty write-up among a job's worktrees. */
+async function researchFile(paths: Map<string, string>): Promise<string | undefined> {
+  for (const dir of paths.values()) {
+    const text = await readFile(join(dir, RESEARCH_FILE), "utf8").catch(() => "");
+    if (text.trim()) return text;
+  }
+  return undefined;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

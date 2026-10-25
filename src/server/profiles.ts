@@ -17,6 +17,7 @@ export const PROFILES: Record<string, Profile> = {
   subagent: { tier: "mid", effort: "medium" },
   tag_topics: { tier: "cheap", effort: "low" },
   self_review: { tier: "mid", effort: "medium" },
+  research: { tier: "mid", effort: "medium" },
   default: { tier: "mid", effort: "medium" },
 };
 

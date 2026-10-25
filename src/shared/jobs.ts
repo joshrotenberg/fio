@@ -69,6 +69,11 @@ export const JobResult = z.object({
       files: z.array(z.string()).default([]),
     })
     .default({ commits: [], prs: [], files: [] }),
+  /**
+   * A research job's write-up, as Markdown: the next revision of its document. Optional, so
+   * other kinds and older workers are unaffected. See docs/research.md.
+   */
+  document: z.string().optional(),
 });
 export type JobResult = z.infer<typeof JobResult>;
 

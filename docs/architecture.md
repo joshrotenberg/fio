@@ -28,5 +28,6 @@ and repo state into jobs for workers.
 - **Runs**: locally on the Mac today (`npm start`, `npm run worker`); a Sprite later with the
   same code. fio manages its own repo, so its backlog goes through the same loop.
 - **Research**: one document per question with revisions (`research.ts`), the current one in
-  the records index, mirrored as Markdown under `data/outputs/research`. Research jobs that
-  write revisions are planned; see [research.md](research.md).
+  the records index, mirrored as Markdown under `data/outputs/research`. Research jobs
+  (`agents/research.ts`) run on the subagent and agent kinds and add their write-up as the next
+  revision; see [research.md](research.md).

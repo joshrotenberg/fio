@@ -92,6 +92,19 @@ dashboard shows as the primary button, first in the row. Two conventions ride on
 `VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
 
+A report may also carry `document`, a string of Markdown: a research job's write-up, which
+the capo adds as the next revision of the research document named by `input.research`. It is
+optional; reports without it are unchanged. A research job's `input` carries `research` (the
+document name), `mode` (`write-up`, `read`, or `prototype`), `prompt`, an optional
+`follow_up`, `budget` (`minutes`, `tokens`), and `profile`. The reference worker fills
+`document` as follows:
+- `subagent`: when `input.research` is set, the model's structured output requires
+  `document`.
+- `claude-code` and `codex`: the agent writes `RESEARCH.md` at the root of the job's worktree,
+  and the worker reads it into `document` before finishing when the report has none.
+- Any kind: when `input.budget.minutes` is set, the worker cancels the job after that many
+  minutes and finishes it with the error `stopped at its budget of N minutes`.
+
 ## Restart
 
 A worker that updates itself records it with `POST /api/workers/{worker id}/restart`:
