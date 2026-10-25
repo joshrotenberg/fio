@@ -49,6 +49,8 @@ export type Work = {
   job_id: string | null;
   /** Why the last attempt did not land: GitHub's status and message, and what fio did next. */
   error: string | null;
+  /** Which pass recorded it: "timer", "request", or "after job <id>". */
+  pass?: string;
   created_at: number;
   updated_at: number;
 };
@@ -66,7 +68,7 @@ export type Candidate = {
   decision: Decision;
 };
 
-/** How close an action is to done; lower goes first when acts compete for a repo's slot. */
+/** How close an action is to done; lower goes first when acts compete for a repo's slots. */
 const STAGE: Record<Action, number> = {
   merge_pr: 0,
   ready_pr: 0,
@@ -81,7 +83,7 @@ const STAGE: Record<Action, number> = {
 };
 
 /**
- * Candidates in the order they get a repo's one act: work in progress before new work, the
+ * Candidates in the order they get a repo's acts: work in progress before new work, the
  * PR closest to done first, and the oldest PR first within a step, so a newer PR's next step
  * never starves an older one. Implement candidates keep their priority order from `plan`.
  */
@@ -336,13 +338,24 @@ export type WatchDeps = {
   afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
   /** Repos whose building work goes to a resident lane (#134); all cold without it. */
   lanes?: Lanes;
+  /** A fresh dashboard for the pass a finished job starts; without it only the timer passes. */
+  refresh?: () => Promise<Dashboard>;
+  /** How long after a job finishes its repo's pass runs, so a burst is one pass; 30 seconds. */
+  followUpMs?: number;
+  /** Cold acts queued or running per repo at once; FIO_REPO_ACTS, 2 by default. */
+  repoActs?: number;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
 
-/** Per-tick limits: acts queued and implement_issue proposals made, by repo. */
-type Limits = { active: Map<string, number>; proposed: Map<string, number> };
-const newLimits = (): Limits => ({ active: new Map(), proposed: new Map() });
+/** Per-pass counts: cold acts open and implement_issue proposals made, by repo, and who is passing. */
+type Limits = { acts: Map<string, number>; proposed: Map<string, number>; pass: string };
+const newLimits = (pass = "request"): Limits => ({ acts: new Map(), proposed: new Map(), pass });
+
+const repoActs = () => {
+  const n = Number(process.env.FIO_REPO_ACTS ?? 2);
+  return Number.isInteger(n) && n > 0 ? n : 2;
+};
 
 const selfRepo = () => process.env.FIO_SELF_REPO || "joshrotenberg/fio";
 
@@ -358,6 +371,11 @@ export class Watch {
   /** Pull requests by repo and number, from the last look, for the direct steps. */
   private pulls = new Map<string, { repo: RepoStatus; pull: PullSummary }>();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
+  /** Repos whose jobs finished, with those job ids, waiting for their follow-up pass. */
+  private followUps = new Map<string, string[]>();
+  private followTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The tail of the pass chain: every pass starts after the one before it ends. */
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(db: DatabaseSync, jobs: JobStore, me: string, deps: WatchDeps = {}) {
     this.db = db;
@@ -372,6 +390,7 @@ export class Watch {
       this.db.exec("ALTER TABLE work ADD COLUMN release TEXT");
     if (!cols.some((c) => c.name === "release_check"))
       this.db.exec("ALTER TABLE work ADD COLUMN release_check TEXT");
+    if (!cols.some((c) => c.name === "pass")) this.db.exec("ALTER TABLE work ADD COLUMN pass TEXT");
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS release_checks (repo TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL, base TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, job_id TEXT NOT NULL, at INTEGER NOT NULL)`,
     );
@@ -381,9 +400,11 @@ export class Watch {
         id: string;
         status: string;
         harness: string | null;
+        project?: string;
         result: { done: string } | null;
       }) => {
         this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
+        if (job.project) this.followUp(job.project, job.id);
         if (job.status === "done" && job.result) {
           this.recordReview(job.id, job.harness ?? "", job.result.done);
           this.recordCheck(job.id, job.result.done);
@@ -398,7 +419,7 @@ export class Watch {
   }
 
   /** Candidates and decisions for the current state, recorded as the last look but not acted on. */
-  preview(d: Dashboard, now = Date.now()): Candidate[] {
+  preview(d: Dashboard, now = Date.now(), scope?: Set<string>): Candidate[] {
     const candidates = plan(d, {
       me: this.me,
       activeJobs: (repo) => this.activeJobs(repo),
@@ -409,8 +430,13 @@ export class Watch {
       harnesses: this.harnesses(),
       selfRepo: selfRepo(),
     });
-    this.last = { at: now, candidates, error: d.error };
-    this.pulls.clear();
+    // A pass for some repos keeps what the last look knew about the others.
+    const kept = (this.last?.candidates ?? []).filter(
+      (c) => scope && !scope.has(`${c.repo.owner}/${c.repo.name}`),
+    );
+    this.last = { at: now, candidates: [...kept, ...candidates], error: d.error };
+    for (const key of [...this.pulls.keys()])
+      if (!scope || scope.has(key.split("#")[0] ?? "")) this.pulls.delete(key);
     for (const r of d.repos)
       for (const p of r.pulls)
         this.pulls.set(`${r.owner}/${r.name}#${p.number}`, { repo: r, pull: p });
@@ -419,22 +445,72 @@ export class Watch {
 
   /**
    * One pass: decide every candidate, queue the acts, propose the asks, note the skips.
-   * Only one act per repo queues per tick; the others are left for a later tick, once
-   * that job is done, rather than recorded as skipped.
+   * A target (repo and number) has at most one act queued or running, and a repo at most
+   * `repoActs` cold acts; the others are left for a later pass rather than recorded as skipped.
    */
-  tick(d: Dashboard, now = Date.now()): Promise<Work[]> {
-    // The timer, the endpoint, and the chat can all ask for a tick; one in flight is joined, so
-    // two passes never decide the same candidate at once.
-    this.ticking ??= this.pass(d, now).finally(() => {
+  tick(d: Dashboard, now = Date.now(), by = "timer"): Promise<Work[]> {
+    // The timer, the endpoint, and the chat can all ask for a tick; one waiting is joined, and
+    // every pass runs after the one before it, so two never decide the same candidate at once.
+    this.ticking ??= this.serial(() => {
       this.ticking = null;
+      return this.pass(d, now, by);
     });
     return this.ticking;
   }
 
   private ticking: Promise<Work[]> | null = null;
 
-  private async pass(d: Dashboard, now: number): Promise<Work[]> {
-    const candidates = this.preview(d, now);
+  private serial<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(run, run);
+    this.chain = next.catch(() => {});
+    return next;
+  }
+
+  /** Note a finished job; its repo gets a pass once the follow-up window closes. */
+  private followUp(repo: string, jobId: string) {
+    if (!this.deps.refresh || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+    this.followUps.set(repo, [...(this.followUps.get(repo) ?? []), jobId]);
+    // The window opens at the first finish and is not extended, so a steady stream of
+    // finishes still gets a pass every window.
+    this.followTimer ??= setTimeout(() => {
+      this.followTimer = null;
+      void this.flushFollowUps().catch((e) => console.error("watch follow-up failed:", e));
+    }, this.deps.followUpMs ?? 30_000);
+    this.followTimer.unref?.();
+  }
+
+  /**
+   * The pass finished jobs asked for: a fresh dashboard, then a pass over only their repos.
+   * Runs in the pass chain, so it waits for a tick in progress.
+   */
+  flushFollowUps(now?: number): Promise<Work[]> {
+    if (this.followTimer) clearTimeout(this.followTimer);
+    this.followTimer = null;
+    const due = new Map(this.followUps);
+    this.followUps.clear();
+    const refresh = this.deps.refresh;
+    if (!due.size || !refresh) return Promise.resolve([]);
+    return this.serial(async () => {
+      const d = await refresh();
+      const scope = new Set(due.keys());
+      const ids = [...due.values()].flat().map((id) => id.slice(0, 8));
+      const by = `after job${ids.length > 1 ? "s" : ""} ${ids.join(", ")}`;
+      const touched = await this.pass(
+        { ...d, repos: d.repos.filter((r) => scope.has(`${r.owner}/${r.name}`)) },
+        now ?? Date.now(),
+        by,
+        scope,
+      );
+      if (touched.length)
+        console.error(
+          `watch (${by}): ${touched.map((w) => `${w.action} ${w.repo}#${w.number} ${w.status}`).join("; ")}`,
+        );
+      return touched;
+    });
+  }
+
+  private async pass(d: Dashboard, now: number, by: string, scope?: Set<string>): Promise<Work[]> {
+    const candidates = this.preview(d, now, scope);
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
     const live = new Map(
@@ -449,7 +525,8 @@ export class Watch {
         ...r.pulls.map((p) => `${r.owner}/${r.name}#${p.number}`),
       ]),
     );
-    for (const w of d.error ? [] : this.proposals()) {
+    const proposals = this.proposals().filter((w) => !scope || scope.has(w.repo));
+    for (const w of d.error ? [] : proposals) {
       const sha = live.get(`${w.repo}|${w.action}|${w.number}`);
       if (sha !== undefined) {
         if (w.release) {
@@ -482,7 +559,7 @@ export class Watch {
         .run(now, w.id);
       touched.push(this.get(w.id) ?? w);
     }
-    const limits = newLimits();
+    const limits = newLimits(by);
     for (const c of finishFirst(candidates)) touched.push(...(await this.consider(c, now, limits)));
     return touched;
   }
@@ -509,11 +586,14 @@ export class Watch {
     }
     const lane = decision.verdict === "act" && Boolean(this.deps.lanes?.resident(repo, c.action));
     if (lane && !this.laneRoom(repo)) return [];
-    if (decision.verdict === "act" && !lane) {
-      const n = limits.active.get(repo) ?? this.activeJobs(repo);
-      if (n >= 1) return [];
-      // A direct step finishes within the tick and holds no job, so it leaves the slot free.
-      limits.active.set(repo, DIRECT.includes(c.action) ? n : n + 1);
+    // One act at a time per target, whatever the action, lane or cold.
+    if (decision.verdict === "act" && this.busy(repo, c.number)) return [];
+    if (decision.verdict === "act" && !lane && !DIRECT.includes(c.action)) {
+      // Cold acts already queued or running count; a direct step finishes within the pass and
+      // holds no job, so it takes no slot.
+      const n = limits.acts.get(repo) ?? this.activeJobs(repo);
+      if (n >= (this.deps.repoActs ?? repoActs())) return [];
+      limits.acts.set(repo, n + 1);
     }
     if (decision.verdict === "ask") {
       const dismissed = c.release
@@ -552,6 +632,7 @@ export class Watch {
         decision.verdict === "act" ? "queued" : decision.verdict === "ask" ? "proposed" : "skipped",
       job_id: null,
       error: null,
+      pass: limits.pass,
       created_at: now,
       updated_at: now,
     };
@@ -967,6 +1048,7 @@ export class Watch {
       sha: w.sha,
       prompt: workPrompt(w),
       decision: { rule: w.rule, reason: w.reason },
+      pass: w.pass ?? "",
     };
   }
 
@@ -1007,6 +1089,7 @@ export class Watch {
           sha: w.sha,
           action: w.action,
           number: w.number,
+          pass: w.pass ?? "",
         },
         needs: { repos: [w.repo] },
       });
@@ -1029,6 +1112,7 @@ export class Watch {
         sha: w.sha,
         profile: profileFor(w.action, this.count(w.repo, w.action, w.number, "failed")),
         decision: { rule: w.rule, reason: w.reason },
+        pass: w.pass ?? "",
       },
       needs: { repos: [w.repo], credentials: ["gh", harness === "codex" ? "codex" : "claude"] },
     });
@@ -1083,6 +1167,17 @@ export class Watch {
       .get(repo, action, n) as Work | undefined;
   }
 
+  /** Whether an act for this issue or PR is queued or running, whatever the action. */
+  private busy(repo: string, n: number): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          "SELECT 1 FROM work WHERE repo = ? AND number = ? AND status = 'queued' AND action NOT IN ('ready_pr', 'merge_pr') LIMIT 1",
+        )
+        .get(repo, n),
+    );
+  }
+
   private count(
     repo: string,
     action: Action | undefined,
@@ -1104,8 +1199,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, pass)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -1126,6 +1221,7 @@ export class Watch {
         w.updated_at,
         w.release ? JSON.stringify(w.release) : null,
         w.release_check ?? null,
+        w.pass ?? null,
       );
   }
 
@@ -1150,5 +1246,6 @@ function workRow(row: Record<string, unknown>): Work {
     ...row,
     release: row.release ? JSON.parse(String(row.release)) : undefined,
     release_check: row.release_check ?? undefined,
+    pass: row.pass ?? undefined,
   } as Work;
 }

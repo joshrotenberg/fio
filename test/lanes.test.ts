@@ -114,10 +114,15 @@ describe("lane mailbox", () => {
     expect(jobs.claim("mac", { ...mac, running: 1 })?.id).toBe(next?.id);
   });
 
-  it("leaves a cold repo's work as one cold job per tick", async () => {
+  it("leaves a cold repo's work as cold jobs, one per issue", async () => {
     const { jobs, w } = setup();
     await w.tick(dash([repo("snodo", { pulls: [], issues: [issue(50), issue(51)] })]), 1000);
-    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).toEqual(["claude-code"]);
+    expect(
+      jobs
+        .list({ status: "queued" })
+        .map((j) => j.kind)
+        .sort(),
+    ).toEqual(["claude-code", "codex"]);
   });
 });
 

@@ -962,7 +962,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
       z.object({ dry: z.boolean().default(true) }),
       async ({ dry }) => {
         const d = await dashboard.get(true);
-        const touched = dry ? [] : await watch.tick(d);
+        const touched = dry ? [] : await watch.tick(d, Date.now(), "chat");
         const candidates = dry ? watch.preview(d) : (watch.last?.candidates ?? []);
         return {
           dry,

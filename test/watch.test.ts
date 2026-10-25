@@ -164,9 +164,9 @@ describe("Watch.tick", () => {
   it("queues acts, proposes asks, notes skips once, and never duplicates open work", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const first = await w.tick(dash([fio]), 1000);
-    // One job per repo: the first act queues; the other acts wait for a later tick, unrecorded.
+    // One act per repo per pass here: the first queues; the others wait for a later tick, unrecorded.
     // Open implement_issue proposals are capped at three per repo, highest priority first; skips are noted once.
     expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
       ["resolve_conflicts", 1, "queued"],
@@ -719,7 +719,7 @@ describe("act order", () => {
   it("gives the slot to an older PR's conflict over a newer PR's check", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const r = repo("fio", {
       // Newest first, as the dashboard lists them.
       pulls: [
@@ -737,7 +737,7 @@ describe("act order", () => {
   it("finishes a PR's step before starting an issue", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const r = repo("fio", {
       pulls: [pull(40, { checks: "failure" })],
       issues: [
@@ -756,5 +756,161 @@ describe("act order", () => {
     expect(first.filter((x) => x.status === "queued").map((x) => [x.action, x.number])).toEqual([
       ["fix_checks", 40],
     ]);
+  });
+});
+
+describe("passes", () => {
+  const checker = {
+    place: "local" as const,
+    kinds: ["check", "claude-code", "codex"],
+    credentials: ["gh", "claude", "codex"],
+    repos: ["josh/fio"],
+    max_jobs: 4,
+    running: 0,
+    cpus: 1,
+    free_mb: 1,
+    wait_ms: 0,
+  };
+
+  it("moves two PRs in one repo in the same tick, and one PR never has two acts", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const conflicted = repo("fio", {
+      pulls: [pull(1, { mergeable: "conflicting" }), pull(2, { checks: "failure" })],
+      issues: [],
+    });
+    const first = await w.tick(dash([conflicted]), 1000);
+    expect(first.map((x) => [x.action, x.number, x.status, x.pass])).toEqual([
+      ["resolve_conflicts", 1, "queued", "timer"],
+      ["fix_checks", 2, "queued", "timer"],
+    ]);
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.pass)).toEqual(["timer", "timer"]);
+    // PR 1's conflict job is still open, so its failing check waits for it.
+    const moved = repo("fio", {
+      pulls: [pull(1, { checks: "failure" }), pull(2, { checks: "failure" })],
+      issues: [],
+    });
+    expect(await w.tick(dash([moved]), 2000)).toEqual([]);
+  });
+
+  it("caps the acts open at once per repo", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", {
+      pulls: [1, 2, 3].map((n) => pull(n, { checks: "failure" })),
+      issues: [],
+    });
+    const first = await w.tick(dash([r]), 1000);
+    expect(first.map((x) => x.number)).toEqual([1, 2]);
+    expect(await w.tick(dash([r]), 2000)).toEqual([]);
+    const one = jobs.claim("mac", checker);
+    jobs.finish(one?.id ?? "", { error: "could not" });
+    // The freed slot takes one more act: the oldest PR without an open act goes first.
+    const next = await w.tick(dash([r]), 3000);
+    expect(next.filter((x) => x.status === "queued")).toHaveLength(1);
+    expect(jobs.list({ status: "queued" }).length + jobs.list({ status: "running" }).length).toBe(
+      2,
+    );
+  });
+
+  it("queues the review once a check job finishes, in one pass for a burst of finishes", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", {
+      pulls: [
+        pull(5, { checks: "none", body: "Built by fio (claude-code)" }),
+        pull(6, { checks: "none", body: "Built by fio (claude-code)" }),
+      ],
+      issues: [],
+    });
+    let refreshes = 0;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        refreshes++;
+        return dash([r]);
+      },
+      followUpMs: 60_000,
+    });
+    await w.tick(dash([r]), 1000);
+    const checks = [jobs.claim("mac", checker), jobs.claim("mac", { ...checker, running: 1 })];
+    expect(checks.map((j) => j?.kind)).toEqual(["check", "check"]);
+    for (const j of checks)
+      jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    const after = await w.flushFollowUps(3000);
+    expect(refreshes).toBe(1);
+    const ids = checks.map((j) => j?.id.slice(0, 8)).join(", ");
+    expect(after.map((x) => [x.action, x.number, x.harness, x.pass])).toEqual([
+      ["review_pr", 5, "codex", `after jobs ${ids}`],
+      ["review_pr", 6, "codex", `after jobs ${ids}`],
+    ]);
+    // Nothing is left waiting: a second flush makes no pass.
+    expect(await w.flushFollowUps(4000)).toEqual([]);
+    expect(refreshes).toBe(1);
+  });
+
+  it("runs the follow-up pass on its own once the window closes", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", { pulls: [pull(5, { checks: "none" })], issues: [] });
+    let refreshes = 0;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        refreshes++;
+        return dash([r]);
+      },
+      followUpMs: 5,
+    });
+    await w.tick(dash([r]), 1000);
+    const j = jobs.claim("mac", checker);
+    jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    expect(refreshes).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(refreshes).toBe(1);
+    expect(w.list().map((x) => [x.action, x.status])).toContainEqual(["review_pr", "queued"]);
+  });
+
+  it("never runs two passes at once", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", { pulls: [pull(5, { checks: "none" })], issues: [] });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        await gate;
+        return dash([r]);
+      },
+      followUpMs: 60_000,
+    });
+    const passes = w as unknown as {
+      pass: (...args: unknown[]) => Promise<unknown>;
+    };
+    const original = passes.pass.bind(w);
+    let running = 0;
+    let most = 0;
+    passes.pass = async (...args) => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        return await original(...args);
+      } finally {
+        running--;
+      }
+    };
+    await w.tick(dash([r]), 1000);
+    const j = jobs.claim("mac", checker);
+    jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    const follow = w.flushFollowUps(2000);
+    const tick = w.tick(dash([r]), 2000);
+    // A tick asked for while one waits joins it.
+    expect(w.tick(dash([r]), 2001)).toBe(tick);
+    release();
+    await Promise.all([follow, tick]);
+    expect(most).toBe(1);
   });
 });
