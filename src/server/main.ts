@@ -12,6 +12,7 @@ import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Lanes } from "./lanes.ts";
+import { Pause } from "./pause.ts";
 import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
@@ -40,9 +41,18 @@ const repos = new RepoList(
     .map((s) => s.trim())
     .filter(Boolean),
 );
+// The global pause: watch passes and claims stop; running jobs finish.
+const pause = new Pause(store.db);
 const jobs = new JobStore(store.db, {
   patienceMs: Number(process.env.FIO_PLACEMENT_PATIENCE ?? 120) * 1000,
+  paused: () => pause.paused(),
 });
+// Resuming, by hand or when the end time passes, wakes workers waiting on a claim at once.
+pause.events.on("changed", (state: { paused: boolean }) => {
+  console.error(`pause: ${state.paused ? "paused" : "resumed"}`);
+  if (!state.paused) jobs.events.emit("job", null);
+});
+setInterval(() => pause.state(), 30_000).unref();
 const providers = new Providers({ dataDir });
 const capo = providers.capo();
 const github = new GitHubApi(findGitHubToken(dataDir));
@@ -70,7 +80,13 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
 const lanes = new Lanes(store.db);
-const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge, lanes });
+const watch = new Watch(store.db, jobs, me, {
+  github,
+  actions,
+  afterMerge,
+  lanes,
+  paused: () => pause.paused(),
+});
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),
@@ -102,7 +118,11 @@ const sprites = new Sprites({
   wakeMs: Number(process.env.FIO_SPRITE_WAKE_MINUTES ?? 5) * 60_000,
   log: (l) => console.error(`sprites: ${l}`),
 });
-if (sprites.list().length) setInterval(() => void sprites.wakeIfNeeded(jobs), 30_000);
+// A paused fio claims nothing, so it does not wake Sprite workers for queued jobs either.
+if (sprites.list().length)
+  setInterval(() => {
+    if (!pause.paused()) void sprites.wakeIfNeeded(jobs);
+  }, 30_000);
 const architectureFile = join(root, "docs/architecture.md");
 const architecture = existsSync(architectureFile) ? readFileSync(architectureFile, "utf8") : "";
 const dist = join(root, "dist");
@@ -121,6 +141,7 @@ const app = createApp(store, {
   lanes,
   profiles,
   learner,
+  pause,
   actions,
   records,
   research,

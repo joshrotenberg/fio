@@ -115,7 +115,12 @@ export const claudeCode: JobKind = {
         is_error?: boolean;
         result?: string;
         structured_output?: unknown;
-        usage?: { input_tokens?: number; output_tokens?: number };
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number;
+          cache_creation_input_tokens?: number;
+        };
       };
       try {
         e = JSON.parse(line);
@@ -153,6 +158,9 @@ export const claudeCode: JobKind = {
                 "default",
               input_tokens: e.usage.input_tokens ?? 0,
               output_tokens: e.usage.output_tokens ?? 0,
+              // Claude reports cached input apart from input_tokens; the lane report counts both.
+              cache_read_input_tokens: e.usage.cache_read_input_tokens ?? 0,
+              cache_creation_input_tokens: e.usage.cache_creation_input_tokens ?? 0,
             },
           });
         }

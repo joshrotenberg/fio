@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { JobStore } from "../src/server/jobs.ts";
-import { Lanes } from "../src/server/lanes.ts";
+import { Lanes, tokenCounts } from "../src/server/lanes.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
@@ -172,5 +172,29 @@ describe("lane report", () => {
       tokens_per_item: 1100,
       median_minutes: 10,
     });
+  });
+});
+
+describe("token counts", () => {
+  it("counts cached input the same way for Claude and Codex", () => {
+    expect(
+      tokenCounts({
+        provider: "claude-code",
+        input_tokens: 158,
+        output_tokens: 73_853,
+        cache_read_input_tokens: 8_652_734,
+        cache_creation_input_tokens: 1000,
+      }),
+    ).toEqual({ total: 8_727_745, fresh: 75_011, missingCache: false });
+    expect(
+      tokenCounts({
+        provider: "codex",
+        input_tokens: 30_000,
+        cached_input_tokens: 20_000,
+        output_tokens: 700,
+      }),
+    ).toEqual({ total: 30_700, fresh: 10_700, missingCache: false });
+    // A Claude job recorded before cache reads were kept.
+    expect(tokenCounts({ input_tokens: 10, output_tokens: 5 }).missingCache).toBe(true);
   });
 });
