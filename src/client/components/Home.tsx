@@ -1,5 +1,6 @@
-import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
+import { AlertTriangle, ArrowUp, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
 import {
+  type CSSProperties,
   lazy,
   type ReactNode,
   Suspense,
@@ -27,6 +28,7 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
 
@@ -110,6 +112,8 @@ export function Home({
     };
   }, [selection, expand]);
   const repos = (dashboard?.repos ?? []).map((r) => `${r.owner}/${r.name}`);
+  seedRefs(dashboard);
+  const cards = needCards(buildNeeds(jobs, watch, actions));
   const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
   return (
     <TagNavigation value={{ selected, select }}>
@@ -131,6 +135,7 @@ export function Home({
         <FilterBar
           repos={repos}
           filter={filter}
+          counts={needCounts(cards, filter.repo)}
           onChange={setFilter}
           tagKinds={
             selected.length
@@ -153,14 +158,7 @@ export function Home({
           />
         ) : (
           <>
-            <NeedsYou
-              jobs={jobs}
-              watch={watch}
-              actions={actions}
-              filter={filter}
-              onChange={onChange}
-              onDiscuss={onDiscuss}
-            />
+            <NeedsYou cards={cards} filter={filter} onChange={onChange} onDiscuss={onDiscuss} />
             {(filter.kind === "all" || filter.kind === "flight") && (
               <InFlight
                 dashboard={dashboard}
@@ -285,9 +283,20 @@ type Kind = (typeof KINDS)[number][0];
 type Sort = "newest" | "oldest" | "repo";
 type Filter = { repo: string; kind: Kind; sort: Sort };
 
+/** Kinds that are Needs you cards; their chips carry a count and hide at zero. */
+const NEED_KINDS = new Set<Kind>(["writes", "questions", "failures", "proposals"]);
+
+const ROW =
+  "no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:overflow-visible md:px-0";
+
+/**
+ * Repo and kind filters, and the sort. It stays at the top while the page scrolls; on a phone
+ * each group is one row that scrolls sideways. Kind chips count the cards they would show.
+ */
 function FilterBar({
   repos,
   filter,
+  counts,
   onChange,
   tagKinds,
   tagKind,
@@ -295,33 +304,40 @@ function FilterBar({
 }: {
   repos: string[];
   filter: Filter;
+  counts: Partial<Record<Kind, number>>;
   onChange: (f: Filter) => void;
   tagKinds?: string[];
   tagKind: string;
   onTagKind: (kind: string) => void;
 }) {
+  const kinds = KINDS.filter(
+    ([k]) => !NEED_KINDS.has(k) || (counts[k] ?? 0) > 0 || filter.kind === k,
+  );
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap gap-1.5">
+    <div className="sticky top-0 z-10 -mx-4 -my-2 flex flex-col gap-2 bg-paper/95 px-4 py-2 backdrop-blur">
+      <div className={ROW}>
         <Chip on={filter.repo === "all"} onClick={() => onChange({ ...filter, repo: "all" })}>
           All repos
         </Chip>
         {repos.map((r) => (
           <Chip key={r} on={filter.repo === r} onClick={() => onChange({ ...filter, repo: r })}>
-            <RepoTag repo={r} bare />
+            {filter.repo === r ? (r.split("/")[1] ?? r) : <RepoTag repo={r} bare />}
           </Chip>
         ))}
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className={ROW}>
         {tagKinds
           ? ["all", ...tagKinds].map((kind) => (
               <Chip key={kind} on={tagKind === kind} onClick={() => onTagKind(kind)}>
                 {kind === "all" ? "All kinds" : kind}
               </Chip>
             ))
-          : KINDS.map(([k, label]) => (
+          : kinds.map(([k, label]) => (
               <Chip key={k} on={filter.kind === k} onClick={() => onChange({ ...filter, kind: k })}>
                 {label}
+                {NEED_KINDS.has(k) && counts[k] ? (
+                  <span className="ml-1 tabular-nums opacity-70">{counts[k]}</span>
+                ) : null}
               </Chip>
             ))}
         {!tagKinds && (
@@ -329,7 +345,7 @@ function FilterBar({
             value={filter.sort}
             onChange={(e) => onChange({ ...filter, sort: e.target.value as Sort })}
             aria-label="Sort"
-            className="ml-auto rounded-full border border-line bg-paper px-2 py-1 text-xs"
+            className="ml-auto shrink-0 rounded-full border border-line bg-paper px-2 py-1 text-xs pointer-coarse:min-h-9 pointer-coarse:text-sm"
           >
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
@@ -354,7 +370,7 @@ function Chip({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-full px-2.5 py-0.5 text-xs ${on ? "bg-accent text-white" : "border border-line bg-paper text-muted hover:text-ink"}`}
+      className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs pointer-coarse:min-h-9 pointer-coarse:px-3 pointer-coarse:text-sm ${on ? "bg-accent text-white" : "border border-line bg-paper text-muted hover:text-ink"}`}
     >
       {children}
     </button>
@@ -362,20 +378,82 @@ function Chip({
 }
 
 /** A repo's short name in a color derived from its full name, so mixed lists group by eye. */
-export function RepoTag({ repo, bare }: { repo: string; bare?: boolean }) {
-  let h = 0;
-  for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
+export function RepoTag({
+  repo,
+  bare,
+  className = "",
+}: {
+  repo: string;
+  bare?: boolean;
+  className?: string;
+}) {
   const name = repo.split("/")[1] ?? repo;
-  if (bare) return <span style={{ color: `hsl(${h} 65% 55%)` }}>{name}</span>;
+  const style = repoColors(repo) as CSSProperties;
+  if (bare)
+    return (
+      <span className="repo-tag-text" style={style}>
+        {name}
+      </span>
+    );
   return (
     <span
       title={repo}
-      className="inline-block shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5"
-      style={{ color: `hsl(${h} 65% 55%)`, backgroundColor: `hsl(${h} 65% 55% / 0.14)` }}
+      className={`repo-tag inline-block shrink-0 rounded-md px-1.5 text-xs font-medium leading-5 ${className}`}
+      style={style}
     >
       {name}
     </span>
   );
+}
+
+/**
+ * The repo's hue at the lightness that reads at 4.5:1 on its chip, for light and dark themes. The
+ * chip background is the color itself at 12% (light) or 16% (dark) over the card, so the contrast
+ * is measured against that blend. Light mode uses the darker paper background to cover chips
+ * outside cards too. Yellows and greens need a darker shade than blues.
+ */
+export function repoColors(repo: string): Record<"--tag" | "--tag-dark", string> {
+  let h = 0;
+  for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const light = [...Array(40).keys()]
+    .map((i) => 48 - i)
+    .find((l) => chipContrast(h, l, [0xf7, 0xf7, 0xf5], 0.12) >= 4.6);
+  const dark = [...Array(40).keys()]
+    .map((i) => 58 + i)
+    .find((l) => chipContrast(h, l, [0x1c, 0x1d, 0x21], 0.16) >= 4.6);
+  return { "--tag": `hsl(${h} 65% ${light ?? 25}%)`, "--tag-dark": `hsl(${h} 65% ${dark ?? 80}%)` };
+}
+
+/** Contrast of a tag color against the card with that color mixed in at `alpha`. */
+export function chipContrast(
+  h: number,
+  l: number,
+  card: [number, number, number],
+  alpha: number,
+): number {
+  const fg = hslToRgb(h, 0.65, l / 100);
+  const bg = fg.map((c, i) => c * alpha + (card[i] as number) * (1 - alpha)) as [
+    number,
+    number,
+    number,
+  ];
+  const [a, b] = [luminance(...fg), luminance(...bg)].sort((x, y) => y - x) as [number, number];
+  return (a + 0.05) / (b + 0.05);
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [f(0) * 255, f(8) * 255, f(4) * 255];
+}
+
+function luminance(r: number, g: number, b: number): number {
+  const c = (v: number) => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
 }
 
 function sortRows<T extends { repo: string; at: number }>(rows: T[], sort: Sort): T[] {
@@ -597,7 +675,7 @@ export function WriteCard({
           <CircleDot size={14} className="text-brand" />
         )
       }
-      title={a.summary}
+      title={<Lead text={shortSummary(a.summary)} repo={repo} />}
       detail={
         failed
           ? `${writeNoun(a.kind)} failed${times(failures)} ${relativeTime(a.resolved_at ?? a.created_at)}: ${errorMessage(a.error)}`
@@ -631,6 +709,7 @@ export function WriteCard({
           )}
           <Button
             disabled={busy}
+            end
             onClick={() =>
               void run(a.id, async () => {
                 for (const id of ids) await api.action(id, "dismiss");
@@ -649,7 +728,11 @@ export function WriteCard({
           >
             Confirm
           </Button>
-          <Button disabled={busy} onClick={() => void run(a.id, () => api.action(a.id, "dismiss"))}>
+          <Button
+            disabled={busy}
+            end
+            onClick={() => void run(a.id, () => api.action(a.id, "dismiss"))}
+          >
             Dismiss
           </Button>
         </>
@@ -684,46 +767,32 @@ type Need = {
   history?: History;
   /** A note from a job with nothing to choose; these collect in their own group. */
   note?: boolean;
-  render: (history: History[]) => ReactNode;
+  render: (history: History[], ui: NeedUi) => ReactNode;
 };
 
 const OLD = 12 * 3600_000;
 
-/**
- * Everything waiting on the person, answerable in place, filtered and sorted. Rows about the
- * same issue or PR share one card led by the thing to decide, with failures as lines under it.
- * Notes from jobs and anything older than twelve hours fold away under the current items.
- */
-function NeedsYou({
-  jobs,
-  watch,
-  actions,
-  filter,
-  onChange,
-  onDiscuss,
-}: {
-  jobs: JobsView | null;
-  watch: WatchView | null;
-  actions: ActionView[];
-  filter: Filter;
+/** What a card needs from Needs you to act: the busy row, request errors, and callbacks. */
+type NeedUi = {
+  busy: string | null;
+  errors: Record<string, string>;
+  run: (key: string, f: () => Promise<unknown>) => Promise<void>;
   onChange: () => void;
   onDiscuss: (context: ItemContext) => void;
-}) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const run = async (key: string, f: () => Promise<unknown>) => {
-    setBusy(key);
-    setErrors(({ [key]: _, ...rest }) => rest);
-    try {
-      await f();
-      onChange();
-    } catch (e) {
-      if (e instanceof AuthError) throw e;
-      setErrors((x) => ({ ...x, [key]: e instanceof Error ? e.message : String(e) }));
-    } finally {
-      setBusy(null);
-    }
-  };
+};
+
+/** A card in Needs you: the rows about one target, led by the thing to decide. */
+type NeedCard = {
+  key: string;
+  repo: string;
+  at: number;
+  kinds: Set<NeedKind>;
+  note: boolean;
+  render: (ui: NeedUi) => ReactNode;
+};
+
+/** Every row waiting on the person, before rows about the same target share a card. */
+function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: ActionView[]): Need[] {
   const target = (repo: string, n: unknown, fallback: string) =>
     n === undefined || n === null || n === "" ? fallback : `${repo}#${String(n)}`;
   const all: Need[] = [];
@@ -735,44 +804,45 @@ function NeedsYou({
       at: w.updated_at,
       kind: "proposals",
       rank: 0,
-      render: (history) => (
+      render: (history, ui) => (
         <Item
           repo={w.repo}
           tags={w.tags}
-          onDiscuss={() => onDiscuss(withHistory(proposalContext(w), history))}
+          onDiscuss={() => ui.onDiscuss(withHistory(proposalContext(w), history))}
           icon={<CircleDot size={14} className="text-accent" />}
           title={
             <>
-              {ACTION_VERB[w.action] ?? w.action}{" "}
-              <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+              <span className="font-semibold">{ACTION_VERB[w.action] ?? w.action}</span>{" "}
+              <RefLink repo={w.repo} number={w.number}>
                 #{w.number}
-              </a>{" "}
-              <span className="text-muted">{w.title}</span>
+              </RefLink>{" "}
+              <span className="text-ink/80">{w.title}</span>
             </>
           }
-          detail={`asks because ${w.reason}${w.error ? `; last attempt: ${w.error}` : ""}`}
+          detail={`${askReason(w.reason)}${w.error ? `; last attempt: ${errorMessage(w.error)}` : ""}`}
           history={history.map((h) => h.line)}
         >
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
-          {errors[w.id] && (
+          {ui.errors[w.id] && (
             <p role="alert" className="basis-full text-xs text-bad">
-              Request failed: {errors[w.id]}
+              Request failed: {ui.errors[w.id]}
             </p>
           )}
           <Button
             primary
             disabled={
-              busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
+              ui.busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
             }
-            onClick={() => void run(w.id, () => api.work(w.id, "approve"))}
+            onClick={() => void ui.run(w.id, () => api.work(w.id, "approve"))}
           >
             Go
           </Button>
           <Button
-            disabled={busy === w.id}
-            onClick={() => void run(w.id, () => api.work(w.id, "dismiss"))}
+            disabled={ui.busy === w.id}
+            end
+            onClick={() => void ui.run(w.id, () => api.work(w.id, "dismiss"))}
           >
             Not now
           </Button>
@@ -789,13 +859,13 @@ function NeedsYou({
       at: a.created_at,
       kind: "writes",
       rank: 1,
-      render: (history) => (
+      render: (history, ui) => (
         <WriteCard
           action={a}
-          busy={busy === a.id}
-          error={errors[a.id]}
-          run={run}
-          onDiscuss={onDiscuss}
+          busy={ui.busy === a.id}
+          error={ui.errors[a.id]}
+          run={ui.run}
+          onDiscuss={ui.onDiscuss}
           history={history}
         />
       ),
@@ -818,8 +888,8 @@ function NeedsYou({
         kind: "questions",
         rank: 2,
         note: item.kind === "discuss" && item.options.length === 0,
-        render: () => (
-          <AttentionRow job={j} item={item} onChange={onChange} onDiscuss={onDiscuss} />
+        render: (_history, ui) => (
+          <AttentionRow job={j} item={item} onChange={ui.onChange} onDiscuss={ui.onDiscuss} />
         ),
       });
     }
@@ -838,13 +908,13 @@ function NeedsYou({
         line: writeFailureLine(g),
         context: `${a.summary}: ${writeNoun(a.kind)} failed${times(g.count)} ${relativeTime(a.resolved_at ?? a.created_at)}.\n${a.error ?? ""}`,
       },
-      render: (history) => (
+      render: (history, ui) => (
         <WriteCard
           action={a}
-          busy={busy === a.id}
-          error={errors[a.id]}
-          run={run}
-          onDiscuss={onDiscuss}
+          busy={ui.busy === a.id}
+          error={ui.errors[a.id]}
+          run={ui.run}
+          onDiscuss={ui.onDiscuss}
           failures={g.count}
           failedIds={g.all.map((x) => x.id)}
           history={history}
@@ -865,35 +935,92 @@ function NeedsYou({
         line: jobFailureLine(g),
         context: `${jobFailureLine(g)}\nJob ${j.id}. Full error:\n${j.error ?? ""}`,
       },
-      render: (history) => (
+      render: (history, ui) => (
         <Item
           repo={j.project}
           tags={j.tags}
-          onDiscuss={() => onDiscuss(withHistory(jobContext(j), history))}
+          onDiscuss={() => ui.onDiscuss(withHistory(jobContext(j), history))}
           icon={<AlertTriangle size={14} className="text-bad" />}
-          title={`${j.kind} failed${g.count > 1 ? ` ${g.count} times` : ""}`}
+          title={
+            <span className="font-semibold">
+              {j.kind} failed{g.count > 1 ? ` ${g.count} times` : ""}
+            </span>
+          }
           detail={`${errorMessage(j.error)} (${j.id.slice(0, 8)}, ${g.count > 1 ? "last " : ""}${relativeTime(j.finished_at ?? j.created_at)})`}
           history={history.map((h) => h.line)}
         />
       ),
     });
   }
+  return all;
+}
+
+/**
+ * Rows about the same issue or PR as one card, led by the thing to decide (lowest rank), with
+ * the others' failures as lines under it.
+ */
+function needCards(needs: Need[]): NeedCard[] {
   const byTarget = new Map<string, Need[]>();
-  for (const n of all) byTarget.set(n.target, [...(byTarget.get(n.target) ?? []), n]);
-  const cards = [...byTarget.values()].map((rows) => {
+  for (const n of needs) byTarget.set(n.target, [...(byTarget.get(n.target) ?? []), n]);
+  return [...byTarget.values()].map((rows) => {
     const [lead, ...rest] = [...rows].sort((a, b) => a.rank - b.rank || b.at - a.at) as [
       Need,
       ...Need[],
     ];
+    const history = rest.flatMap((r) => (r.history ? [r.history] : []));
     return {
       key: lead.key,
       repo: lead.repo,
       at: Math.max(...rows.map((r) => r.at)),
       kinds: new Set(rows.map((r) => r.kind)),
       note: Boolean(lead.note) && rows.length === 1,
-      node: lead.render(rest.flatMap((r) => (r.history ? [r.history] : []))),
+      render: (ui) => lead.render(history, ui),
     };
   });
+}
+
+/** How many cards each kind filter would show, within the repo filter. */
+function needCounts(cards: NeedCard[], repo: string): Partial<Record<Kind, number>> {
+  const out: Partial<Record<Kind, number>> = {};
+  for (const c of cards) {
+    if (repo !== "all" && c.repo !== repo) continue;
+    for (const k of c.kinds) out[k] = (out[k] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * Everything waiting on the person, answerable in place, filtered and sorted. Rows about the
+ * same issue or PR share one card led by the thing to decide, with failures as lines under it.
+ * Notes from jobs and anything older than twelve hours fold away under the current items.
+ */
+function NeedsYou({
+  cards,
+  filter,
+  onChange,
+  onDiscuss,
+}: {
+  cards: NeedCard[];
+  filter: Filter;
+  onChange: () => void;
+  onDiscuss: (context: ItemContext) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const run = async (key: string, f: () => Promise<unknown>) => {
+    setBusy(key);
+    setErrors(({ [key]: _, ...rest }) => rest);
+    try {
+      await f();
+      onChange();
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      setErrors((x) => ({ ...x, [key]: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const ui: NeedUi = { busy, errors, run, onChange, onDiscuss };
   const visible = sortRows(
     cards.filter(
       (c) =>
@@ -906,11 +1033,13 @@ function NeedsYou({
   const notes = visible.filter((c) => c.note);
   const older = visible.filter((c) => !c.note && c.at < Date.now() - OLD);
   const current = visible.filter((c) => !c.note && c.at >= Date.now() - OLD);
-  const list = (cs: typeof visible) => cs.map((c) => <div key={c.key}>{c.node}</div>);
+  const list = (cs: NeedCard[]) => cs.map((c) => <div key={c.key}>{c.render(ui)}</div>);
   return (
     <Section title="Needs you" count={visible.length}>
       {visible.length === 0 && (
-        <Muted>{all.length ? "Nothing matches the filter." : "Nothing. fio is handling it."}</Muted>
+        <Muted>
+          {cards.length ? "Nothing matches the filter." : "Nothing. fio is handling it."}
+        </Muted>
       )}
       {list(current)}
       {notes.length > 0 && (
@@ -975,7 +1104,7 @@ function AttentionRow({
       tags={job.tags}
       onDiscuss={() => onDiscuss(jobContext(job, item))}
       icon={<MessageCircle size={14} className="text-brand" />}
-      title={item.text}
+      title={<Refs text={item.text} repo={job.project} />}
       detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
     >
       {options.map((o) => (
@@ -995,14 +1124,23 @@ function AttentionRow({
             e.preventDefault();
             if (text.trim()) void answer(text.trim());
           }}
-          className="flex min-w-0 flex-1 gap-1"
+          className="flex min-w-0 basis-full gap-1.5 md:basis-auto md:flex-1"
         >
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Answer"
-            className="min-w-0 flex-1 rounded-lg border border-line bg-paper px-2 py-1 text-xs"
+            aria-label="Answer"
+            className="min-w-0 flex-1 rounded-lg border border-line bg-paper px-2 py-1 text-base md:text-sm"
           />
+          <button
+            type="submit"
+            aria-label="Send answer"
+            disabled={sending || !text.trim()}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
+          >
+            <ArrowUp size={14} />
+          </button>
         </form>
       )}
       {error && (
@@ -1013,11 +1151,9 @@ function AttentionRow({
       {item.kind === "discuss" && (
         <Button onClick={() => onDiscuss(jobContext(job, item))}>Discuss</Button>
       )}
-      <span className="ml-auto">
-        <Button disabled={sending} onClick={() => void answer(DONE)}>
-          Done
-        </Button>
-      </span>
+      <Button disabled={sending} end onClick={() => void answer(DONE)}>
+        Done
+      </Button>
     </Item>
   );
 }
@@ -1190,7 +1326,9 @@ function Lately({
           <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
           <RepoTag repo={r.repo} />
           <TagChips tags={r.tags} />
-          <span className="min-w-0 truncate">{r.text}</span>
+          <span className="min-w-0 truncate">
+            <Refs text={r.text} repo={r.repo} />
+          </span>
           <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
         </div>
       ))}
@@ -1227,9 +1365,9 @@ function Section({
 }) {
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="flex items-baseline gap-2 text-sm font-semibold">
+      <h2 className="mt-1 flex items-baseline gap-2 text-base font-semibold">
         {title}
-        {count ? <span className="text-xs font-normal text-muted">{count}</span> : null}
+        {count ? <span className="text-sm font-normal text-muted">{count}</span> : null}
       </h2>
       {children}
     </section>
@@ -1258,29 +1396,38 @@ function Item({
 }) {
   return (
     <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-card px-3 py-2">
-      <div className="flex items-start gap-2 text-sm">
+      <div className="flex items-start gap-2 text-[15px] md:text-sm">
         {onDiscuss ? (
           <ChatAbout onClick={onDiscuss}>{icon}</ChatAbout>
         ) : (
           <span className="mt-0.5 shrink-0">{icon}</span>
         )}
-        <RepoTag repo={repo} />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          <RepoTag repo={repo} className="mr-1.5" />
+          {title}
+        </span>
       </div>
-      <p className="line-clamp-2 pl-6 text-xs text-muted [overflow-wrap:anywhere]" title={detail}>
-        {detail}
+      <p
+        className="line-clamp-2 pl-6 text-[13px] text-muted [overflow-wrap:anywhere] md:text-xs"
+        title={detail}
+      >
+        <Refs text={detail} repo={repo} />
       </p>
       {history?.map((h) => (
         <p
           key={h}
-          className="line-clamp-2 pl-6 text-xs text-bad [overflow-wrap:anywhere]"
+          className="line-clamp-2 pl-6 text-[13px] text-bad [overflow-wrap:anywhere] md:text-xs"
           title={h}
         >
-          {h}
+          <Refs text={h} repo={repo} />
         </p>
       ))}
       <TagChips tags={tags} />
-      {children && <div className="flex flex-wrap items-center gap-1.5 pl-6">{children}</div>}
+      {children && (
+        <div className="flex flex-wrap items-center gap-1.5 pl-6 pointer-coarse:gap-2">
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -1290,6 +1437,7 @@ function Button({
   onClick,
   primary,
   wide,
+  end,
   disabled,
 }: {
   children: ReactNode;
@@ -1297,6 +1445,8 @@ function Button({
   primary?: boolean;
   /** Takes the full row on a phone. */
   wide?: boolean;
+  /** A way out (Not now, Dismiss, Done): pushed to the far end, away from the action. */
+  end?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -1304,11 +1454,40 @@ function Button({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-xs disabled:opacity-50 ${primary ? "bg-accent text-white" : "border border-line bg-paper"}${wide ? " max-md:basis-full" : ""}`}
+      className={`inline-flex items-center justify-center rounded-full px-3 py-1 text-xs disabled:opacity-50 pointer-coarse:min-h-10 pointer-coarse:px-4 pointer-coarse:text-sm ${end ? "ml-auto" : ""} ${primary ? "bg-accent text-white" : "border border-line bg-paper"}${wide ? " max-md:basis-full" : ""}`}
     >
       {children}
     </button>
   );
+}
+
+/**
+ * A write's summary with its action in bold ("Merge" in "Merge #399: ..."), so cards of
+ * different kinds are told apart at a glance, as proposals are by their verb.
+ */
+function Lead({ text, repo }: { text: string; repo: string }) {
+  const m = text.match(/^(.+?)(?=( #\d|: |$))/);
+  const head = m?.[1] ?? text;
+  return (
+    <>
+      <span className="font-semibold">{head}</span>
+      <Refs text={text.slice(head.length)} repo={repo} />
+    </>
+  );
+}
+
+/** "Merge joshrotenberg/adrs#399: ..." as "Merge #399: ...", since the repo chip says which. */
+function shortSummary(summary: string): string {
+  return summary.replace(/ [\w.-]+\/[\w.-]+#/, " #");
+}
+
+/** Why a proposal asks, in a few words. */
+export function askReason(reason: string): string {
+  const failed = reason.match(/^(\d+) earlier attempt\(s\) failed$/);
+  if (failed) return `Asking: failed ${failed[1]} time${failed[1] === "1" ? "" : "s"}`;
+  if (/^not labell?ed p1 with a small or medium size$/.test(reason))
+    return "Asking: not p1, or size not S/M";
+  return `Asking: ${reason}`;
 }
 
 function Muted({ children }: { children: ReactNode }) {
@@ -1321,6 +1500,9 @@ function firstLine(s: string | null | undefined): string {
 }
 
 function jobLabel(j: Job): string {
+  const items = j.input.items as { action: string; number: number }[] | undefined;
+  if (j.kind === "lane" && items?.length)
+    return `lane: ${items.map((i) => `${STEP_NOW[i.action] ?? i.action} #${i.number}`).join(", ")}`;
   const verb = STEP_NOW[String(j.input.action)];
   const n = j.input.number;
   if (verb && n) return `${verb} #${n}`;

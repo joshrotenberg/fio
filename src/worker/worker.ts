@@ -163,7 +163,10 @@ export async function runWorker(
         for (const repo of wanted) {
           if (!cfg.repos.includes(repo))
             throw new Error(`repo ${repo} is not one this worker handles`);
-          paths.set(repo, await deps.checkouts.worktree(repo, job.id));
+          paths.set(
+            repo,
+            await deps.checkouts.worktree(repo, kind.worktreeKey?.(job.input) ?? job.id),
+          );
           used.add(repo);
         }
         // The budget may have run out, or the job been cancelled, while the checkout was prepared.
@@ -193,6 +196,22 @@ export async function runWorker(
             );
           },
           env: Object.assign({}, ...[...paths.keys()].map((r) => deps.checkouts.cacheEnv(r))),
+          capo: async (method, path, body) => {
+            const res = await deps.fetch(`${cfg.url}${path}`, {
+              method,
+              headers: {
+                "Content-Type": "application/json",
+                ...(cfg.token ? { Authorization: `Bearer ${cfg.token}` } : {}),
+              },
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+              signal,
+            });
+            if (!res.ok)
+              throw new Error(
+                `${method} ${path}: HTTP ${res.status} ${await res.text().catch(() => "")}`,
+              );
+            return res.json();
+          },
         });
         if (signal.aborted) throw new Error("cancelled");
         const r = JobReport.parse(report);
@@ -203,7 +222,8 @@ export async function runWorker(
             ? await researchFile(paths, before)
             : undefined;
         const files = new Set<string>();
-        for (const repo of used) {
+        // A kept worktree moves between items, so its diff from the start is not this job's.
+        for (const repo of kind.keepWorktree ? [] : used) {
           try {
             for (const file of (await deps.checkouts.changedFiles?.(repo, job.id)) ?? [])
               if (!(document && file === RESEARCH_FILE)) files.add(file);
@@ -260,7 +280,7 @@ export async function runWorker(
     } finally {
       clearTimeout(limit);
       finished++;
-      for (const repo of used) {
+      for (const repo of kind?.keepWorktree ? [] : used) {
         await deps.checkouts
           .release(repo, job.id, failed)
           .catch((err) => log(`release ${repo}: ${err}`));

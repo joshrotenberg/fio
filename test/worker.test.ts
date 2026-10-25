@@ -232,6 +232,37 @@ describe("worktrees per job", () => {
   });
 });
 
+describe("kept worktrees", () => {
+  it("shares one worktree by key across jobs, keeps it, and gives the kind capo calls", async () => {
+    const { jobs, cfg, fetch, checkouts, released } = harness();
+    const seen: string[] = [];
+    let status: unknown;
+    const kind: JobKind = {
+      name: "lane",
+      needs: (input) => ({ repos: [String(input.repo)] }),
+      worktreeKey: () => "lane-josh__fio",
+      keepWorktree: true,
+      async run(input, ctx) {
+        seen.push(ctx.repoPath(String(input.repo)));
+        status = await ctx.capo?.("GET", "/api/status");
+        return { done: "ok", next: "", blockers: "", decisions: "", snippet: "", attention: [] };
+      },
+    };
+    for (let i = 0; i < 2; i++)
+      jobs.enqueue({ project: "josh/fio", kind: "lane", input: { repo: "josh/fio" }, needs: {} });
+    // A second lane job for the repo is not claimed while the first runs, so it takes two passes.
+    for (let i = 0; i < 2; i++)
+      await runWorker(
+        { ...cfg, repos: ["josh/fio"] },
+        { kinds: [kind], fetch, checkouts },
+        { stopWhenIdle: true },
+      );
+    expect(seen).toEqual(["/wt/josh/fio/lane-josh__fio", "/wt/josh/fio/lane-josh__fio"]);
+    expect(released).toEqual([]);
+    expect(status).toBeTruthy();
+  });
+});
+
 describe("profiles in kinds", () => {
   it("turns a job profile into claude and codex flags, with explicit models winning", async () => {
     const claude = (await import("../src/worker/kinds/claude-code.ts")).profileArgs;

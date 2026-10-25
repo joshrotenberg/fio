@@ -126,7 +126,7 @@ export const Job = z.object({
 });
 export type Job = z.infer<typeof Job>;
 
-export const JOB_EVENT_TYPES = ["progress", "text", "usage", "status"] as const;
+export const JOB_EVENT_TYPES = ["progress", "text", "usage", "status", "lane"] as const;
 export const JobEventInput = z.object({
   type: z.enum(JOB_EVENT_TYPES),
   text: z.string().default(""),
