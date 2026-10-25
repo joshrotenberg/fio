@@ -35,7 +35,7 @@ function review(db: DatabaseSync, sha: string, verdict = "approve") {
 }
 
 describe("proposal decision snapshots", () => {
-  it("persists complete merge guidance and gives list_work and the prompt the same facts", async () => {
+  it("persists full guidance for list_work and keeps the prompt compact", async () => {
     const { db, jobs, watch } = setup();
     review(db, "sha7");
     const pr = pull(7, {
@@ -75,7 +75,14 @@ describe("proposal decision snapshots", () => {
       failed: [],
       proposals: [listed],
     });
-    expect(prompt).toContain(JSON.stringify(listed.context));
+    expect(prompt).toContain(listed.id.slice(0, 8));
+    expect(prompt).toContain(listed.context.summary);
+    expect(prompt).toContain(listed.context.waiting);
+    expect(prompt).toContain(listed.context.recommendation.text);
+    expect(prompt).toContain("list_work for full evidence and choice effects");
+    for (const fact of listed.context.facts) expect(prompt).not.toContain(fact);
+    expect(prompt).not.toContain(String(listed.context.observed_at));
+    expect(prompt).not.toContain(listed.context.approve);
     db.close();
   });
 
@@ -112,6 +119,81 @@ describe("proposal decision snapshots", () => {
     expect(refreshed?.context?.summary).toContain("p3");
     expect(refreshed?.context?.waiting).toContain("fio will not start it on its own");
     expect(refreshed?.context?.observed_at).toBe(now + 1000);
+    db.close();
+  });
+
+  it.each([
+    { labels: ["p1", "size/small"], verdict: "act", rule: "default" },
+    { labels: ["blocked"], verdict: "skip", rule: "blocked-label" },
+  ])(
+    "preserves the ask reason when relabelling changes the decision to $verdict",
+    async ({ labels, verdict, rule }) => {
+      const { db, jobs, watch } = setup();
+      const target = repo("fio", { issues: [{ ...issue, author: "josh", labels: ["p3"] }] });
+      await watch.tick(dash([target]), now);
+      const original = watch.proposals()[0];
+      if (!original) throw new Error("proposal missing");
+      expect(original.rule).toBe("unscoped");
+      target.issues[0] = { ...issue, author: "josh", title: "feat: relabelled issue", labels };
+      await watch.tick(dash([target]), now + 1000);
+      expect(watch.last?.candidates[0]?.decision).toMatchObject({ verdict, rule });
+      const refreshed = new Watch(db, jobs, "josh").get(original.id);
+      expect(refreshed).toMatchObject({
+        status: "proposed",
+        verdict: "ask",
+        reason: original.reason,
+        rule: original.rule,
+        title: "feat: relabelled issue",
+        context: { waiting: original.context?.waiting, observed_at: now + 1000 },
+      });
+      expect(refreshed?.context?.summary).toContain(labels.join(", "));
+      expect(jobs.list()).toHaveLength(0);
+      const tools = watchTools(watch, new DashboardCache(new FakeGitHub(), () => []));
+      const tool = tools.find((t) => t.spec.name === "list_work");
+      if (!tool) throw new Error("list_work missing");
+      const [listed] = JSON.parse(await tool.run({}));
+      expect(listed.reason).toBe(original.context?.waiting);
+      expect(listed.context).toEqual(refreshed?.context);
+      db.close();
+    },
+  );
+
+  it("omits approval guidance from queued, skipped, and dismissed work, including legacy rows", async () => {
+    const { db, watch } = setup();
+    const target = repo("fio", {
+      issues: [
+        { ...issue, number: 1, author: "josh", labels: ["p1", "size/small"] },
+        { ...issue, number: 2, labels: ["blocked"] },
+        { ...issue, number: 3 },
+      ],
+    });
+    await watch.tick(dash([target]), now);
+    const proposed = watch.proposals()[0];
+    if (!proposed) throw new Error("proposal missing");
+    expect(watch.list().find((w) => w.status === "queued")?.context).toBeUndefined();
+    expect(watch.list().find((w) => w.status === "skipped")?.context).toBeUndefined();
+    expect(db.prepare("SELECT context FROM work WHERE status != 'proposed'").all()).toEqual([
+      { context: null },
+      { context: null },
+    ]);
+    // Older versions stored guidance on non-proposals too. Do not expose it through list_work.
+    db.prepare("UPDATE work SET context = ? WHERE status = 'skipped'").run(
+      JSON.stringify(proposed.context),
+    );
+    await watch.dismiss(proposed.id);
+    const tools = watchTools(watch, new DashboardCache(new FakeGitHub(), () => []));
+    const tool = tools.find((t) => t.spec.name === "list_work");
+    if (!tool) throw new Error("list_work missing");
+    const listed = JSON.parse(await tool.run({}));
+    expect(listed.map((w: { status: string }) => w.status).sort()).toEqual([
+      "dismissed",
+      "queued",
+      "skipped",
+    ]);
+    for (const row of listed) expect(row.context).toBeUndefined();
+    // Fallback guidance is also limited to proposed rows.
+    db.exec("UPDATE work SET context = NULL");
+    for (const row of watch.list()) expect(row.context).toBeUndefined();
     db.close();
   });
 
@@ -187,9 +269,16 @@ describe("proposal decision snapshots", () => {
       "INSERT INTO release_checks (repo, number, sha, base, result, summary, job_id, at) VALUES ('josh/fio', 8, 'sha8', '', 'pass', 'RELEASE: pass', 'release-job', ?)",
     ).run(now);
     const candidates = watch.preview(
-      dash([repo("fio", { private: false, pulls: [pull(7, { checks: "none" }), release] })]),
+      dash([
+        repo("fio", {
+          private: false,
+          pulls: [pull(7, { checks: "none" }), release],
+          issues: [issue],
+        }),
+      ]),
       now,
     );
+    expect(candidates.find((c) => c.action === "implement_issue")?.context?.related).toEqual([]);
     const merge = candidates.find((c) => c.number === 7);
     expect(merge?.context?.facts.join("\n")).toContain("fio checks on this head: pass");
     expect(merge?.context?.related).toEqual([expect.objectContaining({ ref: "josh/fio#8" })]);

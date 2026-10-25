@@ -101,10 +101,13 @@ export function renderSelf(s: SelfContext): string {
       out.push(`- ${f.when} ${f.kind} on ${f.project} (${f.id.slice(0, 8)}): ${f.error}`);
   }
   if (s.proposals.length) {
-    out.push("", "Proposals waiting in the Watch panel (approve_work or dismiss_work by id):");
+    out.push(
+      "",
+      "Proposals waiting in the Watch panel (approve_work or dismiss_work by id; list_work for full evidence and choice effects):",
+    );
     for (const p of s.proposals)
       out.push(
-        `- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.title ?? ""}\n${p.context ? JSON.stringify(p.context) : p.reason}`,
+        `- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.title ?? ""}\n${p.context ? [p.context.summary, p.context.waiting, p.context.recommendation ? `Recommendation: ${p.context.recommendation.text}` : ""].filter(Boolean).join("\n") : p.reason}`,
       );
   }
   return out.join("\n");

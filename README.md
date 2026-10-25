@@ -352,9 +352,12 @@ buttons (issue proposals are capped at three open per repo; PR lifecycle asks ar
 recorded). Needs you cards share a persisted decision snapshot with `list_work` and the capo:
 identity, kind, size or labels, current-head checks and reviews, mergeability, age, linked work,
 recent jobs, related releases, a plain-language reason, and the effects of Approve and Dismiss.
-Facts expand under Decision details. Snapshots refresh on each tick; unavailable facts are
-identified, and recommendations only use evidence from the current head. Dismiss holds that
-action for a week. Skips are noted for a day. A pull request walks a lifecycle: conflicts and
+Facts expand under Decision details. Only open proposals expose approval guidance. The capo
+prompt includes a compact summary, reason, and recommendation; `list_work` provides the full
+evidence and choice effects. Snapshots refresh on each tick; unavailable facts are identified,
+and recommendations only use evidence from the current head. If a later decision would act
+or skip, an open proposal keeps its confirmation reason while its facts refresh. Dismiss holds
+that action for a week. Skips are noted for a day. A pull request walks a lifecycle: conflicts and
 failing checks first; with no CI, a `check`
 job runs the repo's own checks on the head (detected from its files) and records pass or
 fail; then a review of the current head by the other harness (the one that did not build it,

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { Job } from "../shared/jobs.ts";
 import { type ProposalContext, proposalGuidance } from "../shared/proposals.ts";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
@@ -415,12 +416,18 @@ export class Watch {
       harnesses: this.harnesses(),
       selfRepo: selfRepo(),
     });
+    const recentJobs = new Map<string, Job[]>();
     for (const c of candidates) {
       const full = `${c.repo.owner}/${c.repo.name}`;
       const pull =
         c.action !== "implement_issue"
           ? c.repo.pulls.find((p) => p.number === c.number)
           : undefined;
+      let jobs = recentJobs.get(full);
+      if (!jobs) {
+        jobs = this.jobs.list({ project: full, limit: 50 });
+        recentJobs.set(full, jobs);
+      }
       c.context = proposalContext(c, {
         me: this.me,
         now,
@@ -429,12 +436,12 @@ export class Watch {
         check: pull ? this.checkOf(full, c.number, c.sha) : undefined,
         review: pull ? this.reviewOf(full, c.number, c.sha) : undefined,
         reviews: pull ? this.reviewsOf(full, c.number, c.sha) : [],
-        jobs: this.jobs.list({ project: full, limit: 50 }),
+        jobs,
         resident: Boolean(this.deps.lanes?.resident(full, c.action)),
       });
     }
     for (const c of candidates) {
-      if (!c.context) continue;
+      if (!c.context || c.action === "implement_issue") continue;
       const full = `${c.repo.owner}/${c.repo.name}`;
       c.context.related = [
         ...candidates
@@ -555,20 +562,27 @@ export class Watch {
     const repo = `${c.repo.owner}/${c.repo.name}`;
     const existing = this.open(repo, c.action, c.number);
     if (existing) {
-      if (existing.status === "proposed")
+      if (existing.status === "proposed") {
+        // Refresh the facts, but an act or skip is not a new reason to ask for confirmation.
+        const decision = c.decision.verdict === "ask" ? c.decision : existing;
+        const context = c.context && {
+          ...c.context,
+          waiting: proposalGuidance(c.action, decision.rule, decision.reason).waiting,
+        };
         this.db
           .prepare(
             "UPDATE work SET title = ?, reason = ?, rule = ?, sha = ?, harness = ?, context = ? WHERE id = ?",
           )
           .run(
             c.title,
-            c.decision.reason,
-            c.decision.rule,
+            decision.reason,
+            decision.rule,
             c.sha,
             c.harness,
-            c.context ? JSON.stringify(c.context) : null,
+            context ? JSON.stringify(context) : null,
             existing.id,
           );
+      }
       return [];
     }
     c.context ??= proposalContext(c, {
@@ -634,7 +648,7 @@ export class Watch {
       harness: c.harness,
       release: c.release,
       release_check: c.release_check,
-      context: c.context,
+      context: decision.verdict === "ask" ? c.context : undefined,
       verdict: decision.verdict,
       rule: decision.rule,
       reason: decision.reason,
@@ -1228,7 +1242,7 @@ export class Watch {
         w.updated_at,
         w.release ? JSON.stringify(w.release) : null,
         w.release_check ?? null,
-        w.context ? JSON.stringify(w.context) : null,
+        w.status === "proposed" && w.context ? JSON.stringify(w.context) : null,
       );
   }
 
@@ -1253,16 +1267,19 @@ function workRow(row: Record<string, unknown>): Work {
     ...row,
     release: row.release ? JSON.parse(String(row.release)) : undefined,
     release_check: row.release_check ?? undefined,
-    context: row.context
-      ? JSON.parse(String(row.context))
-      : {
-          ...proposalGuidance(String(row.action), String(row.rule), String(row.reason)),
-          observed_at: Number(row.updated_at),
-          sha: String(row.sha),
-          summary: "Target facts will refresh on the next watch tick.",
-          facts: [],
-          recommendation: null,
-          related: [],
-        },
+    context:
+      row.status !== "proposed"
+        ? undefined
+        : row.context
+          ? JSON.parse(String(row.context))
+          : {
+              ...proposalGuidance(String(row.action), String(row.rule), String(row.reason)),
+              observed_at: Number(row.updated_at),
+              sha: String(row.sha),
+              summary: "Target facts will refresh on the next watch tick.",
+              facts: [],
+              recommendation: null,
+              related: [],
+            },
   } as Work;
 }

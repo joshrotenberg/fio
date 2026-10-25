@@ -18,7 +18,6 @@ export function ProposalDetails({ work }: { work: WatchView["work"][number] }) {
         <summary className="cursor-pointer">Decision details</summary>
         {context ? (
           <div className="mt-1 space-y-1">
-            <p>{context.waiting}</p>
             <p>
               Snapshot {relativeTime(context.observed_at)}.
               {work.action === "merge_pr" &&
