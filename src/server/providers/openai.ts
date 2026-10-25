@@ -17,9 +17,13 @@ export const DEFAULT_OPENAI_MODEL = "gpt-5";
 /** Chat completions messages, as much of the shape as fio sends. */
 export type ChatMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string | ChatContent[] }
   | { role: "assistant"; content: string | null; tool_calls?: ChatToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
+
+type ChatContent =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
 
 export type ChatToolCall = {
   id: string;
@@ -269,6 +273,8 @@ export function toMessages(system: string, messages: ProviderMessage[]): ChatMes
     }
     // Tool results answer the assistant message just before, so they come first.
     const text: string[] = [];
+    const content: ChatContent[] = [];
+    let attachments = false;
     for (const p of m.parts) {
       if (p.type === "tool_result") {
         out.push({
@@ -278,9 +284,20 @@ export function toMessages(system: string, messages: ProviderMessage[]): ChatMes
         });
       } else if (p.type === "text") {
         text.push(p.text);
+        if (p.text) content.push({ type: "text", text: p.text });
+      } else if (p.type === "image") {
+        attachments = true;
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:${p.media_type};base64,${p.data}` },
+        });
+      } else if (p.type === "document") {
+        attachments = true;
+        content.push({ type: "text", text: `[Document: ${p.name}]\n${p.data}` });
       }
     }
-    if (text.length) out.push({ role: "user", content: text.join("\n\n") });
+    if (attachments) out.push({ role: "user", content });
+    else if (text.length) out.push({ role: "user", content: text.join("\n\n") });
   }
   return out;
 }

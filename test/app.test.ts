@@ -21,6 +21,7 @@ function build(
     github?: FakeGitHub;
     store?: Store;
     outputsDir?: string;
+    uploadsDir?: string;
   } = {},
 ) {
   const store = o.store ?? new Store(":memory:");
@@ -40,6 +41,7 @@ function build(
     actions,
     records,
     outputsDir: o.outputsDir,
+    uploadsDir: o.uploadsDir,
     summarizeEvery: 0,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
@@ -62,6 +64,103 @@ async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
 }
 
 describe("app", () => {
+  it("persists authenticated uploads and sends their contents while storing only references", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-uploads-"));
+    const path = join(dir, "fio.db");
+    let store = new Store(path);
+    const provider = new FakeProvider([
+      [text("Seen."), done()],
+      [text("Still here."), done()],
+    ]);
+    const options = { token: "secret", provider, uploadsDir: join(dir, "uploads") };
+    let app = build({ ...options, store }).app;
+    const headers = { Authorization: "Bearer secret" };
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGd8AAAAASUVORK5CYII=",
+      "base64",
+    );
+    const upload = (file: File, auth: Record<string, string> = headers) => {
+      const form = new FormData();
+      form.append("file", file);
+      return app.request("/api/uploads", { method: "POST", headers: auth, body: form });
+    };
+    const chat = (body: unknown) =>
+      app.request("/api/chat", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      expect(
+        (await upload(new File(["hello"], "note.txt", { type: "text/plain" }), {})).status,
+      ).toBe(401);
+      const imageResponse = await upload(new File([png], "image.png", { type: "image/png" }));
+      expect(imageResponse.status).toBe(201);
+      const image = (await imageResponse.json()).attachment;
+      const doc = (
+        await (await upload(new File(["hello café"], "résumé.txt", { type: "text/plain" }))).json()
+      ).attachment;
+      expect((await app.request(`/api/uploads/${image.id}`)).status).toBe(401);
+      await sse(await chat({ text: "", attachments: [image.id, doc.id] }));
+      expect(provider.requests[0]?.messages[0]?.parts).toEqual([
+        { type: "text", text: "" },
+        { ...image, data: png.toString("base64") },
+        { ...doc, data: "hello café" },
+      ]);
+      expect(store.list()[0]?.parts).toEqual([{ type: "text", text: "" }, image, doc]);
+      expect(JSON.stringify(store.list())).not.toContain("hello café");
+      store.close();
+      store = new Store(path);
+      app = build({ ...options, store }).app;
+      expect(
+        (await (await app.request("/api/messages", { headers })).json()).messages[0].parts,
+      ).toHaveLength(3);
+      const download = await app.request(`/api/uploads/${doc.id}`, { headers });
+      expect(download.headers.get("content-type")).toBe("text/plain");
+      expect(download.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download.headers.get("cache-control")).toBe("no-store");
+      expect(await download.text()).toBe("hello café");
+      expect(
+        Buffer.from(
+          await (await app.request(`/api/uploads/${image.id}`, { headers })).arrayBuffer(),
+        ),
+      ).toEqual(png);
+      await sse(await chat({ text: "remember?" }));
+      expect(provider.requests[1]?.messages[0]?.parts[2]).toEqual({ ...doc, data: "hello café" });
+      for (const file of [
+        new File(["bad"], "fake.png", { type: "image/png" }),
+        new File(["pdf"], "file.pdf", { type: "application/pdf" }),
+        new File([new Uint8Array([0, 255])], "bad.txt", { type: "text/plain" }),
+        new File(["x".repeat(256 * 1024 + 1)], "large.txt", { type: "text/plain" }),
+        new File([], "empty.txt", { type: "text/plain" }),
+      ])
+        expect((await upload(file)).status).toBe(400);
+      expect(
+        (
+          await upload(
+            new File([new Uint8Array(6 * 1024 * 1024)], "huge.png", { type: "image/png" }),
+          )
+        ).status,
+      ).toBe(413);
+      const before = store.count();
+      for (const body of [
+        { text: "" },
+        { text: "", attachments: ["../../secret"] },
+        { text: "", attachments: ["00000000-0000-4000-8000-000000000000"] },
+        { text: "", attachments: Array(5).fill(image.id) },
+      ])
+        expect((await chat(body)).status).toBe(400);
+      expect(store.count()).toBe(before);
+      rmSync(join(dir, "uploads", image.id));
+      symlinkSync(join(dir, "fio.db"), join(dir, "uploads", image.id));
+      expect((await app.request(`/api/uploads/${image.id}`, { headers })).status).toBe(404);
+      expect((await app.request("/api/uploads/..%2Ffio.db", { headers })).status).toBe(404);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lists write_note files and downloads bytes behind authentication", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fio-outputs-"));
     const provider = new FakeProvider([
@@ -829,11 +928,13 @@ describe("self knowledge", () => {
       wait_ms: 0,
     });
     jobs.finish(failed.id, { error: "exit 1: boom" });
-    await app.request("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "hi" }),
-    });
+    await sse(
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hi" }),
+      }),
+    );
     const system = provider.requests[0]?.system ?? "";
     expect(system).toContain("About fio itself");
     expect(system).toContain("shell on josh/fio");

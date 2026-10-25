@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { type Attachment, MAX_IMAGE_BYTES } from "../shared/attachments.ts";
 import {
   FinishInput,
   JOB_STATUSES,
@@ -42,6 +44,7 @@ import {
   watchTools,
   writeTools,
 } from "./tools.ts";
+import { UploadError, UploadFiles } from "./uploads.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
@@ -61,6 +64,7 @@ export type AppOptions = {
   actions: ActionStore;
   records: RecordStore;
   outputsDir?: string;
+  uploadsDir?: string;
   sprites?: Sprites;
   publications?: Publications;
   /** Estimated tokens of history sent to the capo; the summary covers what falls outside. */
@@ -95,6 +99,7 @@ export function createApp(store: Store, o: AppOptions) {
       store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
     });
   const outputs = new OutputFiles(o.outputsDir);
+  const uploads = new UploadFiles(o.uploadsDir);
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
   let lastChangeMessage = 0;
@@ -331,6 +336,33 @@ export function createApp(store: Store, o: AppOptions) {
     return c.body(new Uint8Array(content));
   });
 
+  app.post("/api/uploads", bodyLimit({ maxSize: MAX_IMAGE_BYTES + 64 * 1024 }), async (c) => {
+    try {
+      const form = await c.req.formData();
+      const files = form.getAll("file");
+      if (files.length !== 1 || !(files[0] instanceof File))
+        return c.json({ error: "Choose one file to upload." }, 400);
+      return c.json({ attachment: await uploads.save(files[0]) }, 201);
+    } catch (e) {
+      if (e instanceof UploadError || e instanceof TypeError)
+        return c.json({ error: e.message }, 400);
+      throw e;
+    }
+  });
+
+  app.get("/api/uploads/:id", async (c) => {
+    const file = await uploads.read(c.req.param("id"));
+    if (!file) return c.json({ error: "not found" }, 404);
+    c.header("Content-Type", file.attachment.media_type);
+    c.header("X-Content-Type-Options", "nosniff");
+    const disposition = file.attachment.type === "image" ? "inline" : "attachment";
+    c.header(
+      "Content-Disposition",
+      `${disposition}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(file.attachment.name).replace(/'/g, "%27")}`,
+    );
+    return c.body(new Uint8Array(file.content));
+  });
+
   // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
   // The one turn in progress. It runs on its own: a client that disconnects (a phone that
   // locks, a tab in the background) only stops listening, and any client can attach again and
@@ -345,7 +377,7 @@ export function createApp(store: Store, o: AppOptions) {
   };
   let live: Live | null = null;
 
-  const startTurn = (input: z.infer<typeof ChatRequest>): Live => {
+  const startTurn = (input: z.infer<typeof ChatRequest>, attachments: Attachment[]): Live => {
     const t: Live = {
       id: randomUUID(),
       started_at: Date.now(),
@@ -375,6 +407,8 @@ export function createApp(store: Store, o: AppOptions) {
         await runCapo(
           {
             provider: o.capo,
+            uploads,
+            attachments,
             tools,
             bridge: o.selfUrl
               ? { url: `${o.selfUrl}/api/turns/${t.id}`, token: o.token }
@@ -454,10 +488,19 @@ export function createApp(store: Store, o: AppOptions) {
     if (!body.success) return c.json({ error: body.error.message }, 400);
     if (body.data.reply_to && !store.get(body.data.reply_to))
       return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
+    let attachments: Attachment[];
+    try {
+      attachments = await Promise.all(
+        (body.data.attachments ?? []).map((id) => uploads.resolve(id)),
+      );
+    } catch (e) {
+      if (e instanceof UploadError) return c.json({ error: e.message }, 400);
+      throw e;
+    }
     if (live && !live.done) {
       return c.json({ error: "A reply is still being written.", turn_id: live.id }, 409);
     }
-    return follow(c, startTurn(body.data));
+    return follow(c, startTurn(body.data, attachments));
   });
 
   // Attach to the turn in progress, from its first event; 204 when there is none.
