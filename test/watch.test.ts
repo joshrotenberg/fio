@@ -842,10 +842,48 @@ describe("passes", () => {
       1000,
     );
     expect(proposal?.status).toBe("proposed");
-    expect((await w.approve(proposal?.id ?? ""))?.status).toBe("proposed");
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({
+      status: "proposed",
+      error: "waiting: area/ui held by #9",
+    });
     expect(jobs.list()).toEqual([]);
     await w.tick(dash([repo("fio", { pulls: [], issues: [issue] })]), 2000);
-    expect((await w.approve(proposal?.id ?? ""))?.status).toBe("queued");
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({ status: "queued", error: null });
+  });
+
+  it("holds an area for an unlabeled PR through the issue that links to it", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    // fio's own PRs carry no labels; issue #1's area belongs to PR #9, which closes it.
+    const linked = { ...issueIn(1, "area/ui"), linked_prs: [9] };
+    const issues = [linked, issueIn(2, "area/ui"), issueIn(3, "area/server")];
+    const r = repo("fio", { pulls: [pull(9, { checks: "pending" })], issues });
+    expect((await w.tick(dash([r]), 1000)).map((x) => x.number)).toEqual([3]);
+    const free = repo("fio", { pulls: [], issues: issues.slice(1) });
+    expect((await w.tick(dash([free]), 2000)).map((x) => x.number)).toEqual([2]);
+  });
+
+  it("keeps an approval waiting, with the reason, while a job for its target is active", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = { ...issueIn(1), labels: ["p2", "size/small"] };
+    const [proposal] = await w.tick(dash([repo("fio", { pulls: [], issues: [issue] })]), 1000);
+    expect(proposal?.status).toBe("proposed");
+    // A retry or a chat-started job for the same issue, with no work row of its own.
+    const other = jobs.enqueue({
+      project: "josh/fio",
+      kind: "claude-code",
+      input: { repo: "josh/fio", prompt: "p", action: "implement_issue", number: 1 },
+      needs: {},
+    });
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({
+      status: "proposed",
+      error: "waiting: a job for #1 is active",
+    });
+    jobs.cancel(other.id);
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({ status: "queued", error: null });
   });
 
   it.each(["queued", "running"])("blocks another action while a retry is %s", async (status) => {

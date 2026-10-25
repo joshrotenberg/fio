@@ -49,7 +49,7 @@ export type Work = {
   job_id: string | null;
   /** Why the last attempt did not land: GitHub's status and message, and what fio did next. */
   error: string | null;
-  /** Which pass recorded it: "timer", "request", or "after job <id>". */
+  /** Which pass recorded it: "timer", "request", "chat", or "after job <id>". */
   pass?: string;
   created_at: number;
   updated_at: number;
@@ -966,18 +966,30 @@ export class Watch {
         return this.get(id);
       }
     }
-    if (this.busy(w.repo, w.number)) return w;
-    if (w.action === "implement_issue" && this.areaBusy(w.repo, w.number)) return w;
+    // Held: still a proposal, with the reason shown; Go again once it is free.
+    const held = this.busy(w.repo, w.number)
+      ? `a job for #${w.number} is active`
+      : w.action === "implement_issue"
+        ? this.areaBusy(w.repo, w.number)
+        : undefined;
+    if (held) {
+      this.db
+        .prepare("UPDATE work SET error = ?, updated_at = ? WHERE id = ?")
+        .run(`waiting: ${held}`, Date.now(), id);
+      return this.get(id);
+    }
     if (DIRECT.includes(w.action)) {
       this.db
-        .prepare("UPDATE work SET status = 'queued', updated_at = ? WHERE id = ?")
+        .prepare("UPDATE work SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?")
         .run(Date.now(), id);
       await this.perform(w, newLimits(), true);
       return this.get(id);
     }
     const job = this.deps.lanes?.resident(w.repo, w.action) ? this.enqueueLane(w) : this.enqueue(w);
     this.db
-      .prepare("UPDATE work SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE work SET status = 'queued', job_id = ?, error = NULL, updated_at = ? WHERE id = ?",
+      )
       .run(job.id, Date.now(), id);
     return this.get(id);
   }
@@ -1202,21 +1214,37 @@ export class Watch {
     );
   }
 
-  /** Open PRs and active implementations reserve every area they carry. */
-  private areaBusy(repo: string, n: number): boolean {
+  /**
+   * Open PRs and active implementations reserve every area they carry. fio's own PRs carry no
+   * labels, so a PR also holds the areas of the issues that link to it. Returns what holds the
+   * first occupied area, or undefined when none is.
+   */
+  private areaBusy(repo: string, n: number): string | undefined {
     const areas = this.areasFor(repo, n);
-    if (!areas.length) return false;
-    const occupied = new Set<string>();
+    if (!areas.length) return undefined;
+    const occupied = new Map<string, string>();
+    const hold = (labels: string[], by: string) => {
+      for (const label of labels)
+        if (label.startsWith("area/") && !occupied.has(label)) occupied.set(label, by);
+    };
     for (const { repo: r, pull } of this.pulls.values()) {
-      if (`${r.owner}/${r.name}` === repo) for (const label of pull.labels) occupied.add(label);
+      if (`${r.owner}/${r.name}` === repo) hold(pull.labels, `#${pull.number}`);
+    }
+    const snapshot = this.last?.candidates.find(
+      (c) => `${c.repo.owner}/${c.repo.name}` === repo,
+    )?.repo;
+    for (const issue of snapshot?.issues ?? []) {
+      if (issue.number === n || !issue.linked_prs.length) continue;
+      hold(issue.labels, issue.linked_prs.map((p) => `#${p}`).join(", "));
     }
     for (const item of this.activeItems(repo)) {
       if (item.action !== "implement_issue") continue;
       const labels =
         (item.areas as string[] | undefined) ?? this.areasFor(repo, Number(item.number));
-      for (const label of labels) occupied.add(label);
+      hold(labels, `the implementation of #${item.number}`);
     }
-    return areas.some((area) => occupied.has(area));
+    const area = areas.find((a) => occupied.has(a));
+    return area ? `${area} held by ${occupied.get(area)}` : undefined;
   }
 
   /** Whether an act for this issue or PR is queued or running, whatever the action. */

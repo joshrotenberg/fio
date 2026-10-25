@@ -363,8 +363,11 @@ timer; finishes inside those 30 seconds share one pass, and passes run one after
 pass queues at most one act per issue or PR at a time, and at most `FIO_REPO_ACTS` (default
 2) cold jobs queued or running per repo. Active retries also hold their target. An
 implementation waits while any of its `area/` labels is held by an open PR or a queued or
-running implementation in the same repo, including a resident lane item. Issues without an
-area label use the target and repo limits. Each work row and the job it queues record which
+running implementation in the same repo, including a resident lane item. An open PR holds
+its own `area/` labels and those of the issues that link to it, since fio's PRs carry no
+labels. Issues without an area label use the target and repo limits. Approving a proposal
+whose target has an active job, or whose area is held, keeps it proposed with the reason
+(`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
 pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
 and In flight. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
