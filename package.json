@@ -14,7 +14,9 @@
     "check": "tsc --noEmit && biome check . && vitest run",
     "fmt": "biome check --write .",
     "test": "vitest run",
-    "worker": "node src/worker/supervise.ts"
+    "worker": "node src/worker/supervise.ts",
+    "screenshots": "playwright test --update-snapshots=changed",
+    "screenshots:check": "playwright test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.2.0",
@@ -24,6 +26,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.2",
+    "@playwright/test": "^1.64.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",

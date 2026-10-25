@@ -367,3 +367,62 @@ describe("repo list refresh", () => {
     expect(log).toContain("now handling josh/adrs");
   });
 });
+
+describe("worker restart requests", () => {
+  it("stops claiming, keeps checking in, and waits for work to finish before restarting", async () => {
+    const { jobs, cfg, fetch, checkouts } = harness();
+    let release!: () => void;
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: JobKind = {
+      name: "slow",
+      async run() {
+        started();
+        await held;
+        return {
+          done: "finished",
+          next: "",
+          blockers: "",
+          decisions: "",
+          snippet: "",
+          attention: [],
+        };
+      },
+    };
+    const job = jobs.enqueue({ project: "p", kind: "slow", input: {}, needs: {} });
+    let restarting = false;
+    let returned = false;
+    const run = runWorker(
+      { ...cfg, maxJobs: 1, heartbeatMs: 10, details: { started_at: Date.now() - 1000 } },
+      {
+        kinds: [slow],
+        fetch,
+        checkouts,
+        onRestart: () => {
+          restarting = true;
+        },
+      },
+      { stopWhenIdle: true },
+    ).then((n) => {
+      returned = true;
+      return n;
+    });
+    await began;
+    jobs.requestRestart(cfg.id);
+    const queued = jobs.enqueue({ project: "p", kind: "slow", input: {}, needs: {} });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(restarting).toBe(true);
+    expect(returned).toBe(false);
+    expect(jobs.workers()[0]?.updating).toBe(true);
+    expect(jobs.workers()[0]?.last_seen).toBeGreaterThan(jobs.restartRequested(cfg.id) ?? 0);
+    release();
+    expect(await run).toBe(1);
+    expect(jobs.get(job.id)?.status).toBe("done");
+    expect(jobs.get(queued.id)?.status).toBe("queued");
+  });
+});

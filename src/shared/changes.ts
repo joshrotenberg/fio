@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Release } from "./releases.ts";
 import { CHECK_STATES } from "./schema.ts";
 
 export const CHANGE_STATES = ["unknown", "draft", "open", "merged", "closed", "committed"] as const;
@@ -6,6 +7,7 @@ export const CHANGE_STATES = ["unknown", "draft", "open", "merged", "closed", "c
 export const Change = z.object({
   repo: z.string(),
   kind: z.enum(["pull", "commit"]),
+  release: Release.optional(),
   /** A PR number or a commit SHA, as referenced. */
   ref: z.string(),
   number: z.number().int().nullable(),

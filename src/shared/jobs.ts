@@ -131,8 +131,31 @@ export const JobEvent = JobEventInput.extend({
 });
 export type JobEvent = z.infer<typeof JobEvent>;
 
+/** Optional observations keep older and third-party workers compatible. No credential values. */
+export const WorkerDetails = z.object({
+  name: z.string().optional(),
+  platform: z.string().optional(),
+  commit: z.string().optional(),
+  started_at: z.number().int().optional(),
+  versions: z
+    .object({ "claude-code": z.string().optional(), codex: z.string().optional() })
+    .optional(),
+  checkouts: z
+    .object({
+      repos: z.array(z.string()),
+      worktrees: z.array(z.object({ repo: z.string(), job_id: z.string() })),
+      disk_mb: z.number().nonnegative().nullable(),
+      observed_at: z.number().int(),
+    })
+    .optional(),
+});
+export type WorkerDetails = z.infer<typeof WorkerDetails>;
+
 /** What a worker says about itself on every claim. */
 export const WorkerClaim = z.object({
+  details: WorkerDetails.optional(),
+  control_version: z.literal(1).optional(),
+  updating: z.boolean().optional(),
   place: z.enum(PLACES),
   kinds: z.array(z.string()),
   credentials: z.array(z.string()).default([]),
@@ -143,6 +166,8 @@ export const WorkerClaim = z.object({
   running: z.number().int().min(0).default(0),
   cpus: z.number().int().default(0),
   free_mb: z.number().int().default(0),
+  /** The fio commit the worker runs, when it runs from a checkout. */
+  commit: z.string().optional(),
   /** How long the worker will wait for a job before asking again, in ms. */
   wait_ms: z.number().int().min(0).max(60_000).default(25_000),
 });
@@ -153,6 +178,18 @@ export const WorkerInfo = WorkerClaim.omit({ wait_ms: true }).extend({
   last_seen: z.number().int(),
 });
 export type WorkerInfo = z.infer<typeof WorkerInfo>;
+
+export type WorkerView = WorkerInfo & {
+  state: "idle" | "busy" | "updating" | "offline";
+  uptime_ms: number | null;
+  current_jobs: (Job & { elapsed_ms: number; last_progress: JobEvent | null })[];
+  history: Job[];
+  recent: { since: number; done: number; failed: number };
+  last_failure: Job | null;
+  restarts: Job[];
+  restart_requested_at: number | null;
+};
+export type WorkersView = { workers: WorkerView[]; live: string[] };
 
 export const FinishInput = z.union([
   z.object({ result: JobResult }),

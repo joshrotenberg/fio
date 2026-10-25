@@ -1,4 +1,5 @@
 import type { Job } from "../../shared/jobs.ts";
+import { releaseText } from "../../shared/releases.ts";
 import type { ItemContext, PullSummary, RepoStatus } from "../../shared/schema.ts";
 import type { ActionView, WatchView } from "./api.ts";
 
@@ -72,6 +73,8 @@ export function proposalContext(work: WatchView["work"][number]): ItemContext {
     `Repo: ${work.repo}\nKind: ${work.action}\nProposal: ${work.id}\nStatus: ${work.status}`,
     `<${work.url}>`,
     `Title: ${work.title}\nReason: ${work.reason}`,
+    work.release ? releaseText(work.release) : "",
+    work.release_check ?? "",
   ]);
 }
 
@@ -81,6 +84,7 @@ export function pullContext(repo: string, pull: PullSummary, step?: string): Ite
     `<${pull.url}>`,
     step ? `Lifecycle: ${step}` : "",
     `Checks: ${pull.checks}\nReview: ${pull.review}\nMergeable: ${pull.mergeable}\nDraft: ${pull.draft}\nBranch: ${pull.branch}`,
+    pull.release ? `Kind: release\n${releaseText(pull.release)}` : "",
     pull.body,
   ]);
 }

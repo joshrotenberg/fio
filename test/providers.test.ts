@@ -231,7 +231,7 @@ describe("ClaudeCodeProvider with tools", () => {
 });
 
 describe("claude -p stream with a long conversation", () => {
-  it("sends the conversation on stdin and the system prompt in a file, past the argv limit", async () => {
+  it.each([false, true])("sends long conversations on stdin, with images %j", async (images) => {
     const dir = mkdtempSync(join(tmpdir(), "fio-fake-claude-"));
     const seen = join(dir, "seen.json");
     const fake = join(dir, "claude");
@@ -244,7 +244,8 @@ let input = "";
 process.stdin.on("data", (d) => (input += d));
 process.stdin.on("end", () => {
   const file = args[args.indexOf("--system-prompt-file") + 1];
-  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, input: input.length, system: fs.readFileSync(file, "utf8").length, file }));
+  const image = args.includes("--input-format") ? JSON.parse(input).message.content.find((p) => p.type === "image") : null;
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, input: input.length, image, system: fs.readFileSync(file, "utf8").length, file }));
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
   out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "ok" } } });
   out({ type: "result", usage: { input_tokens: 1, output_tokens: 1 } });
@@ -257,7 +258,26 @@ process.stdin.on("end", () => {
     const events = [];
     for await (const e of p.stream({
       system: `sys ${big}`,
-      messages: [{ role: "user", parts: [{ type: "text", text: big }] }],
+      messages: [
+        {
+          role: "user",
+          parts: [
+            { type: "text", text: big },
+            ...(images
+              ? [
+                  {
+                    type: "image" as const,
+                    id: "00000000-0000-4000-8000-000000000001",
+                    name: "image.png",
+                    media_type: "image/png" as const,
+                    bytes: 5,
+                    data: "aW1hZ2U=",
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
     }))
       events.push(e);
     expect(events.map((e) => e.type)).toEqual(["text", "done"]);
@@ -265,6 +285,11 @@ process.stdin.on("end", () => {
     expect(s.input).toBeGreaterThan(300_000);
     expect(s.system).toBeGreaterThan(300_000);
     expect(s.args.join(" ").length).toBeLessThan(1000);
+    expect(s.image).toEqual(
+      images
+        ? { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } }
+        : null,
+    );
     expect(existsSync(s.file)).toBe(false);
     rmSync(dir, { recursive: true, force: true });
   });

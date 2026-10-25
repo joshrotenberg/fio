@@ -1,24 +1,30 @@
 import { z } from "zod";
-import { JobInput, Profile } from "../shared/jobs.ts";
+import { JOB_EVENT_TYPES, JobInput, Profile } from "../shared/jobs.ts";
 import {
+  type Action,
   type ActionKind,
   type ActionStore,
+  CancelJob,
   CloseIssue,
   Comment,
   FileIssue,
   MergePull,
   OpenPull,
   RepoRef,
+  RetryJob,
   SetLabels,
 } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
+import type { HealthCheck } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
+import { classify, type PullRow } from "./mergeable.ts";
 import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import type { Watch } from "./watch.ts";
+import { encodeRef, writeNote } from "./writes.ts";
 
 /** A tool the capo can call: a provider-neutral spec plus the function behind it. */
 export type Tool = {
@@ -65,8 +71,40 @@ type IssueRow = {
   html_url: string;
 };
 
-/** Read-only GitHub tools. Writes are in `writeTools`, each behind a confirmation in the chat. */
-export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
+type CommentRow = {
+  user: { login: string } | null;
+  body: string | null;
+  created_at: string;
+  html_url: string;
+};
+
+type ContentRow = {
+  type: string;
+  name: string;
+  path: string;
+  size: number;
+  sha: string;
+  html_url: string;
+  content?: string;
+  encoding?: string;
+};
+
+const COMMENT_LIMIT = 2000;
+const DIFF_LIMIT = 20_000;
+const FILE_LIMIT = 20_000;
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n(clipped)` : s);
+const tail = (s: string, n: number) => (s.length > n ? `(clipped)\n${s.slice(-n)}` : s);
+
+/**
+ * Read-only GitHub tools. Writes are in `writeTools`, each behind a confirmation in the chat.
+ * `own` adds fio's own review verdicts and check results to the PR reads.
+ */
+export function githubTools(
+  gh: GitHub,
+  dashboard: DashboardCache,
+  own: { watch?: Pick<Watch, "reviewsFor" | "checksAt">; jobs?: Pick<JobStore, "get"> } = {},
+): Tool[] {
   return [
     tool(
       "repo_dashboard",
@@ -78,24 +116,54 @@ export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "list_issues",
-      "Open issues in a repo (not pull requests), newest updated first.",
+      "Issues in a repo, newest updated first: open by default, or closed or all. A query searches titles and bodies through GitHub search, so a duplicate check sees closed issues too. Pull requests are left out unless include_pulls is set.",
       z.object({
         repo: Repo,
+        state: z.enum(["open", "closed", "all"]).default("open"),
+        query: z.string().trim().optional().describe("Words to search for."),
         labels: z.string().optional().describe("Comma-separated label names to filter by."),
+        include_pulls: z.boolean().default(false),
         limit: z.number().int().min(1).max(50).default(20),
       }),
-      async ({ repo, labels, limit }) => {
-        const rows = await gh.rest<IssueRow[]>(`/repos/${repo}/issues`, {
-          state: "open",
-          per_page: limit,
-          sort: "updated",
-          ...(labels ? { labels } : {}),
-        });
+      async ({ repo, state, query, labels, include_pulls, limit }) => {
+        let rows: IssueRow[];
+        if (query) {
+          const q = [
+            query,
+            `repo:${repo}`,
+            state === "all" ? "" : `state:${state}`,
+            include_pulls ? "" : "is:issue",
+            ...(labels ?? "")
+              .split(",")
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .map((l) => `label:"${l}"`),
+          ]
+            .filter(Boolean)
+            .join(" ");
+          rows = (
+            await gh.rest<{ items: IssueRow[] }>("/search/issues", {
+              q,
+              per_page: limit,
+              sort: "updated",
+            })
+          ).items;
+        } else {
+          rows = await gh.rest<IssueRow[]>(`/repos/${repo}/issues`, {
+            state,
+            per_page: limit,
+            sort: "updated",
+            ...(labels ? { labels } : {}),
+          });
+        }
         return rows
-          .filter((r) => !r.pull_request)
+          .filter((r) => include_pulls || !r.pull_request)
           .map((r) => ({
+            repo,
             number: r.number,
             title: r.title,
+            kind: r.pull_request ? "pull" : "issue",
+            state: r.state,
             labels: r.labels.map((l) => l.name),
             author: r.user?.login ?? "",
             updated_at: r.updated_at,
@@ -104,19 +172,41 @@ export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "get_issue",
-      "One issue with its body and labels.",
-      z.object({ repo: Repo, number: z.number().int().positive() }),
-      async ({ repo, number }) => {
+      "One issue or pull request with its body, labels, and conversation comments (the latest 30, each clipped). For a pull request's code review, get_pull_reviews.",
+      z.object({
+        repo: Repo,
+        number: z.number().int().positive(),
+        comments: z.boolean().default(true).describe("Include the conversation comments."),
+      }),
+      async ({ repo, number, comments }) => {
         const r = await gh.rest<IssueRow>(`/repos/${repo}/issues/${number}`);
+        const thread =
+          comments && (r.comments ?? 0) > 0
+            ? await gh.rest<CommentRow[]>(`/repos/${repo}/issues/${number}/comments`, {
+                per_page: 100,
+              })
+            : [];
         return {
+          repo,
           number: r.number,
           title: r.title,
+          kind: r.pull_request ? "pull" : "issue",
           state: r.state,
           labels: r.labels.map((l) => l.name),
           author: r.user?.login ?? "",
           comments: r.comments ?? 0,
           url: r.html_url,
           body: r.body ?? "",
+          ...(comments
+            ? {
+                thread: thread.slice(-30).map((c) => ({
+                  author: c.user?.login ?? "",
+                  at: c.created_at,
+                  url: c.html_url,
+                  body: clip(c.body ?? "", COMMENT_LIMIT),
+                })),
+              }
+            : {}),
         };
       },
     ),
@@ -174,12 +264,315 @@ export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
         }));
       },
     ),
+    tool(
+      "get_pull_diff",
+      `The patch of a pull request, every file or one path, capped at ${DIFF_LIMIT} characters. A file GitHub sends no patch for (binary, or too large) says so.`,
+      z.object({
+        repo: Repo,
+        number: z.number().int().positive(),
+        path: z.string().optional().describe("One file's path; all files when omitted."),
+      }),
+      async ({ repo, number, path }) => {
+        const rows = await gh.rest<
+          {
+            filename: string;
+            status: string;
+            additions: number;
+            deletions: number;
+            patch?: string;
+          }[]
+        >(`/repos/${repo}/pulls/${number}/files`, { per_page: 100 });
+        const files = path ? rows.filter((f) => f.filename === path) : rows;
+        if (path && !files.length) throw new Error(`${repo}#${number} does not change ${path}`);
+        let left = DIFF_LIMIT;
+        let truncated = false;
+        const out = files.map((f) => {
+          const patch = f.patch ?? "";
+          const shown = patch.slice(0, Math.max(0, left));
+          left -= shown.length;
+          if (shown.length < patch.length) truncated = true;
+          return {
+            file: f.filename,
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            patch: f.patch === undefined ? "(no patch from GitHub)" : shown,
+          };
+        });
+        return { repo, number, files: out, truncated };
+      },
+    ),
+    tool(
+      "get_pull_reviews",
+      "Reviews and line comments on a pull request, and fio's own recorded review verdicts per head commit, with which head is current.",
+      z.object({ repo: Repo, number: z.number().int().positive() }),
+      async ({ repo, number }) => {
+        const [pr, reviews, comments] = await Promise.all([
+          gh.rest<{ title: string; head: { sha: string } }>(`/repos/${repo}/pulls/${number}`),
+          gh.rest<
+            {
+              id: number;
+              user: { login: string } | null;
+              state: string;
+              body: string | null;
+              submitted_at?: string;
+              commit_id: string;
+              html_url: string;
+            }[]
+          >(`/repos/${repo}/pulls/${number}/reviews`, { per_page: 100 }),
+          gh.rest<
+            {
+              id: number;
+              user: { login: string } | null;
+              path: string;
+              line?: number | null;
+              original_line?: number | null;
+              body: string;
+              commit_id: string;
+              in_reply_to_id?: number;
+              html_url: string;
+            }[]
+          >(`/repos/${repo}/pulls/${number}/comments`, { per_page: 100 }),
+        ]);
+        const head = pr.head.sha;
+        return {
+          repo,
+          number,
+          title: pr.title,
+          head,
+          reviews: reviews.map((r) => ({
+            id: r.id,
+            author: r.user?.login ?? "",
+            state: r.state,
+            at: r.submitted_at ?? "",
+            commit: r.commit_id,
+            current: r.commit_id === head,
+            url: r.html_url,
+            body: clip(r.body ?? "", COMMENT_LIMIT),
+          })),
+          comments: comments.map((c) => ({
+            id: c.id,
+            author: c.user?.login ?? "",
+            path: c.path,
+            line: c.line ?? c.original_line ?? null,
+            reply_to: c.in_reply_to_id ?? null,
+            current: c.commit_id === head,
+            url: c.html_url,
+            body: clip(c.body, COMMENT_LIMIT),
+          })),
+          fio: (own.watch?.reviewsFor(repo, number) ?? []).map((r) => ({
+            sha: r.sha,
+            current: r.sha === head,
+            harness: r.harness,
+            verdict: r.verdict,
+            job_id: r.job_id,
+            at: new Date(r.at).toISOString(),
+          })),
+        };
+      },
+    ),
+    tool(
+      "get_checks",
+      "Check runs and commit statuses on a ref (a branch, tag, or sha) from GitHub, and fio's own check results on that commit with the failing output tail.",
+      z.object({ repo: Repo, ref: z.string().trim().min(1) }),
+      async ({ repo, ref }) => {
+        const commit = await gh.rest<{ sha: string }>(`/repos/${repo}/commits/${encodeRef(ref)}`);
+        const sha = commit.sha;
+        const [runs, status] = await Promise.all([
+          gh.rest<{
+            check_runs: {
+              name: string;
+              status: string;
+              conclusion: string | null;
+              html_url: string;
+              output?: { title?: string | null; summary?: string | null };
+            }[];
+          }>(`/repos/${repo}/commits/${sha}/check-runs`, { per_page: 100 }),
+          gh.rest<{
+            state: string;
+            statuses: {
+              context: string;
+              state: string;
+              description: string | null;
+              target_url: string | null;
+            }[];
+          }>(`/repos/${repo}/commits/${sha}/status`),
+        ]);
+        return {
+          repo,
+          ref,
+          sha,
+          runs: runs.check_runs.map((r) => ({
+            name: r.name,
+            status: r.status,
+            conclusion: r.conclusion,
+            url: r.html_url,
+            title: r.output?.title ?? "",
+            summary: clip(r.output?.summary ?? "", COMMENT_LIMIT),
+          })),
+          status: status.state,
+          statuses: status.statuses.map((x) => ({
+            context: x.context,
+            state: x.state,
+            description: x.description ?? "",
+            url: x.target_url ?? "",
+          })),
+          fio: (own.watch?.checksAt(repo, sha) ?? []).map((c) => {
+            const job = own.jobs?.get(c.job_id);
+            return {
+              number: c.number,
+              result: c.result,
+              job_id: c.job_id,
+              at: new Date(c.at).toISOString(),
+              done: job?.result?.done ?? "",
+              ...(c.result === "fail" ? { output: tail(job?.result?.blockers ?? "", 4000) } : {}),
+            };
+          }),
+        };
+      },
+    ),
+    tool(
+      "read_file",
+      `A file from a repo at a ref (the default branch when omitted), capped at ${FILE_LIMIT} characters; a directory lists its entries.`,
+      z.object({
+        repo: Repo,
+        path: z.string().default("").describe("Path in the repo; the root when empty."),
+        ref: z.string().optional().describe("Branch, tag, or sha."),
+      }),
+      async ({ repo, path, ref }) => {
+        const clean = path.replace(/^\/+|\/+$/g, "");
+        const r = await gh.rest<ContentRow | ContentRow[]>(
+          `/repos/${repo}/contents${clean ? `/${encodeRef(clean)}` : ""}`,
+          ref ? { ref } : {},
+        );
+        if (Array.isArray(r))
+          return {
+            repo,
+            path: clean,
+            ref: ref ?? "",
+            type: "dir",
+            entries: r.map((e) => ({ name: e.name, path: e.path, type: e.type, size: e.size })),
+          };
+        if (r.type !== "file")
+          return { repo, path: r.path, ref: ref ?? "", type: r.type, size: r.size };
+        if (r.encoding !== "base64" || r.content === undefined)
+          return {
+            repo,
+            path: r.path,
+            ref: ref ?? "",
+            type: "file",
+            size: r.size,
+            url: r.html_url,
+            content: "(too large for the contents API; ask a worker to read it)",
+          };
+        const text = Buffer.from(r.content, "base64").toString("utf8");
+        return {
+          repo,
+          path: r.path,
+          ref: ref ?? "",
+          type: "file",
+          size: r.size,
+          sha: r.sha,
+          url: r.html_url,
+          truncated: text.length > FILE_LIMIT,
+          content: text.slice(0, FILE_LIMIT),
+        };
+      },
+    ),
+    tool(
+      "search_code",
+      "Search a repo's code on its default branch through GitHub code search. Returns paths; read_file for the contents.",
+      z.object({
+        repo: Repo,
+        query: z.string().trim().min(1),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      async ({ repo, query, limit }) => {
+        const r = await gh.rest<{
+          total_count: number;
+          items: { path: string; html_url: string }[];
+        }>("/search/code", { q: `${query} repo:${repo}`, per_page: limit });
+        return {
+          repo,
+          query,
+          total: r.total_count,
+          files: r.items.map((i) => ({ path: i.path, url: i.html_url })),
+        };
+      },
+    ),
+    tool(
+      "list_commits",
+      "Recent commits on a branch (the default branch when omitted), newest first.",
+      z.object({
+        repo: Repo,
+        ref: z.string().optional().describe("Branch, tag, or sha to list from."),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      async ({ repo, ref, limit }) => {
+        const rows = await gh.rest<
+          {
+            sha: string;
+            html_url: string;
+            commit: { message: string; author: { name: string; date: string } | null };
+            author: { login: string } | null;
+          }[]
+        >(`/repos/${repo}/commits`, { per_page: limit, ...(ref ? { sha: ref } : {}) });
+        return rows.map((c) => ({
+          repo,
+          sha: c.sha,
+          subject: c.commit.message.split("\n")[0] ?? "",
+          author: c.author?.login ?? c.commit.author?.name ?? "",
+          at: c.commit.author?.date ?? "",
+          url: c.html_url,
+        }));
+      },
+    ),
+    tool(
+      "list_releases",
+      "Releases of a repo, newest first, and its latest tags.",
+      z.object({ repo: Repo, limit: z.number().int().min(1).max(30).default(10) }),
+      async ({ repo, limit }) => {
+        const [releases, tags] = await Promise.all([
+          gh.rest<
+            {
+              tag_name: string;
+              name: string | null;
+              draft: boolean;
+              prerelease: boolean;
+              published_at: string | null;
+              html_url: string;
+            }[]
+          >(`/repos/${repo}/releases`, { per_page: limit }),
+          gh.rest<{ name: string; commit: { sha: string } }[]>(`/repos/${repo}/tags`, {
+            per_page: limit,
+          }),
+        ]);
+        return {
+          repo,
+          releases: releases.map((r) => ({
+            tag: r.tag_name,
+            name: r.name ?? "",
+            draft: r.draft,
+            prerelease: r.prerelease,
+            published_at: r.published_at ?? "",
+            url: r.html_url,
+          })),
+          tags: tags.map((t) => ({ name: t.name, sha: t.commit.sha })),
+        };
+      },
+    ),
   ];
 }
 
 /** The broker's own tools: put work on the queue and read what workers did with it. */
 export function jobTools(jobs: JobStore): Tool[] {
   return [
+    tool(
+      "list_workers",
+      "Workers: identity, live state, current jobs and progress, capabilities, checkout usage, recent results and restarts. Missing observations are unknown.",
+      z.object({}),
+      async () => ({ workers: jobs.workerViews(), live: jobs.liveWorkers().map((w) => w.id) }),
+    ),
     tool(
       "enqueue_job",
       `Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), tools, isolation. profile sets the model tier (cheap, mid, strong) and effort (low, medium, high); the default per action is ${JSON.stringify(PROFILES)}.`,
@@ -195,6 +588,7 @@ export function jobTools(jobs: JobStore): Tool[] {
         const j = jobs.enqueue({
           ...input,
           kind,
+          input: profile ? { ...input.input, profile } : input.input,
           harness: kind === "claude-code" || kind === "codex" ? kind : null,
         });
         return { id: j.id, status: j.status, kind: j.kind, project: j.project };
@@ -231,19 +625,176 @@ export function jobTools(jobs: JobStore): Tool[] {
         return { ...j, events: events.map((e) => ({ type: e.type, text: e.text.slice(0, 500) })) };
       },
     ),
+    tool(
+      "job_events",
+      "The event stream of a job (progress, text, usage, status), the last ones by default. after reads on from an event id.",
+      z.object({
+        id: z.string().describe("Job id or a unique prefix."),
+        tail: z.number().int().min(1).max(200).default(50),
+        after: z.number().int().min(0).default(0).describe("Only events after this event id."),
+        type: z.enum(JOB_EVENT_TYPES).optional(),
+      }),
+      async ({ id, tail: n, after, type }) => {
+        const j = jobs.find(id);
+        if (!j) throw new Error(`no job ${id}`);
+        const all = jobs.eventsOf(j.id, after, 5000).filter((e) => !type || e.type === type);
+        return {
+          id: j.id,
+          kind: j.kind,
+          project: j.project,
+          status: j.status,
+          total: all.length,
+          events: all.slice(-n).map((e) => ({
+            id: e.id,
+            type: e.type,
+            text: clip(e.text, COMMENT_LIMIT),
+            ...(Object.keys(e.data).length ? { data: e.data } : {}),
+            at: new Date(e.created_at).toISOString(),
+          })),
+        };
+      },
+    ),
+    tool(
+      "answer_attention",
+      "Answer a question, approval, or choice from a job report, as the Jobs panel does. A choice or approval takes one of its options (yes or no for an approval without options). Only when the person has given the answer.",
+      z.object({
+        job: z.string().describe("Job id or a unique prefix."),
+        item: z.string().describe("The attention item's id."),
+        answer: z.string().trim().min(1),
+      }),
+      async ({ job, item, answer }) => {
+        const j = jobs.find(job);
+        if (!j) throw new Error(`no job ${job}`);
+        const items = j.result?.attention ?? [];
+        const a = items.find((x) => x.id === item);
+        if (!a)
+          throw new Error(
+            `job ${j.id} has no attention item ${item}: ${items.map((x) => x.id).join(", ") || "none"}`,
+          );
+        if (a.answer !== null) throw new Error(`${a.id} is already answered: ${a.answer}`);
+        const options = a.options.length ? a.options : a.kind === "approval" ? ["yes", "no"] : [];
+        let value = answer;
+        if (options.length && a.kind !== "question" && a.kind !== "discuss") {
+          const match = options.find((o) => o.toLowerCase() === answer.toLowerCase());
+          if (!match) throw new Error(`${a.id} takes one of: ${options.join(", ")}`);
+          value = match;
+        }
+        jobs.answer(j.id, a.id, value);
+        return {
+          job: j.id,
+          kind: j.kind,
+          project: j.project,
+          item: { id: a.id, kind: a.kind, text: a.text, answer: value },
+        };
+      },
+    ),
+    tool(
+      "usage",
+      "Jobs by harness and tokens by provider and model for a calendar month (UTC), for the round-robin budget picture. The current month by default.",
+      z.object({
+        month: z
+          .string()
+          .regex(/^\d{4}-\d{2}$/, "YYYY-MM")
+          .optional(),
+      }),
+      async ({ month }) => {
+        const since = month
+          ? Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1)
+          : monthStart();
+        const d = new Date(since);
+        const until = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+        return {
+          month: d.toISOString().slice(0, 7),
+          jobs_by_harness: jobs.harnessUsage(since, until),
+          tokens: jobs.tokenUsage(since, until),
+        };
+      },
+    ),
+  ];
+}
+
+/** The checks `bb health` runs on the capo, as data. */
+export function healthTools(checks: () => HealthCheck[]): Tool[] {
+  return [
+    tool(
+      "health",
+      "Whether fio is working: the capo, the watch loop's last tick, live workers, the queue, failures in the last hour, and what waits on the person. Each check is ok, warn, or fail.",
+      z.object({}),
+      async () => {
+        const list = checks();
+        return {
+          level: list.some((c) => c.level === "fail")
+            ? "fail"
+            : list.some((c) => c.level === "warn")
+              ? "warn"
+              : "ok",
+          checks: list,
+        };
+      },
+    ),
+  ];
+}
+
+/**
+ * Acting on a pending write card from the chat, for "yes, file it". `confirm` is the same path
+ * the card's button takes. A card proposed in this turn is not confirmed in it: the person
+ * answers in a later message.
+ */
+export function actionTools(
+  actions: ActionStore,
+  confirm: (id: string) => Promise<Action | undefined>,
+  proposedThisTurn: ReadonlySet<string>,
+): Tool[] {
+  const pending = (id: string) => {
+    const a = actions.find(id);
+    if (!a) throw new Error(`no action ${id}`);
+    if (a.status !== "proposed") throw new Error(`${a.id} is already ${a.status}: ${a.summary}`);
+    return a;
+  };
+  const view = (a: Action | undefined) =>
+    a && {
+      id: a.id,
+      kind: a.kind,
+      summary: a.summary,
+      status: a.status,
+      result: a.result,
+      error: a.error,
+    };
+  return [
+    tool(
+      "confirm_action",
+      "Confirm a pending write card by id (a prefix is enough), the same as its Confirm button. Only when the person has said yes to that card in their message; never for a card proposed in this reply.",
+      z.object({ id: z.string().min(1) }),
+      async ({ id }) => {
+        const a = pending(id);
+        if (proposedThisTurn.has(a.id))
+          throw new Error(
+            `${a.id} was proposed in this reply; the person confirms it in a later message`,
+          );
+        const done = await confirm(a.id);
+        return done && { ...view(done), note: writeNote(done) };
+      },
+    ),
+    tool(
+      "dismiss_action",
+      "Dismiss a pending write card by id (a prefix is enough), the same as its Dismiss button. Nothing is written.",
+      z.object({ id: z.string().min(1) }),
+      async ({ id }) => view(actions.dismiss(pending(id).id)),
+    ),
   ];
 }
 
 /**
  * Write tools. Each one records a proposal and tells the model so; the person confirms in the
- * chat and only then does anything reach GitHub or change the repo list. `gh` and `repos` are
- * read only here, to pin what a proposal is about. `onProposal` lets the chat stream show the
+ * chat and only then does anything reach GitHub, change the repo list, or change the queue's
+ * history. `gh`, `repos`, and `jobs` are read only here, to pin what a proposal is about. `onProposal` lets the chat stream show the
  * card.
  */
 export function writeTools(
   actions: ActionStore,
   gh: GitHub,
   repos: RepoList,
+  jobs: JobStore,
   onProposal: (id: string) => void,
 ): Tool[] {
   const AWAIT =
@@ -310,14 +861,21 @@ export function writeTools(
       `Propose merging a pull request (squash by default; a method the repo does not allow falls back to one it does) and deleting its branch. The proposal pins the current head; if the branch moves before confirmation, GitHub refuses the merge. ${AWAIT}`,
       MergePull.pick({ repo: true, number: true, method: true }),
       async (input) => {
-        const pr = await gh.rest<{
-          title: string;
-          state: string;
-          merged: boolean;
-          head: { sha: string; ref: string; repo: { full_name: string } | null };
-        }>(`/repos/${input.repo}/pulls/${input.number}`);
+        const pr = await gh.rest<
+          PullRow & {
+            title: string;
+            head: { sha: string; ref: string; repo: { full_name: string } | null };
+          }
+        >(`/repos/${input.repo}/pulls/${input.number}`);
         if (pr.merged || pr.state !== "open")
           throw new Error(`${input.repo}#${input.number} is ${pr.merged ? "merged" : pr.state}`);
+        // A merge GitHub would refuse is not proposed: conflicts go to a fix first, and an
+        // uncomputed state is read again in a moment.
+        const gate = classify(pr);
+        if (gate.kind !== "ok")
+          throw new Error(
+            `${input.repo}#${input.number} is not mergeable now: ${gate.reason}${gate.kind === "wait" ? "; ask again shortly" : ""}`,
+          );
         // Only a branch in the same repo is deleted after the merge; a fork's is not ours.
         const branch = pr.head.repo?.full_name === input.repo ? pr.head.ref : "";
         return propose(
@@ -352,15 +910,83 @@ export function writeTools(
         return propose("remove_repo", { repo: name }, `Remove ${name} from the repos fio manages`);
       },
     ),
+    tool(
+      "cancel_job",
+      `Propose stopping a queued or running job, by id or a unique prefix. ${AWAIT}`,
+      CancelJob,
+      async ({ id }) => {
+        const j = jobs.find(id);
+        if (!j) throw new Error(`no job ${id}`);
+        if (j.status !== "queued" && j.status !== "running")
+          throw new Error(`job ${j.id} is ${j.status}`);
+        return propose(
+          "cancel_job",
+          { id: j.id },
+          `Cancel ${j.status} job ${j.id.slice(0, 8)}: ${j.kind} on ${j.project}`,
+        );
+      },
+    ),
+    tool(
+      "retry_job",
+      `Propose queuing a failed or cancelled job again as a new job, optionally on the other harness (claude-code, codex) or with another profile (tier, effort, model). ${AWAIT}`,
+      RetryJob,
+      async (input) => {
+        const j = jobs.find(input.id);
+        if (!j) throw new Error(`no job ${input.id}`);
+        if (j.status !== "failed" && j.status !== "cancelled")
+          throw new Error(`job ${j.id} is ${j.status}; only failed or cancelled jobs are retried`);
+        if (input.harness && j.kind !== "claude-code" && j.kind !== "codex")
+          throw new Error(`a ${j.kind} job has no harness to change`);
+        const changes = [
+          input.harness && `on ${input.harness}`,
+          input.profile && `with ${JSON.stringify(input.profile)}`,
+        ].filter(Boolean);
+        return propose(
+          "retry_job",
+          { ...input, id: j.id },
+          `Retry ${j.status} job ${j.id.slice(0, 8)}: ${j.kind} on ${j.project}${changes.length ? ` ${changes.join(" ")}` : ""}`,
+        );
+      },
+    ),
   ];
 }
 
 /** Acting on the watch loop's proposals from the chat, the same as the panel's buttons. */
-export function watchTools(watch: Watch): Tool[] {
+export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
   return [
     tool(
+      "run_watch",
+      "Run the watch loop now on fresh repo state. dry (the default) only shows the plan: each candidate with its verdict (act, ask, skip), rule, and reason. dry false runs a tick, the same as the timer: acts are queued and asks proposed.",
+      z.object({ dry: z.boolean().default(true) }),
+      async ({ dry }) => {
+        const d = await dashboard.get(true);
+        const touched = dry ? [] : await watch.tick(d);
+        const candidates = dry ? watch.preview(d) : (watch.last?.candidates ?? []);
+        return {
+          dry,
+          error: d.error,
+          candidates: candidates.map((c) => ({
+            repo: `${c.repo.owner}/${c.repo.name}`,
+            action: c.action,
+            number: c.number,
+            title: c.title,
+            ...c.decision,
+          })),
+          touched: touched.map((w) => ({
+            id: w.id,
+            status: w.status,
+            action: w.action,
+            repo: w.repo,
+            number: w.number,
+            title: w.title,
+            job_id: w.job_id,
+          })),
+        };
+      },
+    ),
+    tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
         [...watch.proposals(), ...watch.list(limit).filter((w) => w.status !== "proposed")].map(
@@ -374,6 +1000,7 @@ export function watchTools(watch: Watch): Tool[] {
             rule: w.rule,
             reason: w.reason,
             job_id: w.job_id,
+            error: w.error,
           }),
         ),
     ),

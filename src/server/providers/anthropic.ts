@@ -1,11 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { z } from "zod";
-import type { Part } from "../../shared/schema.ts";
 import type {
   JsonRequest,
   Provider,
   ProviderMessage,
+  ProviderPart,
   StopReason,
   StreamEvent,
   StreamRequest,
@@ -129,14 +129,22 @@ function usageOf(u: Anthropic.Usage): Usage {
 }
 
 function toParam(m: ProviderMessage): Anthropic.MessageParam {
-  const content = m.parts.map(toBlock);
+  const content = m.parts.filter((p) => p.type !== "text" || p.text.length > 0).map(toBlock);
   return { role: m.role, content };
 }
 
-function toBlock(p: Part): Anthropic.ContentBlockParam {
+function toBlock(p: ProviderPart): Anthropic.ContentBlockParam {
   switch (p.type) {
     case "text":
       return { type: "text", text: p.text };
+    case "image":
+      return { type: "image", source: { type: "base64", media_type: p.media_type, data: p.data } };
+    case "document":
+      return {
+        type: "document",
+        title: p.name,
+        source: { type: "text", media_type: "text/plain", data: p.data },
+      };
     case "tool_call":
       return { type: "tool_use", id: p.id, name: p.name, input: p.input };
     case "tool_result":

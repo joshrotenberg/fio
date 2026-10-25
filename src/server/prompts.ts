@@ -1,4 +1,6 @@
-import type { Dashboard } from "../shared/schema.ts";
+import { type Release, releaseText } from "../shared/releases.ts";
+import type { Build, Dashboard } from "../shared/schema.ts";
+import { renderBuild } from "./build.ts";
 
 export type SelfContext = {
   /** docs/architecture.md, so the capo knows what it is made of. */
@@ -7,6 +9,8 @@ export type SelfContext = {
   harnesses: string[];
   failed: { id: string; kind: string; project: string; error: string; when: string }[];
   proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
+  /** The commit this capo runs and when it was deployed. */
+  build?: Build | null;
 };
 
 export type Memory = {
@@ -38,7 +42,7 @@ export function capoSystem(o: {
     "the app shows each paragraph as its own bubble. Keep a list or a code block in one piece.",
     "",
     o.tools
-      ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request, and add_repo and remove_repo for the list of repos below) only propose: each shows the person a card, and nothing changes until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change."
+      ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request, and add_repo and remove_repo for the list of repos below) only propose: each shows the person a card, and nothing changes until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change. cancel_job and retry_job propose cards the same way. When the person says yes or no to a card in a later message, confirm_action or dismiss_action acts on it by id; never confirm a card you proposed in the same reply. answer_attention answers a job's question, approval, or choice, and approve_work and dismiss_work act on watch proposals, only with the person's own answer. run_watch is a dry plan unless asked to run a tick; health, list_workers, job_events, and usage report on fio itself."
       : "You have no tools on this transport, only the status snapshot below. Answer from it, and say when a question needs more than the snapshot. You cannot write to GitHub yet: when asked to comment, label, open, or merge, draft the text instead.",
     "",
     `Repositories fio manages: ${o.repos.join(", ") || "(none configured)"}.`,
@@ -79,6 +83,7 @@ export function renderSelf(s: SelfContext): string {
     "",
     `Job kinds available: ${s.kinds.join(", ") || "none"}. Harnesses live workers can run: ${s.harnesses.join(", ") || "none seen"}.`,
   ];
+  if (s.build) out.push("", renderBuild(s.build));
   if (s.failed.length) {
     out.push("", "Recent failed jobs:");
     for (const f of s.failed)
@@ -101,6 +106,7 @@ export function renderDashboard(d: Dashboard): string {
       `- ${r.owner}/${r.name}: ${r.open_issues} open issues, ${r.pulls.length} open PRs, default ${r.default_branch}, pushed ${r.pushed_at}`,
     );
     for (const p of r.pulls) {
+      if (p.release) out.push(`  - kind: release\n${releaseText(p.release)}`);
       out.push(
         `  - PR #${p.number} ${p.title} (${p.branch}${p.draft ? ", draft" : ""}, by ${p.author}, checks ${p.checks}, ${p.mergeable}, review ${p.review}, +${p.additions} -${p.deletions})`,
       );
@@ -123,6 +129,8 @@ export function workPrompt(w: {
   title: string;
   url: string;
   reason: string;
+  sha?: string;
+  release?: Release;
 }): string {
   const ref = `${w.repo}#${w.number} (${w.url}): ${w.title}`;
   const common =
@@ -130,6 +138,8 @@ export function workPrompt(w: {
   switch (w.action) {
     case "implement_issue":
       return `Implement issue ${ref}.\n\n${common} Read the issue with gh. Work on a feature branch, open a draft pull request that references the issue, implement it, run the project's checks, push, and mark the PR ready when the checks pass. If the issue is unclear or too big for one PR, stop and say what you need in the attention field instead of guessing.`;
+    case "check_release":
+      return `Check generated release pull request ${ref}. Expected head: ${w.sha ?? "unknown"}. Expected base: ${w.release?.base_sha ?? "unknown"}. Fail if either no longer matches.\n\n${common} This is a read-only release check, not a code review. Use gh to read the changed manifests, changelogs, CI statuses and check runs including semver checks. Find the previous release tag for EACH package. Inspect EVERY commit and merged PR since that tag. Check that each version bump matches the commits: breaking changes need a minor bump under 0.x and a major bump after 1.0, features a minor bump, fixes a patch. Confirm every merged PR appears in the changelog, matching content or titles when numbers are absent. Confirm CI and configured semver checks pass. When no CI exists, run the repository checks locally; report absent semver checks as not configured. Verify parsed versions against the actual manifest diff. List all PRs that would ship and approved open PRs that would change the release. Re-read head and base at the end. If anything is incomplete, uncertain, failing, or moved, fail and explain what the release tool needs to regenerate. First line of done must be exactly "RELEASE: pass" or "RELEASE: fail", followed by evidence, versions, tags, changelog coverage, CI and semver results. Do not post reviews, edit files, push, fix conflicts, mark ready, or merge.`;
     case "review_pr":
       return `Review pull request ${ref}.\n\n${common} Read the PR, its diff, and its linked issue with gh. Check correctness, tests, and the repo's conventions. Post the review as a comment review with gh (one account cannot approve its own PR; fio records the verdict itself). Then make the first line of your report's done field exactly "VERDICT: approve" when it is ready to merge, or "VERDICT: changes" when it needs work, followed by the summary. Do not merge, do not push to the branch.`;
     case "address_review":

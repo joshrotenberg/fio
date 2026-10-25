@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { api, type WatchView } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { ReleaseDetails } from "./ReleaseDetails.tsx";
 
 const ACTION_LABEL: Record<string, string> = {
   implement_issue: "implement",
+  check_release: "check release",
   review_pr: "review",
   fix_checks: "fix checks",
   resolve_conflicts: "resolve conflicts",
@@ -41,10 +43,16 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             {w.title}
           </p>
           <p className="text-muted">asks because: {w.reason}</p>
+          {w.release && (
+            <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
+          )}
+          {w.error && <p className="text-bad">last attempt: {w.error}</p>}
           <div className="mt-1 flex gap-1">
             <button
               type="button"
-              disabled={busy === w.id}
+              disabled={
+                busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
+              }
               onClick={() => void act(w.id, "approve")}
               className="rounded-full bg-accent px-2 py-0.5 text-white disabled:opacity-50"
             >
@@ -62,18 +70,21 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
         </div>
       ))}
       {rest.map((w) => (
-        <div key={w.id} className="flex items-center gap-2">
-          <span className="w-16 shrink-0 text-muted">{w.status}</span>
-          <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
-          <a
-            href={w.url}
-            target="_blank"
-            rel="noreferrer"
-            className="truncate hover:underline"
-            title={w.reason}
-          >
-            {w.repo.split("/")[1]}#{w.number} {w.title}
-          </a>
+        <div key={w.id}>
+          <div className="flex items-center gap-2">
+            <span className="w-16 shrink-0 text-muted">{w.status}</span>
+            <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
+            <a
+              href={w.url}
+              target="_blank"
+              rel="noreferrer"
+              className="truncate hover:underline"
+              title={w.reason}
+            >
+              {w.repo.split("/")[1]}#{w.number} {w.title}
+            </a>
+          </div>
+          {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}
         </div>
       ))}
       {view.work.length === 0 && view.last && view.last.candidates.length > 0 && (

@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { Attachment, MAX_ATTACHMENTS } from "./attachments.ts";
+import { Release } from "./releases.ts";
 
-/** One piece of a message. Text is what people read; the others record tool activity. */
+/** One piece of a message: text, an attachment reference, or tool activity. */
 export const Part = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
+  Attachment,
   z.object({
     type: z.literal("tool_call"),
     id: z.string(),
@@ -44,11 +47,16 @@ export const Message = z.object({
 });
 export type Message = z.infer<typeof Message>;
 
-export const ChatRequest = z.object({
-  text: z.string().trim().min(1).max(20000),
-  reply_to: z.number().int().positive().optional(),
-  context: ItemContext.optional(),
-});
+export const ChatRequest = z
+  .object({
+    text: z.string().trim().max(20000),
+    attachments: z.array(z.uuid()).max(MAX_ATTACHMENTS).optional(),
+    reply_to: z.number().int().positive().optional(),
+    context: ItemContext.optional(),
+  })
+  .refine((r) => r.text.length > 0 || (r.attachments?.length ?? 0) > 0, {
+    message: "Add a message or an attachment.",
+  });
 export type ChatRequest = z.infer<typeof ChatRequest>;
 
 /** Events on the chat stream, in the order the client sees them. */
@@ -68,6 +76,10 @@ export const MERGEABLE = ["mergeable", "conflicting", "unknown"] as const;
 export const REVIEW = ["approved", "changes_requested", "review_required", "none"] as const;
 
 export const PullSummary = z.object({
+  kind: z.enum(["pull", "release"]).optional(),
+  release: Release.optional(),
+  base_sha: z.string().optional(),
+  base_branch: z.string().optional(),
   number: z.number().int(),
   title: z.string(),
   url: z.string(),
@@ -122,6 +134,25 @@ export const Dashboard = z.object({
 });
 export type Dashboard = z.infer<typeof Dashboard>;
 
+/** The commit the capo runs, where that came from, and how far the default branch has moved. */
+export const Build = z.object({
+  /** fio's own repo, as owner/name, for links. */
+  repo: z.string(),
+  /** The full commit, or null when neither build.json nor a git checkout says. */
+  commit: z.string().nullable(),
+  /** build.json written by scripts/deploy.sh, the checkout's HEAD, or neither. */
+  source: z.enum(["deploy", "checkout", "unknown"]),
+  deployed_at: z.number().int().nullable(),
+  /** The pull request whose merge queued the deploy, when it came from one. */
+  pr: z.number().int().nullable(),
+  /** When this server process started. */
+  started_at: z.number().int(),
+  branch: z.string(),
+  /** Commits on the default branch that the running commit lacks; null when unknown. */
+  behind: z.number().int().nullable(),
+});
+export type Build = z.infer<typeof Build>;
+
 export const ProviderInfo = z.object({
   id: z.string(),
   model: z.string(),
@@ -157,6 +188,7 @@ export const Status = z.object({
     scopes: z.array(z.string()).nullable().optional(),
     error: z.string().nullable().optional(),
   }),
+  build: Build.nullable().default(null),
 });
 export type Status = z.infer<typeof Status>;
 
@@ -168,8 +200,13 @@ export function estimateTokens(text: string): number {
 /** Readable content, including the item snapshot for search, summaries, and reply quotes. */
 export function messageText(m: Pick<Message, "parts" | "context">): string {
   const text = m.parts
-    .filter((p): p is Extract<Part, { type: "text" }> => p.type === "text")
-    .map((p) => p.text)
+    .flatMap((p) =>
+      p.type === "text"
+        ? [p.text]
+        : p.type === "image" || p.type === "document"
+          ? [`\n[Attachment: ${p.name}]`]
+          : [],
+    )
     .join("");
   return m.context ? `${m.context.title}\n${m.context.text}\n\n${text}` : text;
 }

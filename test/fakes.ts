@@ -99,6 +99,9 @@ export class FakeGitHub implements GitHub {
     this.calls.push(`dashboard ${names.join(",")}`);
     return this.repos;
   }
+  setRest(path: string, data: unknown) {
+    this.restData[path] = data;
+  }
   async rest<T>(path: string): Promise<T> {
     this.calls.push(`rest ${path}`);
     if (!(path in this.restData)) throw new Error(`GitHub 404 for ${path}`);

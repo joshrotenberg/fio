@@ -9,6 +9,7 @@ import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
+import { jobTools } from "../src/server/tools.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
@@ -20,6 +21,7 @@ function build(
     github?: FakeGitHub;
     store?: Store;
     outputsDir?: string;
+    uploadsDir?: string;
   } = {},
 ) {
   const store = o.store ?? new Store(":memory:");
@@ -39,6 +41,7 @@ function build(
     actions,
     records,
     outputsDir: o.outputsDir,
+    uploadsDir: o.uploadsDir,
     summarizeEvery: 0,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
@@ -61,6 +64,103 @@ async function sse(res: Response): Promise<{ event: string; data: unknown }[]> {
 }
 
 describe("app", () => {
+  it("persists authenticated uploads and sends their contents while storing only references", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fio-uploads-"));
+    const path = join(dir, "fio.db");
+    let store = new Store(path);
+    const provider = new FakeProvider([
+      [text("Seen."), done()],
+      [text("Still here."), done()],
+    ]);
+    const options = { token: "secret", provider, uploadsDir: join(dir, "uploads") };
+    let app = build({ ...options, store }).app;
+    const headers = { Authorization: "Bearer secret" };
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGd8AAAAASUVORK5CYII=",
+      "base64",
+    );
+    const upload = (file: File, auth: Record<string, string> = headers) => {
+      const form = new FormData();
+      form.append("file", file);
+      return app.request("/api/uploads", { method: "POST", headers: auth, body: form });
+    };
+    const chat = (body: unknown) =>
+      app.request("/api/chat", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      expect(
+        (await upload(new File(["hello"], "note.txt", { type: "text/plain" }), {})).status,
+      ).toBe(401);
+      const imageResponse = await upload(new File([png], "image.png", { type: "image/png" }));
+      expect(imageResponse.status).toBe(201);
+      const image = (await imageResponse.json()).attachment;
+      const doc = (
+        await (await upload(new File(["hello café"], "résumé.txt", { type: "text/plain" }))).json()
+      ).attachment;
+      expect((await app.request(`/api/uploads/${image.id}`)).status).toBe(401);
+      await sse(await chat({ text: "", attachments: [image.id, doc.id] }));
+      expect(provider.requests[0]?.messages[0]?.parts).toEqual([
+        { type: "text", text: "" },
+        { ...image, data: png.toString("base64") },
+        { ...doc, data: "hello café" },
+      ]);
+      expect(store.list()[0]?.parts).toEqual([{ type: "text", text: "" }, image, doc]);
+      expect(JSON.stringify(store.list())).not.toContain("hello café");
+      store.close();
+      store = new Store(path);
+      app = build({ ...options, store }).app;
+      expect(
+        (await (await app.request("/api/messages", { headers })).json()).messages[0].parts,
+      ).toHaveLength(3);
+      const download = await app.request(`/api/uploads/${doc.id}`, { headers });
+      expect(download.headers.get("content-type")).toBe("text/plain");
+      expect(download.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download.headers.get("cache-control")).toBe("no-store");
+      expect(await download.text()).toBe("hello café");
+      expect(
+        Buffer.from(
+          await (await app.request(`/api/uploads/${image.id}`, { headers })).arrayBuffer(),
+        ),
+      ).toEqual(png);
+      await sse(await chat({ text: "remember?" }));
+      expect(provider.requests[1]?.messages[0]?.parts[2]).toEqual({ ...doc, data: "hello café" });
+      for (const file of [
+        new File(["bad"], "fake.png", { type: "image/png" }),
+        new File(["pdf"], "file.pdf", { type: "application/pdf" }),
+        new File([new Uint8Array([0, 255])], "bad.txt", { type: "text/plain" }),
+        new File(["x".repeat(256 * 1024 + 1)], "large.txt", { type: "text/plain" }),
+        new File([], "empty.txt", { type: "text/plain" }),
+      ])
+        expect((await upload(file)).status).toBe(400);
+      expect(
+        (
+          await upload(
+            new File([new Uint8Array(6 * 1024 * 1024)], "huge.png", { type: "image/png" }),
+          )
+        ).status,
+      ).toBe(413);
+      const before = store.count();
+      for (const body of [
+        { text: "" },
+        { text: "", attachments: ["../../secret"] },
+        { text: "", attachments: ["00000000-0000-4000-8000-000000000000"] },
+        { text: "", attachments: Array(5).fill(image.id) },
+      ])
+        expect((await chat(body)).status).toBe(400);
+      expect(store.count()).toBe(before);
+      rmSync(join(dir, "uploads", image.id));
+      symlinkSync(join(dir, "fio.db"), join(dir, "uploads", image.id));
+      expect((await app.request(`/api/uploads/${image.id}`, { headers })).status).toBe(404);
+      expect((await app.request("/api/uploads/..%2Ffio.db", { headers })).status).toBe(404);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lists write_note files and downloads bytes behind authentication", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fio-outputs-"));
     const provider = new FakeProvider([
@@ -338,6 +438,53 @@ describe("jobs endpoints", () => {
     expect(list.jobs).toHaveLength(1);
   });
 
+  it("shares worker details with chat, validates metadata, and wakes a poll for restart", async () => {
+    const { app, jobs } = build({ token: "secret" });
+    expect((await app.request("/api/workers")).status).toBe(401);
+    const auth = { Authorization: "Bearer secret" };
+    const request = (path: string, body: unknown) =>
+      app.request(path, {
+        ...post("", body),
+        headers: { ...auth, "Content-Type": "application/json" },
+      });
+    const declaration = {
+      ...claim,
+      control_version: 1,
+      wait_ms: 0,
+      details: {
+        name: "Mac",
+        started_at: Date.now() - 1000,
+        versions: { codex: "codex 1.0", token: "do not expose" },
+        secret: "do not expose",
+      },
+    };
+    await request("/api/workers/mac/claim", declaration);
+    const apiView = await (await app.request("/api/workers", { headers: auth })).json();
+    expect(apiView.workers[0]).toMatchObject({
+      state: "idle",
+      details: { name: "Mac", versions: { codex: "codex 1.0" } },
+    });
+    expect(JSON.stringify(apiView)).not.toContain("do not expose");
+    const tool = jobTools(jobs).find((t) => t.spec.name === "list_workers");
+    if (!tool) throw new Error("list_workers is missing");
+    const chatView = JSON.parse(await tool.run({}));
+    expect(chatView.workers[0]).toMatchObject({
+      ...apiView.workers[0],
+      uptime_ms: expect.any(Number),
+      recent: { ...apiView.workers[0].recent, since: expect.any(Number) },
+    });
+    const waiting = request("/api/workers/mac/claim", { ...declaration, wait_ms: 2000 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await request("/api/workers/mac/restart", { request: true })).status).toBe(202);
+    expect(await (await waiting).json()).toEqual({ job: null, restart: true });
+    expect(jobs.workerViews()[0]?.state).toBe("updating");
+    expect((await request("/api/workers/mac/restart", {})).status).toBe(400);
+    expect((await request("/api/workers/missing/restart", { request: true })).status).toBe(409);
+    expect(
+      (await app.request("/api/workers/mac/restart", post("", { request: true }))).status,
+    ).toBe(401);
+  });
+
   it("holds a claim open until a matching job is enqueued", async () => {
     const { app } = build();
     const waiting = app.request("/api/workers/mac/claim", post("", { ...claim, wait_ms: 2000 }));
@@ -441,6 +588,33 @@ describe("confirmed writes", () => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+
+  it("confirms a card from the chat with the tool result as the record", async () => {
+    const store = new Store(":memory:");
+    const card = new ActionStore(store.db).propose(
+      "file_issue",
+      { repo: "josh/fio", title: "fix: thing" },
+      "File issue on josh/fio: fix: thing",
+    );
+    const provider = new FakeProvider([
+      [call("c1", "confirm_action", { id: card.id.slice(0, 8) }), done("tool_calls")],
+      [text("Filed it."), done()],
+    ]);
+    const { app, github } = build({ provider, store });
+    await sse(await app.request("/api/chat", post({ text: "yes, file it" })));
+    expect(github.posts.map((p) => p.path)).toEqual(["/repos/josh/fio/issues"]);
+    const parts = store.list().map((m) => m.parts[0]);
+    // The call is followed directly by its result: no note lands between them.
+    const at = parts.findIndex((p) => p?.type === "tool_call");
+    expect(parts[at + 1]).toMatchObject({ type: "tool_result", name: "confirm_action" });
+    expect(parts[at + 1]?.type === "tool_result" && parts[at + 1]).toMatchObject({
+      is_error: false,
+    });
+    expect(JSON.stringify(parts[at + 1])).toContain(
+      "Filed https://github.com/josh/fio/issues/99: fix: thing",
+    );
+    expect(parts.at(-1)).toMatchObject({ type: "text", text: "Filed it." });
   });
 
   it("proposes an issue from the chat, files it only on confirm, and notes it in the conversation", async () => {
@@ -547,6 +721,8 @@ describe("GitHub writes behind confirmation", () => {
     title: "feat: thing 7",
     state: "open",
     merged: false,
+    mergeable: true,
+    mergeable_state: "clean",
     head: { sha: "head7", ref: "feat/thing-7", repo: { full_name: "josh/fio" } },
   };
   const gh = () =>
@@ -700,24 +876,94 @@ describe("GitHub writes behind confirmation", () => {
     expect(store.list().length).toBe(before + 1);
   });
 
+  it("uses an allowed method after confirming a mergeable pull request", async () => {
+    const github = gh();
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const { app, actions } = build({ github });
+    const a = actions.propose(
+      "merge_pull_request",
+      { repo: "josh/fio", number: 7, sha: "head7", method: "squash" },
+      "Merge josh/fio#7",
+    );
+    expect(await confirm(app, a.id)).toMatchObject({
+      status: "done",
+      result: { merged: true, method: "rebase" },
+    });
+    expect(github.requests).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "head7" },
+      },
+    ]);
+  });
+
   it("records a failed write and says so in the conversation", async () => {
     const github = gh();
     github.request = async () => {
-      throw new Error("GitHub 409 for PUT: head moved");
+      throw new Error(
+        'GitHub 405 for PUT /repos/josh/fio/pulls/7/merge: {"message":"Pull Request is not mergeable"}',
+      );
     };
     const { app, actions, store } = build({ github });
     const a = actions.propose(
       "merge_pull_request",
-      { repo: "josh/fio", number: 7, sha: "old" },
+      { repo: "josh/fio", number: 7, sha: "head7" },
       "Merge josh/fio#7",
     );
     expect(await confirm(app, a.id)).toMatchObject({
       status: "failed",
-      error: "GitHub 409 for PUT: head moved",
+      error: "not merged: 405 Pull Request is not mergeable",
     });
     expect(store.list().at(-1)?.parts[0]).toMatchObject({
-      text: "Merge josh/fio#7: failed (GitHub 409 for PUT: head moved)",
+      text: "Merge josh/fio#7: failed (not merged: 405 Pull Request is not mergeable)",
     });
+  });
+
+  it("never calls merge on a conflicting, uncomputed, or moved pull request", async () => {
+    const cases = [
+      [
+        { mergeable: false, mergeable_state: "dirty" },
+        "head7",
+        "merge conflicts; resolve them first",
+      ],
+      [
+        { mergeable: null, mergeable_state: "unknown" },
+        "head7",
+        "GitHub has not computed mergeability yet; try again shortly",
+      ],
+      [{}, "old", "head moved from old to head7 since the proposal; propose the merge again"],
+    ] as const;
+    for (const [state, sha, error] of cases) {
+      const github = new FakeGitHub([repo("fio")], {
+        "/repos/josh/fio/pulls/7": { ...openPull, ...state },
+      });
+      const { app, actions } = build({ github });
+      const a = actions.propose("merge_pull_request", { repo: "josh/fio", number: 7, sha }, "m");
+      expect(await confirm(app, a.id)).toMatchObject({
+        status: "failed",
+        error: `not merged: ${error}`,
+      });
+      expect(github.requests).toEqual([]);
+    }
+  });
+
+  it("does not propose merging a pull request GitHub reports as conflicting", async () => {
+    const provider = new FakeProvider([
+      [call("c1", "merge_pull_request", { repo: "josh/fio", number: 7 }), done("tool_calls")],
+      [text("It conflicts."), done()],
+    ]);
+    const github = new FakeGitHub([repo("fio")], {
+      "/repos/josh/fio/pulls/7": { ...openPull, mergeable: false, mergeable_state: "dirty" },
+    });
+    const { app, actions } = build({ provider, github });
+    const events = await sse(await app.request("/api/chat", post({ text: "merge #7" })));
+    expect(events.find((e) => e.event === "tool_result")?.data).toMatchObject({ is_error: true });
+    expect(actions.list()).toEqual([]);
   });
 
   it("does not propose merging a pull request that is already merged", async () => {
@@ -755,11 +1001,13 @@ describe("self knowledge", () => {
       wait_ms: 0,
     });
     jobs.finish(failed.id, { error: "exit 1: boom" });
-    await app.request("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "hi" }),
-    });
+    await sse(
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hi" }),
+      }),
+    );
     const system = provider.requests[0]?.system ?? "";
     expect(system).toContain("About fio itself");
     expect(system).toContain("shell on josh/fio");

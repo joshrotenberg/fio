@@ -398,6 +398,7 @@ describe("checks and direct steps", () => {
     const github = new FakeGitHub([]);
     const actions = new ActionStore(db);
     const w = new Watch(db, jobs, "josh", { github, actions });
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
     const pr = pull(7, { draft: true, checks: "none", body: "Built by fio (codex)" });
     const state = dash([repo("fio", { pulls: [pr] })]);
 
@@ -481,6 +482,155 @@ describe("checks and direct steps", () => {
       4000,
     );
     expect(m === undefined || m.status !== "done").toBe(true);
+  });
+});
+
+const livePull = (sha: string, state: Record<string, unknown> = {}) => ({
+  state: "open",
+  merged: false,
+  mergeable: true,
+  mergeable_state: "clean",
+  head: { sha },
+  ...state,
+});
+
+describe("merge gate", () => {
+  const approve = (db: DatabaseSync, n: number, sha: string) =>
+    db
+      .prepare(
+        "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES ('josh/fio', ?, ?, 'codex', 'approve', 'j', 1)",
+      )
+      .run(n, sha);
+  const setup = () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const github = new FakeGitHub([]);
+    const actions = new ActionStore(db);
+    const w = new Watch(db, jobs, "josh", { github, actions });
+    approve(db, 7, "sha7");
+    return { db, jobs, github, actions, w };
+  };
+  const state = dash([repo("fio", { pulls: [pull(7)] })]);
+  const merges = (github: FakeGitHub) => github.requests.filter((r) => r.method === "PUT");
+
+  it("asks again next tick while GitHub has not computed mergeability", async () => {
+    const { github, w } = setup();
+    github.setRest(
+      "/repos/josh/fio/pulls/7",
+      livePull("sha7", { mergeable: null, mergeable_state: "unknown" }),
+    );
+    expect(await w.tick(state, 1000)).toEqual([]);
+    expect(merges(github)).toEqual([]);
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    const [m] = await w.tick(state, 2000);
+    expect(m).toMatchObject({ action: "merge_pr", status: "done", error: null });
+    expect(merges(github)).toHaveLength(1);
+  });
+
+  it("uses an allowed method after passing the mergeability gate", async () => {
+    const { github, actions, w } = setup();
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    github.setRest("/repos/josh/fio", {
+      allow_squash_merge: false,
+      allow_merge_commit: false,
+      allow_rebase_merge: true,
+    });
+    const [m] = await w.tick(state, 1000);
+    expect(m).toMatchObject({ action: "merge_pr", status: "done", error: null });
+    expect(merges(github)).toEqual([
+      {
+        method: "PUT",
+        path: "/repos/josh/fio/pulls/7/merge",
+        body: { merge_method: "rebase", sha: "sha7" },
+      },
+    ]);
+    expect(actions.list().find((a) => a.kind === "merge_pr")?.result).toMatchObject({
+      merged: true,
+      method: "rebase",
+    });
+  });
+
+  it("routes a conflict GitHub reports before the merge to resolve_conflicts, once", async () => {
+    const { github, jobs, w } = setup();
+    github.setRest(
+      "/repos/josh/fio/pulls/7",
+      livePull("sha7", { mergeable: false, mergeable_state: "dirty" }),
+    );
+    const touched = await w.tick(state, 1000);
+    expect(touched.map((x) => [x.action, x.status, x.error])).toEqual([
+      ["merge_pr", "stale", "merge conflicts, resolve_conflicts queued"],
+      ["resolve_conflicts", "queued", null],
+    ]);
+    expect(merges(github)).toEqual([]);
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).toEqual([
+      "resolve_conflicts",
+    ]);
+    // The dashboard still says mergeable; the open fix keeps the next tick quiet.
+    expect(await w.tick(state, 2000)).toEqual([]);
+  });
+
+  it("routes a 405 conflict from the merge call to resolve_conflicts without counting it as failed", async () => {
+    const { github, jobs, w } = setup();
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    github.request = async (method: string, path: string, body?: Record<string, unknown>) => {
+      github.requests.push({ method, path, body });
+      throw new Error(
+        `GitHub 405 for PUT ${path}: {"message":"Pull Request has merge conflicts","documentation_url":"https://docs.github.com"}`,
+      );
+    };
+    const touched = await w.tick(state, 1000);
+    expect(touched.map((x) => [x.action, x.status, x.error])).toEqual([
+      ["merge_pr", "stale", "405 Pull Request has merge conflicts, resolve_conflicts queued"],
+      ["resolve_conflicts", "queued", null],
+    ]);
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).toEqual([
+      "resolve_conflicts",
+    ]);
+    expect(w.list().filter((x) => x.status === "failed")).toEqual([]);
+  });
+
+  it("keeps the GitHub status and message on a failed merge", async () => {
+    const { github, w } = setup();
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    github.request = async (_m: string, path: string) => {
+      throw new Error(`GitHub 422 for PUT ${path}: {"message":"Base branch was modified"}`);
+    };
+    const [m] = await w.tick(state, 1000);
+    expect(m).toMatchObject({
+      action: "merge_pr",
+      status: "failed",
+      error: "422 Base branch was modified",
+    });
+  });
+
+  it("retires a merge proposal when the head moves, and keeps an unknown answer on the card", async () => {
+    const db = new DatabaseSync(":memory:");
+    const github = new FakeGitHub([]);
+    const w = new Watch(db, new JobStore(db), "josh", { github, actions: new ActionStore(db) });
+    const pub = (sha: string) =>
+      dash([repo("fio", { private: false, pulls: [pull(7, { head_sha: sha })] })]);
+    approve(db, 7, "sha7");
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    const [p] = await w.tick(pub("sha7"), 1000);
+    expect(p).toMatchObject({ action: "merge_pr", status: "proposed", sha: "sha7" });
+
+    // Go while GitHub is still computing: the proposal stays, with why.
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7", { mergeable_state: "unknown" }));
+    expect(await w.approve(p?.id ?? "")).toMatchObject({
+      status: "proposed",
+      error: "not merged: GitHub has not computed mergeability yet",
+    });
+
+    // A new head, reviewed: the old proposal is retired with the reason and a new one made.
+    approve(db, 7, "sha7b");
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7b"));
+    const touched = await w.tick(pub("sha7b"), 2000);
+    expect(touched.map((x) => [x.id === p?.id, x.status, x.sha])).toEqual([
+      [true, "stale", "sha7"],
+      [false, "proposed", "sha7b"],
+    ]);
+    expect(touched[0]?.error).toMatch(/^head moved from sha7 to sha7b/);
+    expect(github.requests.filter((r) => r.method === "PUT")).toEqual([]);
   });
 });
 

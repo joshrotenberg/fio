@@ -4,7 +4,8 @@ fio is one conversation, status panels beside it, and a broker that turns the co
 and repo state into jobs for workers.
 - **Capo** (`src/server`): a Hono server on Node with one SQLite database. It runs the chat
   loop over a provider interface (`providers/types.ts`; Anthropic SDK or `claude -p` as the
-  transport), with read-only GitHub tools, job tools, and write tools that only propose. It
+  transport), with read-only GitHub tools, job, watch, and health tools, and write tools that
+  only propose (GitHub, the repo list, cancelling and retrying jobs). It
   holds the queue (`jobs.ts`), the watch loop (`watch.ts`, rules in `decide.ts`), proposals
   awaiting confirmation (`actions.ts`), and the repos dashboard (`github.ts`).
 - **Workers** (`src/worker`): processes on a machine with `gh`, `claude` and `codex`, their own
@@ -26,3 +27,5 @@ and repo state into jobs for workers.
   the action moves to `confirmed` before the write runs (`writes.ts`), so it runs once.
 - **Runs**: locally on the Mac today (`npm start`, `npm run worker`); a Sprite later with the
   same code. fio manages its own repo, so its backlog goes through the same loop.
+- **Research** (planned): one document per question with revisions, written by research
+  jobs and mirrored as Markdown; see [research.md](research.md).

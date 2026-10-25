@@ -20,7 +20,15 @@ function setup() {
   const store = new Store(":memory:");
   const jobs = new JobStore(store.db);
   const actions = new ActionStore(store.db);
-  const github = new FakeGitHub([]);
+  const github = new FakeGitHub([], {
+    "/repos/joshrotenberg/fio/pulls/9": {
+      state: "open",
+      merged: false,
+      mergeable: true,
+      mergeable_state: "clean",
+      head: { sha: "h9" },
+    },
+  });
   const app = createApp(store, {
     token: "t",
     capo: new FakeProvider([[text("x"), done()]]),

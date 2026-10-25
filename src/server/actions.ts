@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { Profile } from "../shared/jobs.ts";
 
 /**
  * Writes behind confirmation. A tool proposes an action; nothing happens until the person
@@ -65,6 +66,17 @@ export const MergePull = z.object({
 
 export const RepoRef = z.object({ repo: Repo });
 
+export const CancelJob = z.object({ id: z.string().min(1).describe("Job id or a unique prefix.") });
+
+export const RetryJob = z.object({
+  id: z.string().min(1).describe("Job id or a unique prefix."),
+  harness: z
+    .enum(["claude-code", "codex"])
+    .optional()
+    .describe("Run an agent job on this harness instead."),
+  profile: Profile.partial().optional().describe("Override the model tier, effort, or model."),
+});
+
 export const PullRef = z.object({
   repo: z.string(),
   number: z.number().int().positive(),
@@ -80,6 +92,8 @@ export const ACTION_KINDS = {
   merge_pull_request: MergePull,
   add_repo: RepoRef,
   remove_repo: RepoRef,
+  cancel_job: CancelJob,
+  retry_job: RetryJob,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;
@@ -143,6 +157,20 @@ export class ActionStore {
       | Row
       | undefined;
     return r ? fromRow(r) : undefined;
+  }
+
+  /** An action by id or a unique prefix of it; throws when the prefix is ambiguous. */
+  find(idOrPrefix: string): Action | undefined {
+    const exact = this.get(idOrPrefix);
+    if (exact) return exact;
+    const rows = this.db
+      .prepare("SELECT * FROM pending_actions WHERE id LIKE ? ORDER BY created_at DESC LIMIT 3")
+      .all(`${idOrPrefix}%`) as Row[];
+    if (rows.length > 1)
+      throw new Error(
+        `${idOrPrefix} matches ${rows.length} actions: ${rows.map((r) => r.id).join(", ")}`,
+      );
+    return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
   list(status?: ActionStatus, limit = 50): Action[] {

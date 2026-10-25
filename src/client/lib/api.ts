@@ -1,6 +1,8 @@
+import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
-import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
+import type { Release } from "../../shared/releases.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
 
 export class AuthError extends Error {}
@@ -45,6 +47,10 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    release?: Release;
+    release_check?: string;
+    /** Why the last attempt did not land, with GitHub's status and message. */
+    error: string | null;
     updated_at: number;
   }[];
 };
@@ -85,6 +91,11 @@ export type RecordHit = {
 };
 
 export const api = {
+  upload: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return req<{ attachment: Attachment }>("/api/uploads", { method: "POST", body });
+  },
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: (refresh = false) => req<Status>(`/api/status${refresh ? "?refresh=1" : ""}`),
   outputs: () => req<Outputs>("/api/outputs"),
@@ -102,6 +113,12 @@ export const api = {
       usage: Record<string, number>;
       harnesses: string[];
     }>("/api/jobs?limit=30"),
+  workers: () => req<WorkersView>("/api/workers"),
+  restartWorker: (id: string) =>
+    req<{ requested: boolean }>(
+      `/api/workers/${encodeURIComponent(id)}/restart`,
+      json("POST", { request: true }),
+    ),
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),

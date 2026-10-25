@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
@@ -18,6 +18,11 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { ReleaseDetails } from "./ReleaseDetails.tsx";
+
+const WorkersPanel = lazy(() =>
+  import("./WorkersPanel.tsx").then((m) => ({ default: m.WorkersPanel })),
+);
 
 /**
  * The home screen: what needs the person, what is moving, the repos, what changed lately,
@@ -53,6 +58,8 @@ export function Home({
   /** Open the chat and start a turn with this item snapshot. */
   onDiscuss: (context: ItemContext) => void;
 }) {
+  const [workersOpen, setWorkersOpen] = useState(false);
+  const closeWorkers = useCallback(() => setWorkersOpen(false), []);
   const [filter, setFilter] = useStored<Filter>("fio.filter", {
     repo: "all",
     kind: "all",
@@ -68,7 +75,14 @@ export function Home({
         watch={watch}
         actions={actions}
         onFilter={(kind) => setFilter({ ...filter, kind })}
+        onWorkers={() => setWorkersOpen(true)}
+        workersOpen={workersOpen}
       />
+      {workersOpen && (
+        <Suspense fallback={<Muted>Loading workers</Muted>}>
+          <WorkersPanel onClose={closeWorkers} />
+        </Suspense>
+      )}
       <FilterBar repos={repos} filter={filter} onChange={setFilter} />
       <NeedsYou
         jobs={jobs}
@@ -86,6 +100,56 @@ export function Home({
           shown={shown}
           onDiscuss={onDiscuss}
         />
+      )}
+      {(filter.kind === "all" || filter.kind === "releases") && (
+        <Section title="Releases">
+          {(dashboard?.repos ?? [])
+            .filter((r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release))
+            .map((r) => (
+              <div key={`${r.owner}/${r.name}`} className="space-y-2">
+                <h3 className="text-sm font-medium">
+                  {r.owner}/{r.name}
+                </h3>
+                {r.pulls
+                  .filter((p) => p.release)
+                  .map((p) => (
+                    <Item
+                      key={p.number}
+                      repo={`${r.owner}/${r.name}`}
+                      icon={<GitMerge size={14} />}
+                      title={
+                        <a
+                          href={p.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:underline"
+                        >
+                          #{p.number} {p.title}
+                        </a>
+                      }
+                      detail={`checks ${p.checks}, ${p.mergeable}`}
+                      onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
+                    >
+                      {p.release && (
+                        <ReleaseDetails
+                          release={p.release}
+                          repo={`${r.owner}/${r.name}`}
+                          check={
+                            watch?.work.find(
+                              (w) => w.repo === `${r.owner}/${r.name}` && w.number === p.number,
+                            )?.release_check
+                          }
+                        />
+                      )}
+                    </Item>
+                  ))}
+              </div>
+            ))}
+          {dashboard &&
+            !dashboard.repos.some(
+              (r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release),
+            ) && <Muted>No pending releases.</Muted>}
+        </Section>
       )}
       {filter.kind === "all" && (
         <Section title="Repos">
@@ -140,6 +204,7 @@ const KINDS = [
   ["failures", "Failures"],
   ["proposals", "Proposals"],
   ["flight", "In flight"],
+  ["releases", "Releases"],
   ["lately", "Lately"],
 ] as const;
 type Kind = (typeof KINDS)[number][0];
@@ -265,12 +330,16 @@ function HealthLine({
   watch,
   actions,
   onFilter,
+  onWorkers,
+  workersOpen,
 }: {
   status: Status | null;
   jobs: JobsView | null;
   watch: WatchView | null;
   actions: ActionView[];
   onFilter: (kind: Kind) => void;
+  onWorkers: () => void;
+  workersOpen: boolean;
 }) {
   if (!status || !jobs) return <p className="text-xs text-muted">Loading</p>;
   const live = jobs.workers.filter((w) => jobs.live.includes(w.id));
@@ -295,8 +364,21 @@ function HealthLine({
   return (
     <div className="flex flex-col gap-1">
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-        {parts.map((p) =>
-          p.kind ? (
+        {parts.map((p, index) =>
+          index === 2 ? (
+            <button
+              key="workers"
+              type="button"
+              onClick={(event) => {
+                event.currentTarget.focus();
+                onWorkers();
+              }}
+              aria-expanded={workersOpen}
+              className={`${p.ok ? "text-muted" : "text-wait"} underline decoration-dotted underline-offset-2`}
+            >
+              {p.text}
+            </button>
+          ) : p.kind ? (
             <button
               key={p.text}
               type="button"
@@ -324,6 +406,8 @@ function HealthLine({
 
 const ACTION_VERB: Record<string, string> = {
   implement_issue: "Implement",
+  check_release: "Check release",
+  regenerate_release: "Regenerate release",
   review_pr: "Review",
   address_review: "Address the review on",
   fix_checks: "Fix checks on",
@@ -485,7 +569,7 @@ export function WriteCard({
   );
 }
 
-type NeedKind = Exclude<Kind, "all" | "flight" | "lately">;
+type NeedKind = Exclude<Kind, "all" | "flight" | "lately" | "releases">;
 
 /** A failure on the same target as a card: the line it shows, and the full text for the chat. */
 type History = { line: string; context: string };
@@ -576,9 +660,12 @@ function NeedsYou({
               <span className="text-muted">{w.title}</span>
             </>
           }
-          detail={`asks because ${w.reason}`}
+          detail={`asks because ${w.reason}${w.error ? `; last attempt: ${w.error}` : ""}`}
           history={history.map((h) => h.line)}
         >
+          {w.release && (
+            <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
+          )}
           {errors[w.id] && (
             <p role="alert" className="basis-full text-xs text-bad">
               Request failed: {errors[w.id]}
@@ -586,7 +673,9 @@ function NeedsYou({
           )}
           <Button
             primary
-            disabled={busy === w.id}
+            disabled={
+              busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
+            }
             onClick={() => void run(w.id, () => api.work(w.id, "approve"))}
           >
             Go
@@ -722,7 +811,7 @@ function NeedsYou({
     ),
     filter.sort,
   );
-  if (filter.kind === "flight" || filter.kind === "lately") return null;
+  if (["flight", "lately", "releases"].includes(filter.kind)) return null;
   const notes = visible.filter((c) => c.note);
   const older = visible.filter((c) => !c.note && c.at < Date.now() - OLD);
   const current = visible.filter((c) => !c.note && c.at >= Date.now() - OLD);
@@ -880,7 +969,7 @@ function InFlight({
   const active = (jobs?.jobs ?? []).filter((j) => j.status === "running" || j.status === "queued");
   const pulls = (dashboard?.repos ?? [])
     .flatMap((r) => r.pulls.map((p) => ({ repo: `${r.owner}/${r.name}`, pull: p })))
-    .filter((p) => shown(p.repo));
+    .filter((p) => shown(p.repo) && !p.pull.release);
   const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
     const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
     if (job) {
