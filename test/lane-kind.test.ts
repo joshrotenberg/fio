@@ -186,6 +186,11 @@ describe("roll reasons and resume flags", () => {
     expect(rollReason(base, 1000, limits)).toBeNull();
     expect(rollReason({ ...base, failed: true }, 0, limits)).toBe("the last batch failed");
     expect(rollReason({ ...base, context_tokens: 70_000 }, 0, limits)).toBe("context 70000 tokens");
+    // Codex's token figure is work done, not context: its sessions ignore the budget.
+    expect(
+      rollReason({ ...base, harness: "codex", context_tokens: 593_548 }, 0, limits),
+    ).toBeNull();
+    expect(rollReason({ ...base, harness: "codex", items: 8 }, 0, limits)).toBe("8 items done");
     expect(rollReason({ ...base, items: 8 }, 0, limits)).toBe("8 items done");
     expect(rollReason(base, 7_200_000, limits)).toBe("idle 120 min");
   });
