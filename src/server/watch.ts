@@ -11,6 +11,7 @@ import { LANE_BATCH, type Lanes } from "./lanes.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
+import { type Retired, sweepStale } from "./stale.ts";
 
 /**
  * The watch loop: repo state in, jobs or proposals out. Each candidate piece of work is
@@ -346,6 +347,9 @@ const newLimits = (): Limits => ({ active: new Map(), proposed: new Map() });
 
 const selfRepo = () => process.env.FIO_SELF_REPO || "joshrotenberg/fio";
 
+/** Dashboard reads ask for a stale sweep; at most one runs a minute. */
+const SWEEP_EVERY_MS = 60_000;
+
 const AGAIN = "; a merge is proposed again on the new head after checks and review";
 const moved = (from: string, to: string) =>
   `head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)}${AGAIN}`;
@@ -358,6 +362,9 @@ export class Watch {
   /** Pull requests by repo and number, from the last look, for the direct steps. */
   private pulls = new Map<string, { repo: RepoStatus; pull: PullSummary }>();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
+  /** The last stale sweep: when it ran and what it retired. */
+  lastSweep: { at: number; retired: Retired[] } | null = null;
+  private sweeping: Promise<Retired[]> | null = null;
 
   constructor(db: DatabaseSync, jobs: JobStore, me: string, deps: WatchDeps = {}) {
     this.db = db;
@@ -484,7 +491,40 @@ export class Watch {
     }
     const limits = newLimits();
     for (const c of finishFirst(candidates)) touched.push(...(await this.consider(c, now, limits)));
+    if (!d.error) await this.sweep(now);
     return touched;
+  }
+
+  /**
+   * Retire Needs you items whose issue or PR has closed or merged (see stale.ts). Runs at the
+   * end of every pass; one in flight is joined. A failed sweep keeps every item.
+   */
+  sweep(now = Date.now()): Promise<Retired[]> {
+    const gh = this.deps.github;
+    if (!gh) return Promise.resolve([]);
+    this.sweeping ??= sweepStale({ github: gh, jobs: this.jobs, actions: this.deps.actions }, now)
+      .catch((e: unknown) => {
+        console.error("stale sweep failed:", e);
+        return [] as Retired[];
+      })
+      .then((retired) => {
+        this.lastSweep = { at: now, retired };
+        if (retired.length)
+          console.error(
+            `watch: retired ${retired.map((r) => `${r.kind} ${r.target} ${r.outcome}`).join("; ")}`,
+          );
+        return retired;
+      })
+      .finally(() => {
+        this.sweeping = null;
+      });
+    return this.sweeping;
+  }
+
+  /** A sweep when the last one is more than a minute old, for a dashboard read; not awaited. */
+  sweepSoon(now = Date.now()): void {
+    if (this.sweeping || (this.lastSweep && now - this.lastSweep.at < SWEEP_EVERY_MS)) return;
+    void this.sweep(now);
   }
 
   /** One candidate through the rules: queued, performed, proposed, noted as skipped, or left for later. */

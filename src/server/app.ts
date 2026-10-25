@@ -1031,9 +1031,14 @@ export function createApp(store: Store, o: AppOptions) {
         }
       : null,
     work: o.watch.list().map((w) => tagged("work", w)),
+    sweep: o.watch.lastSweep,
   });
 
-  app.get("/api/watch", (c) => c.json(watchView()));
+  // The dashboard polls this; a read also sweeps stale Needs you items, at most once a minute.
+  app.get("/api/watch", (c) => {
+    o.watch.sweepSoon();
+    return c.json(watchView());
+  });
 
   // ?dry=1 looks without queuing or proposing anything.
   app.post("/api/watch", async (c) => {

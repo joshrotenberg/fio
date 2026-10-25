@@ -30,6 +30,11 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export type WatchView = {
+  /** The last stale sweep of Needs you: items retired because their target closed or merged. */
+  sweep?: {
+    at: number;
+    retired: { kind: "attention" | "write"; id: string; target: string; outcome: string }[];
+  } | null;
   last: {
     at: number;
     error: string | null;
