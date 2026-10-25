@@ -344,6 +344,7 @@ src/server     Hono app, SQLite store, GitHub client, tools, prompts
 src/client     React PWA: App shell, Chat, Panels
 src/worker     the worker loop and the job kinds (shell, claude-code, subagent)
 test           Vitest, with fakes for the provider and GitHub; no model calls
+e2e            the screenshot server, its fixture, and the Playwright screens
 skills         work-style rules every agent job gets
 scripts        deploy.sh and install.sh for a Fly Sprite
 bb.edn         babashka tasks for develop, deploy, observe, data, and auth
@@ -385,6 +386,22 @@ Mac points at it with `FIO_URL=https://<url> FIO_TOKEN=<token> npm run worker`.
 
 Actions minutes on this private repo are limited, so checks run locally: `lefthook.yml` runs
 `npm run check` and `npm run build` before every push.
+
+## Screenshots
+
+`docs/screenshots` holds the dashboard drawn from fixed data, so a PR can show what a change
+does to it and a design review can run again later. `bb screenshots` builds the client, starts
+`e2e/server.ts` (the real server on a temporary database seeded from `e2e/fixture.ts`, a fixture
+GitHub, no model calls, the clock at 2026-10-24 15:00 UTC), and rewrites only the images that
+changed. `bb screenshots-check` reports differences without writing. Both install Playwright's
+Chromium first when it is missing.
+
+There is one folder per size: `phone` and `phone-dark` (390x844), `tablet` (820x1180), and
+`desktop` (1440x900, chat open). Each has `home`, then `home-1`, `home-2`, ... one screen at a
+time down the dashboard (it scrolls inside `main`, so a full-page capture would show one
+screen), `chat`, `filter-<kind>` for each kind chip, and `filter-repo` for one repo. When the
+dashboard gets shorter, delete the folder and retake it, since an unused `home-N` is not
+removed.
 
 ## Release pull requests
 

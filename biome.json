@@ -1,7 +1,17 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!dist", "!data", "!node_modules", "!public", "!.lsp", "!.clj-kondo"]
+    "includes": [
+      "**",
+      "!dist",
+      "!data",
+      "!node_modules",
+      "!public",
+      "!.lsp",
+      "!.clj-kondo",
+      "!test-results",
+      "!playwright-report"
+    ]
   },
   "formatter": {
     "indentStyle": "space",
