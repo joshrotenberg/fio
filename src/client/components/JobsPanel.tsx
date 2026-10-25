@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AttentionItem, Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import { answerOptions } from "../lib/answers.ts";
 import { AuthError, api } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
 import { TagChips } from "./Tags.tsx";
@@ -192,18 +193,16 @@ function Attention({ job, item }: { job: Job; item: AttentionItem }) {
         <p className="text-muted">answered: {answer}</p>
       ) : (
         <div className="mt-1 flex flex-wrap gap-1">
-          {(item.options.length ? item.options : item.kind === "approval" ? ["yes", "no"] : []).map(
-            (o) => (
-              <button
-                key={o}
-                type="button"
-                onClick={() => void send(o)}
-                className="rounded-full border border-line bg-card px-2 py-0.5"
-              >
-                {o}
-              </button>
-            ),
-          )}
+          {answerOptions(item).map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              onClick={() => void send(o.value)}
+              className={`rounded-full px-2 py-0.5 ${o.recommended ? "bg-accent text-white" : "border border-line bg-card"}${o.long ? " max-md:basis-full" : ""}`}
+            >
+              {o.label}
+            </button>
+          ))}
           {(item.kind === "question" || item.kind === "discuss") && (
             <form
               onSubmit={(e) => {
