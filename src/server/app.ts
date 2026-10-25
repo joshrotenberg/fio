@@ -37,6 +37,7 @@ import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
+import { TagStore } from "./tags.ts";
 import {
   actionTools,
   githubTools,
@@ -45,6 +46,7 @@ import {
   limitResult,
   recordTools,
   type Tool,
+  tagTools,
   watchTools,
   writeTools,
 } from "./tools.ts";
@@ -67,6 +69,7 @@ export type AppOptions = {
   watch: Watch;
   actions: ActionStore;
   records: RecordStore;
+  tags?: TagStore;
   outputsDir?: string;
   uploadsDir?: string;
   sprites?: Sprites;
@@ -105,6 +108,12 @@ export function createApp(store: Store, o: AppOptions) {
       store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
     });
   const outputs = new OutputFiles(o.outputsDir);
+  const tags = o.tags ?? new TagStore(store.db);
+  o.dashboard.observe((dashboard) => tags.mirror(dashboard));
+  const tagged = <T extends { id: string }>(source: string, item: T) => {
+    tags.flush();
+    return { ...item, tags: tags.itemTags(`${source}:${item.id}`) };
+  };
   const uploads = new UploadFiles(o.uploadsDir);
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
@@ -161,13 +170,16 @@ export function createApp(store: Store, o: AppOptions) {
     ...jobTools(o.jobs),
     ...watchTools(o.watch, o.dashboard),
     ...recordTools(o.records),
+    ...tagTools(tags),
     ...healthTools(health),
   ];
   const contextBudget = o.contextBudget ?? 60_000;
 
   // Everything the capo and the person say is searchable later, as are job reports.
+  let lastIndexedMessage = 0;
   const indexMessages = () => {
-    for (const m of store.list({ limit: 50 })) {
+    for (const m of store.range(lastIndexedMessage, Number.MAX_SAFE_INTEGER)) {
+      lastIndexedMessage = m.id;
       const text = messageText(m).trim();
       if (!text || o.records.has(`message:${m.id}`)) continue;
       o.records.add(
@@ -203,15 +215,29 @@ export function createApp(store: Store, o: AppOptions) {
       });
     },
   );
-  const memoryFor = (text: string) => ({
-    summary: store.beforeContext(contextBudget).length
-      ? (currentSummary(o.records)?.text ?? null)
-      : null,
-    related: o.records
+  indexMessages();
+  const memoryFor = (text: string) => {
+    tags.flush();
+    const related = o.records
       .search(text, { limit: 5 })
       .filter((h) => h.kind !== "message" || !text.includes(h.text))
-      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet })),
-  });
+      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet }));
+    const byTag = tags
+      .search(tags.mentioned(text), 1, 5)
+      .filter((h) => h.kind !== "message" && !related.some((r) => `record:${r.id}` === h.key))
+      .map((h) => ({
+        id: h.key.startsWith("record:") ? h.key.slice(7) : h.key,
+        kind: h.kind,
+        title: h.title,
+        snippet: h.text.slice(0, 600),
+      }));
+    return {
+      summary: store.beforeContext(contextBudget).length
+        ? (currentSummary(o.records)?.text ?? null)
+        : null,
+      related: [...related, ...byTag],
+    };
+  };
   let summarizing = false;
   const summarizeLater = () => {
     if (summarizing) return;
@@ -347,7 +373,52 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ messages: store.list(q.data) });
   });
 
-  app.get("/api/repos", async (c) => c.json(await o.dashboard.get(c.req.query("refresh") === "1")));
+  app.get("/api/repos", async (c) => {
+    const dashboard = await o.dashboard.get(c.req.query("refresh") === "1");
+    tags.flush();
+    return c.json({
+      ...dashboard,
+      repos: dashboard.repos.map((r) => ({
+        ...r,
+        issues: r.issues.map((i) => ({
+          ...i,
+          tags: tags.itemTags(`issue:${r.owner}/${r.name}#${i.number}`),
+        })),
+        pulls: r.pulls.map((p) => ({
+          ...p,
+          tags: tags.itemTags(`pr:${r.owner}/${r.name}#${p.number}`),
+        })),
+      })),
+    });
+  });
+
+  app.get("/api/tags", (c) => {
+    const input = z
+      .object({
+        tags: z.string().max(2400).default(""),
+        expand: z.coerce.number().int().min(0).max(3).default(0),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+      .safeParse(c.req.query());
+    if (!input.success) return c.json({ error: input.error.message }, 400);
+    try {
+      const selected = input.data.tags.startsWith("[")
+        ? z.array(z.string().trim().min(1).max(4096)).max(12).parse(JSON.parse(input.data.tags))
+        : input.data.tags
+            .split(",")
+            .map((n) => n.trim())
+            .filter(Boolean);
+      return c.json({
+        tags: tags.list(),
+        selected,
+        neighbors: selected.length === 1 ? tags.neighbors(selected[0] as string) : [],
+        items: tags.search(selected, input.data.expand, input.data.limit),
+        ...tags.status(),
+      });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
 
   app.get("/api/changes", async (c) => {
     captureMessages();
@@ -449,7 +520,14 @@ export function createApp(store: Store, o: AppOptions) {
         proposed.add(id);
         const a = o.actions.get(id);
         if (a)
-          emit({ type: "proposal", id: a.id, kind: a.kind, summary: a.summary, input: a.input });
+          emit({
+            type: "proposal",
+            id: a.id,
+            kind: a.kind,
+            summary: a.summary,
+            input: a.input,
+            tags: tagged("action", a).tags,
+          });
       }),
       ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
@@ -580,8 +658,8 @@ export function createApp(store: Store, o: AppOptions) {
       .safeParse(c.req.query());
     if (!q.success) return c.json({ error: q.error.message }, 400);
     return c.json({
-      jobs: o.jobs.list(q.data),
-      open_attention: o.jobs.openAttention(),
+      jobs: o.jobs.list(q.data).map((j) => tagged("job", j)),
+      open_attention: o.jobs.openAttention().map((j) => tagged("job", j)),
       workers: o.jobs.workers(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
@@ -742,8 +820,8 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/actions", (c) =>
     c.json({
-      actions: o.actions.list(),
-      open: o.actions.open(Date.now() - 24 * 3600_000),
+      actions: o.actions.list().map((a) => tagged("action", a)),
+      open: o.actions.open(Date.now() - 24 * 3600_000).map((a) => tagged("action", a)),
     }),
   );
 
@@ -812,7 +890,7 @@ export function createApp(store: Store, o: AppOptions) {
           })),
         }
       : null,
-    work: o.watch.list(),
+    work: o.watch.list().map((w) => tagged("work", w)),
   });
 
   app.get("/api/watch", (c) => c.json(watchView()));

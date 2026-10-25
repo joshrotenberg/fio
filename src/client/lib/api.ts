@@ -4,6 +4,7 @@ import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.t
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Release } from "../../shared/releases.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
+import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
 
@@ -36,6 +37,7 @@ export type WatchView = {
     }[];
   } | null;
   work: {
+    tags?: string[];
     id: string;
     repo: string;
     action: string;
@@ -57,6 +59,7 @@ export type WatchView = {
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
 export type ActionView = {
+  tags?: string[];
   id: string;
   kind: string;
   summary: string;
@@ -91,6 +94,8 @@ export type RecordHit = {
 };
 
 export const api = {
+  tags: (tags: string[] = [], expand = 0) =>
+    req<TagView>(`/api/tags?tags=${encodeURIComponent(JSON.stringify(tags))}&expand=${expand}`),
   upload: (file: File) => {
     const body = new FormData();
     body.append("file", file);

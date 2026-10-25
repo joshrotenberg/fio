@@ -3,6 +3,7 @@ import type { Job, WorkersView, WorkerView } from "../../shared/jobs.ts";
 import { AuthError, api } from "../lib/api.ts";
 import { JobRow } from "./JobsPanel.tsx";
 import { relativeTime } from "./Panels.tsx";
+import { TagChips } from "./Tags.tsx";
 
 /** An inline section on wide screens and a bottom sheet on phones. */
 export function WorkersPanel({ onClose }: { onClose: () => void }) {
@@ -148,15 +149,18 @@ export function WorkerCard({
     }
   };
   const jobLink = (job: Job) => (
-    <a
-      href={`#worker-job-${job.id}`}
-      onClick={() => onJob(job)}
-      className="text-brand hover:underline"
-    >
-      {job.kind} · {job.project}
-      {job.input.number ? `#${job.input.number}` : ""} · {job.harness ?? "no harness"} ·{" "}
-      {job.id.slice(0, 8)}
-    </a>
+    <>
+      <a
+        href={`#worker-job-${job.id}`}
+        onClick={() => onJob(job)}
+        className="text-brand hover:underline"
+      >
+        {job.kind} · {job.project}
+        {job.input.number ? `#${job.input.number}` : ""} · {job.harness ?? "no harness"} ·{" "}
+        {job.id.slice(0, 8)}
+      </a>
+      <TagChips tags={job.tags} />
+    </>
   );
   return (
     <article className="space-y-2 rounded-xl border border-line bg-card p-3 text-xs [overflow-wrap:anywhere]">

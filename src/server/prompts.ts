@@ -65,10 +65,12 @@ export function renderMemory(m: Memory): string {
   if (m.related.length) {
     if (out.length) out.push("");
     out.push(
-      "Related records (search_records and get_record for more; write_note to keep something):",
+      "Related records and tagged items (search_records, get_record, and search_by_tags for more; write_note to keep something):",
     );
     for (const r of m.related)
-      out.push(`- [${r.kind}] ${r.title} (${r.id.slice(0, 8)}): ${r.snippet.replace(/\s+/g, " ")}`);
+      out.push(
+        `- [${r.kind}] ${r.title} (${r.id.includes(":") ? r.id : r.id.slice(0, 8)}): ${r.snippet.replace(/\s+/g, " ")}`,
+      );
   }
   return out.join("\n");
 }

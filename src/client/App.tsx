@@ -6,6 +6,7 @@ import type { Dashboard, ItemContext, Status } from "../shared/schema.ts";
 import { Chat } from "./components/Chat.tsx";
 import { Home } from "./components/Home.tsx";
 import { commitUrl } from "./components/Panels.tsx";
+import { TagNavigation } from "./components/Tags.tsx";
 import type { ActionView, JobsView, WatchView } from "./lib/api.ts";
 import { AuthError, api } from "./lib/api.ts";
 
@@ -35,6 +36,7 @@ export function App() {
   const [watch, setWatch] = useState<WatchView | null>(null);
   const [actions, setActions] = useState<ActionView[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   // The chat pane: open by default on wide screens, remembered per device.
   const [chatOpen, setChatOpen] = useState(() => {
     try {
@@ -125,102 +127,112 @@ export function App() {
   const needs = actions.filter((a) => a.status === "proposed").length;
 
   return (
-    <div className="flex h-full">
-      {/* Home: the dashboard. Hidden on a phone while the chat pane is open. */}
-      <main className={`flex min-w-0 flex-1 flex-col ${chatOpen ? "hidden md:flex" : "flex"}`}>
-        <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
-          <Lockup className="h-7 w-auto" />
-          {status?.build?.commit && (
-            <a
-              href={commitUrl(status.build, status.build.commit)}
-              target="_blank"
-              rel="noreferrer"
-              title={
-                status.build.behind
-                  ? `${status.build.branch} is ${status.build.behind} commits ahead`
-                  : undefined
-              }
-              className={`font-mono text-xs hover:underline ${status.build.behind ? "text-wait" : "text-muted"}`}
-            >
-              {status.build.commit.slice(0, 7)}
-            </a>
-          )}
-          {!chatOpen && (
+    <TagNavigation
+      value={{
+        selected: selectedTags,
+        select: (names) => {
+          setSelectedTags(names);
+          toggleChat(false);
+        },
+      }}
+    >
+      <div className="flex h-full">
+        {/* Home: the dashboard. Hidden on a phone while the chat pane is open. */}
+        <main className={`flex min-w-0 flex-1 flex-col ${chatOpen ? "hidden md:flex" : "flex"}`}>
+          <header className="flex items-center gap-3 border-b border-line px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
+            <Lockup className="h-7 w-auto" />
+            {status?.build?.commit && (
+              <a
+                href={commitUrl(status.build, status.build.commit)}
+                target="_blank"
+                rel="noreferrer"
+                title={
+                  status.build.behind
+                    ? `${status.build.branch} is ${status.build.behind} commits ahead`
+                    : undefined
+                }
+                className={`font-mono text-xs hover:underline ${status.build.behind ? "text-wait" : "text-muted"}`}
+              >
+                {status.build.commit.slice(0, 7)}
+              </a>
+            )}
+            {!chatOpen && (
+              <button
+                type="button"
+                onClick={() => toggleChat(true)}
+                aria-label="Open the chat"
+                className="relative ml-auto flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm"
+              >
+                <MessageCircle size={16} />
+                Chat
+                {needs > 0 && (
+                  <span className="rounded-full bg-brand px-1.5 text-[10px] leading-4 text-white">
+                    {needs}
+                  </span>
+                )}
+              </button>
+            )}
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <Home
+              status={status}
+              dashboard={dashboard}
+              changes={changes}
+              outputs={outputs}
+              jobs={jobs}
+              watch={watch}
+              actions={actions}
+              lastVisit={lastVisit}
+              onChange={() => {
+                void load();
+                setChatSync((k) => k + 1);
+              }}
+              onRefresh={() => void load(true)}
+              refreshing={refreshing}
+              onDiscuss={discuss}
+            />
+          </div>
+        </main>
+        {/* The chat: a side pane on wide screens, the whole screen on a phone. Always mounted, so
+          a running turn and the scroll position survive closing it. */}
+        <aside
+          aria-label="Chat"
+          className={`${chatOpen ? "flex" : "hidden"} w-full flex-col border-line bg-paper md:w-[26rem] md:shrink-0 md:border-l xl:w-[30rem]`}
+        >
+          <header className="flex items-center gap-2 border-b border-line px-3 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
             <button
               type="button"
-              onClick={() => toggleChat(true)}
-              aria-label="Open the chat"
-              className="relative ml-auto flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm"
+              onClick={() => toggleChat(false)}
+              aria-label="Back to the dashboard"
+              className="flex items-center gap-1 rounded-lg p-1 text-sm text-muted hover:text-ink md:hidden"
             >
-              <MessageCircle size={16} />
-              Chat
-              {needs > 0 && (
-                <span className="rounded-full bg-brand px-1.5 text-[10px] leading-4 text-white">
-                  {needs}
-                </span>
-              )}
+              <ArrowLeft size={18} /> Dashboard
             </button>
-          )}
-        </header>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <Home
-            status={status}
-            dashboard={dashboard}
-            changes={changes}
-            outputs={outputs}
-            jobs={jobs}
-            watch={watch}
-            actions={actions}
-            lastVisit={lastVisit}
-            onChange={() => {
-              void load();
-              setChatSync((k) => k + 1);
-            }}
-            onRefresh={() => void load(true)}
-            refreshing={refreshing}
-            onDiscuss={discuss}
+            <span className="hidden text-sm font-semibold md:inline">Chat</span>
+            {status && (
+              <span className="truncate text-xs text-muted">
+                {status.capo.provider} / {status.capo.model}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => toggleChat(false)}
+              aria-label="Close the chat"
+              className="ml-auto hidden rounded-lg p-1.5 text-muted hover:text-ink md:block"
+            >
+              <PanelRightClose size={18} />
+            </button>
+          </header>
+          <Chat
+            onTurnEnd={() => void load()}
+            discussion={discussions[0]}
+            onDiscussed={() => setDiscussions((items) => items.slice(1))}
+            visible={chatOpen}
+            syncKey={chatSync}
           />
-        </div>
-      </main>
-      {/* The chat: a side pane on wide screens, the whole screen on a phone. Always mounted, so
-          a running turn and the scroll position survive closing it. */}
-      <aside
-        aria-label="Chat"
-        className={`${chatOpen ? "flex" : "hidden"} w-full flex-col border-line bg-paper md:w-[26rem] md:shrink-0 md:border-l xl:w-[30rem]`}
-      >
-        <header className="flex items-center gap-2 border-b border-line px-3 pt-[calc(env(safe-area-inset-top)+10px)] pb-2">
-          <button
-            type="button"
-            onClick={() => toggleChat(false)}
-            aria-label="Back to the dashboard"
-            className="flex items-center gap-1 rounded-lg p-1 text-sm text-muted hover:text-ink md:hidden"
-          >
-            <ArrowLeft size={18} /> Dashboard
-          </button>
-          <span className="hidden text-sm font-semibold md:inline">Chat</span>
-          {status && (
-            <span className="truncate text-xs text-muted">
-              {status.capo.provider} / {status.capo.model}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => toggleChat(false)}
-            aria-label="Close the chat"
-            className="ml-auto hidden rounded-lg p-1.5 text-muted hover:text-ink md:block"
-          >
-            <PanelRightClose size={18} />
-          </button>
-        </header>
-        <Chat
-          onTurnEnd={() => void load()}
-          discussion={discussions[0]}
-          onDiscussed={() => setDiscussions((items) => items.slice(1))}
-          visible={chatOpen}
-          syncKey={chatSync}
-        />
-      </aside>
-    </div>
+        </aside>
+      </div>
+    </TagNavigation>
   );
 }
 
