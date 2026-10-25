@@ -12,6 +12,7 @@ import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
+import type { Lanes } from "./lanes.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
@@ -22,6 +23,7 @@ import { registerActionRoutes } from "./routes/actions.ts";
 import { registerChatRoutes } from "./routes/chat.ts";
 import { registerConnectorRoutes } from "./routes/connectors.ts";
 import { registerJobRoutes } from "./routes/jobs.ts";
+import { registerLaneRoutes } from "./routes/lanes.ts";
 import { registerRecordRoutes } from "./routes/records.ts";
 import { registerRepoRoutes } from "./routes/repos.ts";
 import { registerWatchRoutes } from "./routes/watch.ts";
@@ -54,6 +56,8 @@ export type AppOptions = {
   repos: RepoList;
   jobs: JobStore;
   watch: Watch;
+  /** Resident lanes and repo profiles (#134); routes answer empty without it. */
+  lanes?: Lanes;
   actions: ActionStore;
   records: RecordStore;
   /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
@@ -285,6 +289,7 @@ export function createApp(store: Store, o: AppOptions) {
   registerRepoRoutes(app, o, { tags, changes, changesCache, publications, captureMessages });
   registerRecordRoutes(app, o, { research, tags });
   registerJobRoutes(app, o, { tagged, self, staleMs });
+  registerLaneRoutes(app, o);
   registerActionRoutes(app, o, { tagged, confirmAction });
   registerWatchRoutes(app, o, { tagged });
 

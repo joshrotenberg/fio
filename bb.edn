@@ -124,6 +124,28 @@
                        id (->> (:work (api "/api/watch")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]
                    (pp (api :post (str "/api/work/" id "/approve") {})))}
 
+  lane {:doc "Resident lanes (#134): bb lane (list), bb lane owner/repo resident|cold"
+        :task (let [[repo mode] *command-line-args*]
+                (if repo
+                  (pp (api :put "/api/lanes" {:repo repo :mode (or mode "resident")}))
+                  (doseq [l (:lanes (api "/api/lanes"))]
+                    (println (:repo l) (:mode l) "since" (str (java.time.Instant/ofEpochMilli (:updated_at l)))))))}
+  lane-report {:doc "Lane period against the time before it: bb lane-report owner/repo [days]"
+               :task (let [[repo days] *command-line-args*
+                           r (api (str "/api/lanes/report?repo=" repo (when days (str "&days=" days))))
+                           rows [[:jobs "jobs"] [:items "items"] [:failed_items "failed items"]
+                                 [:tokens_per_item "tokens per item"] [:median_minutes "median minutes, queued to done"]
+                                 [:conflicts_per_merge "conflict jobs per merge"] [:first_pass_rate "first-pass review approval"]]]
+                       (println (:repo r) (:mode r))
+                       (println (format "%-32s %12s %12s" "" "before" "lane"))
+                       (doseq [[k label] rows]
+                         (println (format "%-32s %12s %12s" label (str (get-in r [:before k])) (str (get-in r [:lane k]))))))}
+  profile {:doc "A repo's profile and its revisions: bb profile owner/repo"
+           :task (let [p (api (str "/api/profiles/" (first *command-line-args*)))]
+                   (println (:text p))
+                   (println)
+                   (doseq [r (:revisions p)] (println (str (java.time.Instant/ofEpochMilli (:at r))) (:source r))))}
+
   search {:doc "Search fio's records (notes, research, reports, messages, summaries): bb search sprite wake"
           :task (doseq [r (:records (api (str "/api/records?limit=20&q=" (java.net.URLEncoder/encode (str/join " " *command-line-args*) "UTF-8"))))]
                   (println (subs (:id r) 0 8) (:kind r) (:title r) "·" (str/replace (:snippet r) (re-pattern "\\s+") " ")))}
