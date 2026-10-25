@@ -758,3 +758,128 @@ describe("act order", () => {
     ]);
   });
 });
+
+describe("plain merge first", () => {
+  const worker = {
+    place: "local" as const,
+    kinds: ["plain_merge", "claude-code", "codex", "check"],
+    credentials: ["gh", "claude", "codex"],
+    repos: ["josh/fio"],
+    max_jobs: 4,
+    running: 0,
+    cpus: 1,
+    free_mb: 1,
+    wait_ms: 0,
+  };
+  const conflicted = repo("fio", { pulls: [pull(7, { mergeable: "conflicting" })], issues: [] });
+  const setup = () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    // A live worker that runs plain merges; it has nothing to claim yet.
+    expect(jobs.claim("mac", worker)).toBeUndefined();
+    return { db, jobs, w: new Watch(db, jobs, "josh") };
+  };
+  const finishMerge = async (jobs: JobStore, w: Watch, done: string) => {
+    await w.tick(dash([conflicted]), 1000);
+    const job = jobs.claim("mac", worker);
+    expect(job).toMatchObject({
+      kind: "plain_merge",
+      input: { branch: "feat/thing-7", sha: "sha7", base: "main", number: 7 },
+    });
+    jobs.finish(job?.id ?? "", { result: JobResult.parse({ done }) });
+    return w.list().find((x) => x.action === "resolve_conflicts");
+  };
+
+  it("finishes the work when the merge pushed, and counts its check for the new head", async () => {
+    const { jobs, w } = setup();
+    const work = await finishMerge(jobs, w, "MERGE: pushed abc1234def\nMerged with no model.");
+    expect(work?.status).toBe("done");
+    expect(w.checkOf("josh/fio", 7, "abc1234def")?.result).toBe("pass");
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+  });
+
+  it("hands a merge that still conflicts to an agent, naming the files", async () => {
+    const { jobs, w } = setup();
+    const work = await finishMerge(jobs, w, "MERGE: conflict\nConflicted files: src/server/app.ts");
+    expect(work?.status).toBe("queued");
+    expect(work?.error).toBe("plain merge: conflict; handed to an agent");
+    const agent = jobs.list({ status: "queued" });
+    expect(agent).toHaveLength(1);
+    expect(agent[0]?.id).toBe(work?.job_id);
+    expect(agent[0]?.kind).not.toBe("plain_merge");
+    expect(String(agent[0]?.input.prompt)).toContain("Conflicted files: src/server/app.ts");
+    // The same head is not merged plainly twice: the agent's failure leaves the next try to an agent.
+    const claimed = jobs.claim("mac", worker);
+    jobs.finish(claimed?.id ?? "", { error: "could not" });
+    await w.tick(dash([conflicted]), 2000);
+    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).not.toContain("plain_merge");
+  });
+
+  it("retires the work when the branch moved during the merge", async () => {
+    const { jobs, w } = setup();
+    const work = await finishMerge(jobs, w, "MERGE: moved\nThe branch moved.");
+    expect(work?.status).toBe("stale");
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+  });
+
+  it("goes straight to an agent when no live worker runs plain merges", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    await w.tick(dash([conflicted]), 1000);
+    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).toEqual(["claude-code"]);
+  });
+});
+
+describe("review carry", () => {
+  const reviewed = "a".repeat(40);
+  const merged = "m".repeat(40);
+  const setup = (after: string) => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const gh = new FakeGitHub([], {
+      [`/repos/josh/fio/commits/${merged}`]: { parents: [{ sha: reviewed }, { sha: "main1" }] },
+      [`/repos/josh/fio/compare/main...${reviewed}`]: {
+        files: [{ filename: "src/a.ts", patch: "@@ -1,2 +1,3 @@\n a\n+b\n c" }],
+      },
+      [`/repos/josh/fio/compare/main...${merged}`]: {
+        files: [{ filename: "src/a.ts", patch: after }],
+      },
+    });
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS reviews (repo TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL, harness TEXT NOT NULL, verdict TEXT NOT NULL, job_id TEXT NOT NULL, at INTEGER NOT NULL)",
+    );
+    db.prepare(
+      "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES ('josh/fio', 8, ?, 'codex', 'approve', 'job-r', 1)",
+    ).run(reviewed);
+    const w = new Watch(db, jobs, "josh", { github: gh });
+    const r = repo("fio", {
+      pulls: [pull(8, { head_sha: merged, body: "Built by fio (claude-code)", draft: true })],
+      issues: [],
+    });
+    return { jobs, w, r };
+  };
+
+  it("keeps the approval when a merge of main leaves the PR's own changes as they were", async () => {
+    const { jobs, w, r } = setup("@@ -10,2 +10,3 @@\n a\n+b\n c");
+    const touched = await w.tick(dash([r]), 1000);
+    expect(touched.map((x) => [x.action, x.status, x.rule])).toEqual([
+      ["review_pr", "done", "carried"],
+    ]);
+    // The next pass sees the carried approval and moves on to ready.
+    expect((await w.tick(dash([r]), 2000)).map((x) => x.action)).toEqual(["ready_pr"]);
+    expect(w.reviewOf("josh/fio", 8, merged)).toMatchObject({
+      verdict: "approve",
+      harness: "codex",
+    });
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).not.toContain("review_pr");
+  });
+
+  it("asks for a new review when the PR's own changes moved", async () => {
+    const { jobs, w, r } = setup("@@ -10,2 +10,3 @@\n a\n+B\n c");
+    const touched = await w.tick(dash([r]), 1000);
+    expect(touched.map((x) => [x.action, x.status])).toEqual([["review_pr", "queued"]]);
+    expect(w.reviewOf("josh/fio", 8, merged)).toBeUndefined();
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).toEqual(["review_pr"]);
+  });
+});

@@ -133,6 +133,8 @@ export function workPrompt(w: {
   reason: string;
   sha?: string;
   release?: Release;
+  /** What an earlier step found, for the agent picking the work up: a plain merge's conflicts. */
+  note?: string;
 }): string {
   const ref = `${w.repo}#${w.number} (${w.url}): ${w.title}`;
   const common =
@@ -151,7 +153,7 @@ export function workPrompt(w: {
     case "fix_checks":
       return `Fix the failing checks on pull request ${ref}.\n\n${common} Check out the PR branch, read the failing check output with gh, fix the cause, run the checks locally, and push to the same branch. If the failure is not caused by the PR, say so in the attention field and stop.`;
     case "resolve_conflicts":
-      return `Resolve the merge conflicts on pull request ${ref}.\n\n${common} Check out the PR branch, merge the default branch into it, resolve conflicts preserving both intents, run the checks, and push to the same branch.`;
+      return `Resolve the merge conflicts on pull request ${ref}.\n\n${common} Check out the PR branch, merge the default branch into it, resolve conflicts preserving both intents, run the checks, and push to the same branch.${w.note ? `\n\n${w.note}` : ""}`;
     case "merge_pr":
       return `Merge pull request ${ref}.\n\n${common} Confirm with gh that checks pass and nothing requests changes, then merge it with gh (squash when the repo allows it, otherwise a method it does allow) and delete the branch. Report the merge commit.`;
     default:
