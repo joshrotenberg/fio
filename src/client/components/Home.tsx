@@ -27,6 +27,7 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { Linked, RefLink } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
 
@@ -606,7 +607,9 @@ export function WriteCard({
       history={history?.map((h) => h.line)}
     >
       {body && !failed && (
-        <p className="basis-full whitespace-pre-wrap text-xs text-muted">{body}</p>
+        <p className="basis-full whitespace-pre-wrap text-xs text-muted">
+          <Linked text={body} repo={repo} />
+        </p>
       )}
       {error && (
         <p role="alert" className="basis-full text-xs text-bad">
@@ -744,9 +747,12 @@ function NeedsYou({
           title={
             <>
               {ACTION_VERB[w.action] ?? w.action}{" "}
-              <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+              <RefLink
+                to={{ repo: w.repo, number: w.number, url: w.url }}
+                className="hover:underline"
+              >
                 #{w.number}
-              </a>{" "}
+              </RefLink>{" "}
               <span className="text-muted">{w.title}</span>
             </>
           }
@@ -1120,7 +1126,8 @@ function InFlight({
           <RepoTag repo={j.project} />
           <TagChips tags={j.tags} />
           <span className="min-w-0 truncate">
-            <span className="font-mono text-xs">{j.harness ?? j.kind}</span> {jobLabel(j)}
+            <span className="font-mono text-xs">{j.harness ?? j.kind}</span>{" "}
+            <Linked text={jobLabel(j)} repo={j.project} />
           </span>
           <span className="ml-auto shrink-0 text-xs text-muted">
             {j.status} {relativeTime(j.claimed_at ?? j.created_at)}
@@ -1190,7 +1197,9 @@ function Lately({
           <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
           <RepoTag repo={r.repo} />
           <TagChips tags={r.tags} />
-          <span className="min-w-0 truncate">{r.text}</span>
+          <span className="min-w-0 truncate">
+            <Linked text={r.text} repo={r.repo} />
+          </span>
           <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
         </div>
       ))}
@@ -1265,10 +1274,12 @@ function Item({
           <span className="mt-0.5 shrink-0">{icon}</span>
         )}
         <RepoTag repo={repo} />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {typeof title === "string" ? <Linked text={title} repo={repo} /> : title}
+        </span>
       </div>
       <p className="line-clamp-2 pl-6 text-xs text-muted [overflow-wrap:anywhere]" title={detail}>
-        {detail}
+        <Linked text={detail} repo={repo} />
       </p>
       {history?.map((h) => (
         <p
@@ -1276,7 +1287,7 @@ function Item({
           className="line-clamp-2 pl-6 text-xs text-bad [overflow-wrap:anywhere]"
           title={h}
         >
-          {h}
+          <Linked text={h} repo={repo} />
         </p>
       ))}
       <TagChips tags={tags} />

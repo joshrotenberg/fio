@@ -42,6 +42,7 @@ import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
 import type { RECORD_KINDS, RecordStore } from "./records.ts";
+import { RefCache } from "./refs.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
@@ -134,6 +135,7 @@ export function createApp(store: Store, o: AppOptions) {
   const uploads = new UploadFiles(o.uploadsDir);
   const changes = new ChangeStore(store.db);
   const changesCache = new ChangesCache(changes, o.github);
+  const refs = new RefCache(o.github);
   let lastChangeMessage = 0;
   const captureMessages = () => {
     for (const message of store.range(lastChangeMessage, Number.MAX_SAFE_INTEGER)) {
@@ -416,6 +418,22 @@ export function createApp(store: Store, o: AppOptions) {
         })),
       })),
     });
+  });
+
+  app.get("/api/ref", async (c) => {
+    const q = z
+      .object({
+        repo: z.string().regex(/^[A-Za-z0-9-]+\/(?!\.\.?$)[\w.-]+$/),
+        number: z.coerce.number().int().positive(),
+      })
+      .safeParse(c.req.query());
+    if (!q.success) return c.json({ error: q.error.message }, 400);
+    try {
+      return c.json(await refs.get(q.data.repo, q.data.number));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return c.json({ error: message }, / 404 /.test(message) ? 404 : 502);
+    }
   });
 
   app.get("/api/tags", (c) => {

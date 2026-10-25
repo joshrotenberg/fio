@@ -74,6 +74,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
   the conversation or reported by workers, grouped by status with links and check results.
+- References: `owner/repo#N`, GitHub issue and pull URLs, and a bare `#N` on a card that
+  belongs to a repo are links in card titles, details, failure lines, job questions, Lately
+  and In flight rows, chat messages, proposal cards, and context cards. Code spans and
+  existing links are left alone. Hovering or focusing one shows its title, kind, and state:
+  open items from the dashboard, others through `GET /api/ref?repo=&number=` (cached ten
+  minutes on the server, once per page load in the client).
 - Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
   provider configuration and observed calls, and downloads of files under `data/outputs`.
   Both panels fit the phone and desktop dashboard.

@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import Markdown from "react-markdown";
 import {
   ATTACHMENT_ACCEPT,
   type Attachment,
@@ -25,6 +24,7 @@ import {
   MAX_ATTACHMENTS,
 } from "../../shared/attachments.ts";
 import { splitBubbles } from "../../shared/bubbles.ts";
+import { repoIn } from "../../shared/refs.ts";
 import {
   type ChatEvent,
   type ChatRequest,
@@ -35,6 +35,7 @@ import {
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
+import { Linked, RefMarkdown } from "./Refs.tsx";
 import { TagChips } from "./Tags.tsx";
 
 type Activity = {
@@ -412,7 +413,7 @@ export function Chat({
             splitBubbles(draft).map((b, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one draft, in order
               <Bubble key={i} from="assistant">
-                <Markdown>{b}</Markdown>
+                <RefMarkdown>{b}</RefMarkdown>
               </Bubble>
             ))}
           {busy && !draft && activity.length === 0 && (
@@ -643,7 +644,7 @@ function MessageView({
                 : undefined
             }
           >
-            {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
+            {message.role === "assistant" ? <RefMarkdown>{b}</RefMarkdown> : <Linked text={b} />}
           </Bubble>,
         );
         first = false;
@@ -790,11 +791,14 @@ function Bubble({
 
 /** The clicked item's snapshot stays readable after the dashboard changes. */
 export function ContextCard({ context }: { context: ItemContext }) {
+  const repo = repoIn(context.title);
   return (
     <details className="max-w-full rounded-lg border-l-2 border-line bg-card px-3 py-2 text-xs text-muted">
-      <summary className="cursor-pointer break-words">{context.title}</summary>
+      <summary className="cursor-pointer break-words">
+        <Linked text={context.title} repo={repo} />
+      </summary>
       <div className="prose-chat mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
-        <Markdown>{context.text}</Markdown>
+        <RefMarkdown repo={repo}>{context.text}</RefMarkdown>
       </div>
     </details>
   );
@@ -852,14 +856,21 @@ export function ProposalCard({
     }
   };
   const body = proposalBody(proposal.input);
+  const repo = typeof proposal.input.repo === "string" ? proposal.input.repo : undefined;
   return (
     <div className="mr-8 max-w-[92%] self-start rounded-2xl rounded-bl-md border border-brand/50 bg-card px-4 py-3 text-sm">
       <p className="text-xs uppercase tracking-wide text-brand">
         {proposal.kind.replaceAll("_", " ")}
       </p>
-      <p className="font-medium">{proposal.summary}</p>
+      <p className="font-medium">
+        <Linked text={proposal.summary} repo={repo} />
+      </p>
       <TagChips tags={proposal.tags} />
-      {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body}</p>}
+      {body && (
+        <p className="mt-1 whitespace-pre-wrap text-muted">
+          <Linked text={body} repo={repo} />
+        </p>
+      )}
       {proposal.status === "proposed" ? (
         <div className="mt-2 flex gap-2">
           <button
