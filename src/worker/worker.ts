@@ -166,6 +166,12 @@ export async function runWorker(
           paths.set(repo, await deps.checkouts.worktree(repo, job.id));
           used.add(repo);
         }
+        // The budget may have run out, or the job been cancelled, while the checkout was prepared.
+        if (signal.aborted) throw new Error("cancelled before the job started");
+        const before =
+          typeof job.input.research === "string"
+            ? await researchFiles(paths)
+            : new Map<string, string>();
         const report = await kind.run(job.input, {
           job,
           signal,
@@ -188,11 +194,14 @@ export async function runWorker(
           },
           env: Object.assign({}, ...[...paths.keys()].map((r) => deps.checkouts.cacheEnv(r))),
         });
+        if (signal.aborted) throw new Error("cancelled");
         const r = JobReport.parse(report);
         // A research job on an agent harness leaves its write-up in the worktree.
-        const document =
-          r.document ??
-          (typeof job.input.research === "string" ? await researchFile(paths) : undefined);
+        const document = r.document?.trim()
+          ? r.document
+          : typeof job.input.research === "string"
+            ? await researchFile(paths, before)
+            : undefined;
         const files = new Set<string>();
         for (const repo of used) {
           try {
@@ -405,11 +414,22 @@ export async function runWorker(
   return finished;
 }
 
-/** The first non-empty write-up among a job's worktrees. */
-async function researchFile(paths: Map<string, string>): Promise<string | undefined> {
+/** Each worktree's RESEARCH.md as it stands now, for telling this job's output from older text. */
+async function researchFiles(paths: Map<string, string>): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const dir of paths.values())
+    out.set(dir, await readFile(join(dir, RESEARCH_FILE), "utf8").catch(() => ""));
+  return out;
+}
+
+/** The first non-empty write-up among a job's worktrees that this job wrote or changed. */
+async function researchFile(
+  paths: Map<string, string>,
+  before: Map<string, string>,
+): Promise<string | undefined> {
   for (const dir of paths.values()) {
     const text = await readFile(join(dir, RESEARCH_FILE), "utf8").catch(() => "");
-    if (text.trim()) return text;
+    if (text.trim() && text !== before.get(dir)) return text;
   }
   return undefined;
 }

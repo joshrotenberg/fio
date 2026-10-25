@@ -346,6 +346,97 @@ describe("a research job end to end", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  const protoJob = (jobs: JobStore, research: ResearchStore) =>
+    startResearch(
+      { research, jobs },
+      req({ question: "Does it?", mode: "prototype", repo: "josh/fio", harness: "claude-code" }),
+    );
+
+  it("falls back to RESEARCH.md when the report's document is blank", async () => {
+    for (const blank of ["", "  \n "]) {
+      const { jobs, research, fetch, cfg, dir, checkouts } = app();
+      const agent: JobKind = {
+        name: "claude-code",
+        needs: () => ({ repos: ["josh/fio"] }),
+        async run(_input, ctx) {
+          writeFileSync(join(ctx.repoPath("josh/fio"), "RESEARCH.md"), "## Answer\n\nYes.\n");
+          return { ...report({ done: "x" }), document: blank };
+        },
+      };
+      const { job, document } = protoJob(jobs, research);
+      await runWorker(cfg, { kinds: [agent], fetch, checkouts }, { stopWhenIdle: true });
+      expect(jobs.get(job.id)?.result?.document).toBe("## Answer\n\nYes.\n");
+      expect(research.get(document.name)).toMatchObject({ revisions: 1 });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a RESEARCH.md that was there before the job and was not changed", async () => {
+    const { jobs, research, fetch, cfg, dir, checkouts } = app();
+    writeFileSync(join(dir, "RESEARCH.md"), "old text\n");
+    const agent: JobKind = {
+      name: "claude-code",
+      needs: () => ({ repos: ["josh/fio"] }),
+      run: async () => report({ done: "x" }),
+    };
+    const { job, document } = protoJob(jobs, research);
+    await runWorker(cfg, { kinds: [agent], fetch, checkouts }, { stopWhenIdle: true });
+    expect(jobs.get(job.id)?.result?.document).toBeUndefined();
+    expect(research.get(document.name)).toMatchObject({ revisions: 0 });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("does not start the harness when the budget ran out during checkout", async () => {
+    const { jobs, fetch, cfg, checkouts } = app();
+    let started = false;
+    const kind: JobKind = {
+      name: "claude-code",
+      needs: () => ({ repos: ["josh/fio"] }),
+      run: async () => {
+        started = true;
+        return report({ done: "x" });
+      },
+    };
+    const j = jobs.enqueue({
+      project: "research",
+      kind: "claude-code",
+      input: { research: "x", prompt: "p", budget: { minutes: 0.001 } },
+      needs: {},
+    });
+    const slow = {
+      ...checkouts,
+      worktree: async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return checkouts.worktree();
+      },
+    };
+    await runWorker(cfg, { kinds: [kind], fetch, checkouts: slow }, { stopWhenIdle: true });
+    expect(started).toBe(false);
+    expect(jobs.get(j.id)).toMatchObject({
+      status: "failed",
+      error: "stopped at its budget of 0.001 minutes",
+    });
+  });
+
+  it("fails a job that returns a report after its budget ran out", async () => {
+    const { jobs, fetch, cfg, checkouts } = app();
+    const kind: JobKind = {
+      name: "subagent",
+      run: async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return report({ done: "x" });
+      },
+    };
+    const j = jobs.enqueue({
+      project: "research",
+      kind: "subagent",
+      input: { research: "x", prompt: "p", budget: { minutes: 0.001 } },
+      needs: {},
+    });
+    await runWorker(cfg, { kinds: [kind], fetch, checkouts }, { stopWhenIdle: true });
+    expect(jobs.get(j.id)).toMatchObject({ status: "failed" });
+  });
+
   it("stops a job at its budget's minutes", async () => {
     const { jobs, fetch, cfg, checkouts } = app();
     const slow: JobKind = {

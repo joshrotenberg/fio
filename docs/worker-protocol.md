@@ -101,9 +101,13 @@ document name), `mode` (`write-up`, `read`, or `prototype`), `prompt`, an option
 - `subagent`: when `input.research` is set, the model's structured output requires
   `document`.
 - `claude-code` and `codex`: the agent writes `RESEARCH.md` at the root of the job's worktree,
-  and the worker reads it into `document` before finishing when the report has none.
+  and the worker reads it into `document` before finishing when the report's `document` is
+  absent or blank. A `RESEARCH.md` that was already in the worktree and is unchanged when the
+  job ends is not read.
 - Any kind: when `input.budget.minutes` is set, the worker cancels the job after that many
-  minutes and finishes it with the error `stopped at its budget of N minutes`.
+  minutes and finishes it with the error `stopped at its budget of N minutes`. A job whose
+  budget ran out during checkout is not started, and a report that arrives after the budget ran
+  out is not accepted.
 
 ## Restart
 
