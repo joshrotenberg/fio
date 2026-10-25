@@ -9,6 +9,7 @@ import type {
   ChatRequest,
   Dashboard,
   Message,
+  PauseInfo,
   Reaction,
   Status,
 } from "../../shared/schema.ts";
@@ -169,6 +170,13 @@ export const api = {
     }>(`/api/actions/${id}/${what}`, { method: "POST" }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
+  pause: (o: { hours?: number; reason?: string } = {}) =>
+    req<PauseInfo>("/api/pause", {
+      method: "POST",
+      body: JSON.stringify({ ...o, by: "dashboard" }),
+    }),
+  resume: () =>
+    req<PauseInfo>("/api/resume", { method: "POST", body: JSON.stringify({ by: "dashboard" }) }),
 };
 
 /** Send one message, optionally a reply, and receive the turn's events until done. */

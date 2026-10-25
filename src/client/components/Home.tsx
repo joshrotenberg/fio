@@ -29,6 +29,7 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { PauseBanner } from "./PauseControl.tsx";
 import { ProposalDetails } from "./ProposalDetails.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
@@ -120,6 +121,7 @@ export function Home({
   return (
     <TagNavigation value={{ selected, select }}>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
+        <PauseBanner pause={status?.pause} onChange={onChange} />
         <HealthLine
           status={status}
           actions={actions}
@@ -517,6 +519,7 @@ function HealthLine({
   const failed = failedJobs(jobs).length + failedWrites(actions).length;
   const tick = watch?.last ? relativeTime(watch.last.at) : "no tick yet";
   const parts: { text: string; ok: boolean; kind?: Kind }[] = [
+    ...(status.pause?.paused ? [{ text: "paused", ok: false }] : []),
     { text: status.capo.model, ok: true },
     {
       text: `tick ${tick}`,

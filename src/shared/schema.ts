@@ -202,6 +202,16 @@ export const GitHubIdentity = z.object({
 export type GitHubIdentity = z.infer<typeof GitHubIdentity>;
 
 /** What the panels and the header show. */
+/** The global pause: while on, fio starts no automatic work (#150). */
+export const PauseInfo = z.object({
+  paused: z.boolean(),
+  since: z.number().int().nullable(),
+  until: z.number().int().nullable(),
+  reason: z.string(),
+  by: z.string(),
+});
+export type PauseInfo = z.infer<typeof PauseInfo>;
+
 export const Status = z.object({
   capo: z.object({ provider: z.string(), model: z.string(), tools: z.boolean() }),
   providers: z.array(ProviderInfo),
@@ -219,6 +229,7 @@ export const Status = z.object({
     error: z.string().nullable().optional(),
   }),
   build: Build.nullable().default(null),
+  pause: PauseInfo.nullable().default(null),
 });
 export type Status = z.infer<typeof Status>;
 
