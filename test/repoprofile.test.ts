@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import { ActionStore } from "../src/server/actions.ts";
-import { cite, ProfileLearner, reportLessons } from "../src/server/agents/profile.ts";
+import { cite, ProfileLearner, reportLessons, SEED_SYSTEM } from "../src/server/agents/profile.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
@@ -233,6 +233,61 @@ describe("profile learner", () => {
     const text = profiles.get("josh/fio")?.text ?? "";
     expect(text).toContain("- npm run check");
     expect(text).toContain("builds need Node 24");
+  });
+
+  it("makes one seed attempt per cooldown across consecutive reports, and the tool asks again for an unseeded profile", async () => {
+    const { profiles } = setup();
+    const gh = new FakeGitHub();
+    gh.setRest("/repos/josh/fio", { default_branch: "main", language: "TypeScript" });
+    const provider = new JsonProvider([
+      new Error("seed failed"),
+      { add: [{ section: "Gotchas", line: "one" }], remove: [] },
+      { add: [{ section: "Gotchas", line: "two" }], remove: [] },
+      { add: [{ section: "Gotchas", line: "three" }], remove: [] },
+    ]);
+    const json = provider.json.bind(provider);
+    let seedCalls = 0;
+    provider.json = async (req, schema) => {
+      if (req.system === SEED_SYSTEM) seedCalls++;
+      const next = provider.answers[0];
+      if (next instanceof Error) {
+        provider.answers.shift();
+        throw next;
+      }
+      return json(req, schema);
+    };
+    const learner = new ProfileLearner({
+      profiles,
+      provider,
+      github: gh,
+      repos: () => ["josh/fio"],
+    });
+    const job = (n: number) =>
+      ({
+        id: `abcdef1${n}-0000`,
+        kind: "claude-code",
+        project: "josh/fio",
+        status: "done",
+        input: {},
+        result: report({ decisions: `lesson ${n}` }),
+      }) as unknown as Parameters<typeof learner.observe>[0];
+    for (const n of [1, 2, 3]) {
+      learner.observe(job(n));
+      await learner.tick();
+    }
+    expect(seedCalls).toBe(1);
+    expect(profiles.get("josh/fio")).not.toBeNull();
+    expect(profiles.seeded("josh/fio")).toBe(false);
+
+    // The tool asks for a seed because the profile is not seeded, though it exists.
+    const asked: string[] = [];
+    const tools = profileTools(profiles, (repo) => {
+      asked.push(repo);
+      return learner.seed(repo);
+    });
+    const get = tools.find((t) => t.spec.name === "get_repo_profile");
+    await get?.run({ repo: "josh/fio", revisions: 0 });
+    expect(asked).toEqual(["josh/fio"]);
   });
 
   const github = () => {

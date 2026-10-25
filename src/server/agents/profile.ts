@@ -187,10 +187,16 @@ export class ProfileLearner {
 
   /** Queue a seed for a managed repo that has no profile yet. True when one was queued. */
   seed(repo: string, now = Date.now()): boolean {
-    if (!this.repos().includes(repo) || this.profiles.seeded(repo)) return false;
+    if (!this.repos().includes(repo) || !this.claimSeed(repo, now)) return false;
+    this.queue.push({ kind: "seed", repo });
+    return true;
+  }
+
+  /** Take the repo's seed slot: false when it is seeded or an attempt was made within the cooldown. */
+  private claimSeed(repo: string, now: number): boolean {
+    if (this.profiles.seeded(repo)) return false;
     if (now - (this.seeding.get(repo) ?? -Infinity) < this.retryMs) return false;
     this.seeding.set(repo, now);
-    this.queue.push({ kind: "seed", repo });
     return true;
   }
 
@@ -244,7 +250,7 @@ export class ProfileLearner {
     const lessons = reportLessons(job);
     if (!lessons) return;
     // A first lesson would otherwise stand in for the seed.
-    if (!this.profiles.seeded(job.project))
+    if (this.claimSeed(job.project, Date.now()))
       await this.runSeed(job.project).catch((e) =>
         console.error(`profile seed for ${job.project}:`, e instanceof Error ? e.message : e),
       );

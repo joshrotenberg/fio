@@ -1151,17 +1151,19 @@ export function profileTools(profiles: RepoProfiles, seed: (repo: string) => boo
         revisions: z.number().int().min(0).max(20).default(5),
       }),
       async ({ repo, revisions }) => {
+        const queued = !profiles.seeded(repo) && seed(repo);
         const p = profiles.get(repo);
         if (!p)
           return {
             repo,
             profile: null,
-            note: seed(repo)
+            note: queued
               ? "no profile yet; a seed is queued"
               : "no profile yet, and no new seed queued (not a managed repo, or one was queued within the hour)",
           };
         return {
           ...p,
+          ...(queued ? { note: "the baseline seed is queued" } : {}),
           revisions: profiles.revisions(repo, revisions).map(({ n, source, job_id, at }) => ({
             n,
             source,

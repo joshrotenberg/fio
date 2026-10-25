@@ -139,10 +139,10 @@ export function createApp(store: Store, o: AppOptions) {
   o.dashboard.observe((dashboard) => tags.mirror(dashboard));
   const profiles = o.profiles ?? new RepoProfiles(store.db, o.records);
   o.dashboard.observe((dashboard) => profiles.observe(dashboard));
-  /** A managed repo's profile; a missing one is queued for a seed, so first use starts it. */
+  /** A managed repo's profile; one without a seed is queued for it, so first use starts it. */
   const profileOf = (repo: string) => {
     const p = profiles.get(repo);
-    if (!p && o.repos.list().includes(repo)) o.learner?.seed(repo);
+    if (!profiles.seeded(repo) && o.repos.list().includes(repo)) o.learner?.seed(repo);
     return p;
   };
   const tagged = <T extends { id: string }>(source: string, item: T) => {
