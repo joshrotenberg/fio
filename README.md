@@ -42,6 +42,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   the change lands in the `repos` table on confirm. `FIO_REPOS` seeds the table the first time
   the database is created; after that the table is the list. A worker reads the list when it
   starts, so a running worker picks up an added repo on its next restart.
+- The running build: the Environment panel shows the commit the capo runs (linked), when it
+  was deployed and from which PR, when the process started, and how many commits `main` has
+  past it, from GitHub's compare API, checked once a minute. The header shows the short
+  commit, the capo's system prompt has the same line, and the Jobs panel shows each worker's
+  commit. `scripts/deploy.sh` writes `build.json` (commit, time, `FIO_DEPLOY_PR`) into the
+  build; a checkout run with `npm start` uses `git rev-parse HEAD`; with neither it is unknown.
 - Panels: environment, context, and a repos dashboard (open PRs with check state, open issue
   counts, last push) from the GitHub GraphQL API. Changes keeps PRs and commits referenced in
   the conversation or reported by workers, grouped by status with links and check results.

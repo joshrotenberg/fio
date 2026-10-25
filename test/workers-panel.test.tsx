@@ -141,7 +141,10 @@ describe("workers panel", () => {
     await render();
     expect(container.querySelector('[aria-label="Workers"]')).toBeNull();
     await click(button("1 worker"));
-    await flush();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.querySelector('[aria-label="Workers"]')).not.toBeNull();
+    });
     const panel = container.querySelector('[aria-label="Workers"]');
     for (const text of [
       "Joshs-MacBook-Pro",

@@ -78,6 +78,7 @@ const credentials = [
   ...(process.env.OPENAI_API_KEY || existsSync(join(dataDir, "openai.key")) ? ["openai"] : []),
 ];
 
+const head = await runIn(root)("git", ["rev-parse", "HEAD"]);
 const cfg: WorkerConfig = {
   id: process.env.FIO_WORKER_ID ?? hostname().replace(/\.local$/, ""),
   url,
@@ -92,6 +93,7 @@ const cfg: WorkerConfig = {
   autoProvision: process.env.FIO_AUTO_PROVISION !== "0",
   waitMs: 25_000,
   rules: loadRules(join(root, "skills")),
+  ...(head.code === 0 && head.out ? { commit: head.out } : {}),
 };
 
 const abort = new AbortController();

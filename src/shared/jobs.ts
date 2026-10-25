@@ -162,6 +162,8 @@ export const WorkerClaim = z.object({
   running: z.number().int().min(0).default(0),
   cpus: z.number().int().default(0),
   free_mb: z.number().int().default(0),
+  /** The fio commit the worker runs, when it runs from a checkout. */
+  commit: z.string().optional(),
   /** How long the worker will wait for a job before asking again, in ms. */
   wait_ms: z.number().int().min(0).max(60_000).default(25_000),
 });
