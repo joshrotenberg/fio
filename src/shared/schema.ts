@@ -4,7 +4,7 @@ import { Release } from "./releases.ts";
 
 /** One piece of a message: text, an attachment reference, or tool activity. */
 export const Part = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("text"), text: z.string(), turn_error: z.string().optional() }),
   Attachment,
   z.object({
     type: z.literal("tool_call"),
