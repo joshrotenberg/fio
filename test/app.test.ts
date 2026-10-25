@@ -291,33 +291,6 @@ describe("app", () => {
     expect(github.calls.filter((c) => c.startsWith("dashboard"))).toHaveLength(2);
   });
 
-  it("looks up an issue or PR title for a reference, cached", async () => {
-    const github = new FakeGitHub([repo("fio")], {
-      "/repos/other/lib/issues/41": {
-        number: 41,
-        title: "Old change",
-        html_url: "https://github.com/other/lib/pull/41",
-        state: "closed",
-        pull_request: { merged_at: "2026-10-01T00:00:00Z" },
-      },
-    });
-    const { app } = build({ github });
-    const res = await app.request("/api/ref?repo=other/lib&number=41");
-    expect(await res.json()).toEqual({
-      repo: "other/lib",
-      number: 41,
-      kind: "pull",
-      state: "merged",
-      title: "Old change",
-      url: "https://github.com/other/lib/pull/41",
-    });
-    await app.request("/api/ref?repo=other/lib&number=41");
-    expect(github.calls.filter((c) => c.includes("/issues/41"))).toHaveLength(1);
-    expect((await app.request("/api/ref?repo=other/lib&number=42")).status).toBe(404);
-    expect((await app.request("/api/ref?repo=../x&number=1")).status).toBe(400);
-    expect((await app.request("/api/ref?repo=other/..&number=1")).status).toBe(400);
-  });
-
   it("streams a turn and persists it", async () => {
     const provider = new FakeProvider([
       [call("c1", "repo_dashboard", {}), done("tool_calls")],
@@ -1483,6 +1456,8 @@ describe("GET /api/ref", () => {
   it("refuses a malformed repo and answers 404 for an unknown number", async () => {
     const { app } = build();
     expect((await app.request("/api/ref?repo=nope&number=1")).status).toBe(400);
+    expect((await app.request("/api/ref?repo=../x&number=1")).status).toBe(400);
+    expect((await app.request("/api/ref?repo=other/..&number=1")).status).toBe(400);
     expect((await app.request("/api/ref?repo=josh/fio&number=1")).status).toBe(404);
   });
 });

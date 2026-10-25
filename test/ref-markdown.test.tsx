@@ -1,16 +1,16 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RefLink, RefMarkdown, Refs } from "../src/client/components/Refs.tsx";
+import { Linked, RefLink, RefMarkdown } from "../src/client/components/Refs.tsx";
 
 const html = (md: string) => renderToStaticMarkup(<RefMarkdown>{md}</RefMarkdown>);
 
-describe("Refs", () => {
+describe("Linked", () => {
   it.each([
     "https://github.com/a/b/pull/99#discussion_r123",
     "https://github.com/a/b/pull/99/files",
     "https://github.com/a/b/issues/99?issue=1#issuecomment-123",
   ])("preserves the full destination of %s", (url) => {
-    const out = renderToStaticMarkup(<Refs text={`see ${url} now`} />);
+    const out = renderToStaticMarkup(<Linked text={`see ${url} now`} />);
     expect(out).toContain(`href="${url}"`);
     expect(out).toContain(`>${url}</a> now`);
   });

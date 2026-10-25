@@ -198,8 +198,6 @@ export function Linked({ text, repo }: { text: string; repo?: string }) {
   );
 }
 
-export const Refs = Linked;
-
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
 
 /** Node types whose text is left alone: links already, and code. */
@@ -239,7 +237,7 @@ const components: Components = {
   a: ({ node: _, href, children, ...rest }) => {
     const ref = href ? parseRefUrl(href) : undefined;
     return ref ? (
-      <RefLink to={ref} className="">
+      <RefLink to={ref} className="underline underline-offset-2">
         {children}
       </RefLink>
     ) : (

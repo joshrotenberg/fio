@@ -76,7 +76,7 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
         </div>
       ))}
       {rest.map((w) => (
-        <div key={w.id}>
+        <div key={w.id} title={w.reason}>
           <div className="flex items-center gap-2">
             <span className="w-16 shrink-0 text-muted">{w.status}</span>
             <span className="shrink-0">{ACTION_LABEL[w.action] ?? w.action}</span>
