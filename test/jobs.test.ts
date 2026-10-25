@@ -161,3 +161,79 @@ describe("placement in claim", () => {
     expect(s.claim("box", sprite, 1450)?.id).toBe(iso.id);
   });
 });
+
+describe("worker details", () => {
+  it("derives state and progress, scopes history per worker, and preserves offline observations", () => {
+    const s = store();
+    const worker = { ...mac, details: { name: "Mac", started_at: 100, platform: "darwin arm64" } };
+    const failed = s.enqueue({ project: "josh/fio", kind: "shell", input: {}, needs: {} }, 150);
+    s.claim("mac", worker, 200);
+    s.finish(failed.id, { error: "bad command" }, 300);
+    s.record(
+      { project: "josh/fio", kind: "restart", input: {}, needs: {} },
+      { id: "mac", place: "local" },
+      { error: "update failed" },
+      350,
+    );
+    const running = s.enqueue(
+      { project: "josh/fio", kind: "shell", input: { number: 77 }, needs: {} },
+      400,
+    );
+    s.claim("mac", worker, 500);
+    for (let i = 0; i < 510; i++)
+      s.addEvents(running.id, [{ type: "progress", text: `step ${i}`, data: {} }], 600 + i);
+    s.addEvents(running.id, [{ type: "usage", text: "usage", data: {} }], 1200);
+    // Another worker's many results must not hide this one's history.
+    for (let i = 0; i < 60; i++)
+      s.record(
+        { project: "other", kind: "shell", input: {}, needs: {} },
+        { id: "other", place: "sprite" },
+        { error: "other error" },
+        1500,
+      );
+    const view = s.workerViews(2000)[0];
+    expect(view).toMatchObject({
+      state: "busy",
+      uptime_ms: 1900,
+      recent: { done: 0, failed: 2 },
+      last_failure: { error: "update failed" },
+    });
+    expect(view?.history.map((j) => j.id)).toEqual([view?.restarts[0]?.id, failed.id]);
+    expect(view?.current_jobs[0]).toMatchObject({
+      id: running.id,
+      elapsed_ms: 1500,
+      last_progress: { text: "step 509" },
+    });
+    expect(s.workerViews(100_000)[0]).toMatchObject({
+      state: "offline",
+      uptime_ms: null,
+      details: worker.details,
+    });
+    s.touch("mac", { ...worker, updating: true }, 100_001);
+    expect(s.workerViews(100_002)[0]?.state).toBe("updating");
+    s.cancel(running.id);
+    s.touch("mac", worker, 100_003);
+    expect(s.workerViews(100_004)[0]?.state).toBe("idle");
+  });
+
+  it("persists restart requests, stops placement, and clears them on a changed process start", () => {
+    const db = new DatabaseSync(":memory:");
+    const s = new JobStore(db);
+    expect(() => s.requestRestart("missing", 100)).toThrow("not found");
+    s.touch("old", mac, 100);
+    expect(() => s.requestRestart("old", 101)).toThrow("upgrade");
+    const worker = { ...mac, control_version: 1 as const, details: { started_at: 10 } };
+    s.touch("mac", worker, 100);
+    s.requestRestart("mac", 101);
+    const reopened = new JobStore(db);
+    expect(reopened.restartRequested("mac")).toBe(101);
+    reopened.requestRestart("mac", 102);
+    expect(reopened.restartRequested("mac")).toBe(101);
+    reopened.enqueue({ project: "p", kind: "shell", input: {}, needs: {} }, 100);
+    expect(reopened.claim("mac", worker, 103)).toBeUndefined();
+    expect(reopened.workerViews(104)[0]?.state).toBe("updating");
+    expect(reopened.claim("mac", { ...worker, details: { started_at: 5 } }, 106)).toBeDefined();
+    expect(reopened.restartRequested("mac")).toBeNull();
+    expect(() => reopened.requestRestart("mac", 100_000)).toThrow("offline");
+  });
+});

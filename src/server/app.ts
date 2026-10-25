@@ -543,7 +543,21 @@ export function createApp(store: Store, o: AppOptions) {
 
   // A worker that updated itself records the restart as a finished job, for the Jobs panel.
   app.post("/api/workers/:id/restart", async (c) => {
-    const body = WorkerRestart.safeParse(await c.req.json().catch(() => ({})));
+    const raw = await c.req.json().catch(() => null);
+    if (
+      z
+        .object({ request: z.literal(true) })
+        .strict()
+        .safeParse(raw).success
+    ) {
+      try {
+        o.jobs.requestRestart(c.req.param("id"));
+        return c.json({ requested: true }, 202);
+      } catch (e) {
+        return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
+      }
+    }
+    const body = WorkerRestart.safeParse(raw);
     if (!body.success) return c.json({ error: body.error.message }, 400);
     const id = c.req.param("id");
     const { project, from, to, error } = body.data;
@@ -556,7 +570,10 @@ export function createApp(store: Store, o: AppOptions) {
         ? { error: `update from ${short(from)} to ${short(to)} failed: ${error}` }
         : {
             result: {
-              done: `Worker ${id} updated from ${short(from)} to ${short(to)} and restarted.`,
+              done:
+                from === to
+                  ? `Worker ${id} restarting at ${short(to)} by request.`
+                  : `Worker ${id} updated from ${short(from)} to ${short(to)} and restarted.`,
               next: "",
               blockers: "",
               decisions: "",
@@ -571,7 +588,7 @@ export function createApp(store: Store, o: AppOptions) {
 
   app.get("/api/workers", (c) =>
     c.json({
-      workers: o.jobs.workers(),
+      workers: o.jobs.workerViews(),
       live: o.jobs.liveWorkers().map((w) => w.id),
       sprites: o.sprites?.list() ?? [],
     }),
@@ -747,6 +764,7 @@ export function createApp(store: Store, o: AppOptions) {
     o.jobs.requeueStale(staleMs);
     const first = o.jobs.claim(id, body.data);
     if (first) return c.json({ job: first });
+    if (o.jobs.restartRequested(id) !== null) return c.json({ job: null, restart: true });
     const job = await new Promise<Job | undefined>((resolve) => {
       const timer = setTimeout(() => {
         o.jobs.events.off("job", retry);
@@ -754,7 +772,7 @@ export function createApp(store: Store, o: AppOptions) {
       }, body.data.wait_ms);
       const retry = () => {
         const j = o.jobs.claim(id, body.data);
-        if (j) {
+        if (j || o.jobs.restartRequested(id) !== null) {
           clearTimeout(timer);
           o.jobs.events.off("job", retry);
           resolve(j);
@@ -762,7 +780,7 @@ export function createApp(store: Store, o: AppOptions) {
       };
       o.jobs.events.on("job", retry);
     });
-    return c.json({ job: job ?? null });
+    return c.json({ job: job ?? null, restart: o.jobs.restartRequested(id) !== null });
   });
 
   if (o.distDir) {

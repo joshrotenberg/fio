@@ -1,5 +1,5 @@
 import type { Changes } from "../../shared/changes.ts";
-import type { Job, JobEvent, WorkerInfo } from "../../shared/jobs.ts";
+import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Release } from "../../shared/releases.ts";
 import type { ChatEvent, ChatRequest, Dashboard, Message, Status } from "../../shared/schema.ts";
@@ -107,6 +107,12 @@ export const api = {
       usage: Record<string, number>;
       harnesses: string[];
     }>("/api/jobs?limit=30"),
+  workers: () => req<WorkersView>("/api/workers"),
+  restartWorker: (id: string) =>
+    req<{ requested: boolean }>(
+      `/api/workers/${encodeURIComponent(id)}/restart`,
+      json("POST", { request: true }),
+    ),
   job: (id: string) => req<{ job: Job; events: JobEvent[] }>(`/api/jobs/${id}`),
   answer: (id: string, item: string, answer: string) =>
     req<Job>(`/api/jobs/${id}/answer`, json("POST", { item, answer })),

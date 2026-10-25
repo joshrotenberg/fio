@@ -40,6 +40,14 @@ describe("Checkouts", () => {
     // A second job gets its own worktree; the base is fetched, not recloned.
     const wt2 = await c.worktree("josh/demo", "job-bbbbbbbb-2");
     expect(wt2).not.toBe(wt);
+    const observation = await c.observations();
+    expect(observation.repos).toEqual(["josh/demo"]);
+    expect(observation.worktrees).toEqual([
+      { repo: "josh/demo", job_id: "job-aaaaaaaa-1" },
+      { repo: "josh/demo", job_id: "job-bbbbbbbb-2" },
+    ]);
+    expect(observation.disk_mb).toBeGreaterThanOrEqual(0);
+    expect(await c.observations()).toBe(observation);
     await c.release("josh/demo", "job-aaaaaaaa-1");
     expect(existsSync(wt)).toBe(false);
     expect(git(c.basePath("josh/demo"), "branch", "--list", "job/job-aaaa")).toBe("");
