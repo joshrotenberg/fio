@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import Markdown from "react-markdown";
 import {
   ATTACHMENT_ACCEPT,
   type Attachment,
@@ -35,8 +34,7 @@ import {
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
-import { linkRefsMarkdown } from "../lib/refs.ts";
-import { MarkdownLink, Refs } from "./Refs.tsx";
+import { RefMarkdown, Refs } from "./Refs.tsx";
 import { TagChips } from "./Tags.tsx";
 
 type Activity = {
@@ -414,7 +412,7 @@ export function Chat({
             splitBubbles(draft).map((b, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one draft, in order
               <Bubble key={i} from="assistant">
-                <Markdown components={{ a: MarkdownLink }}>{linkRefsMarkdown(b)}</Markdown>
+                <RefMarkdown>{b}</RefMarkdown>
               </Bubble>
             ))}
           {busy && !draft && activity.length === 0 && (
@@ -645,11 +643,7 @@ function MessageView({
                 : undefined
             }
           >
-            {message.role === "assistant" ? (
-              <Markdown components={{ a: MarkdownLink }}>{linkRefsMarkdown(b)}</Markdown>
-            ) : (
-              <Refs text={b} />
-            )}
+            {message.role === "assistant" ? <RefMarkdown>{b}</RefMarkdown> : <Refs text={b} />}
           </Bubble>,
         );
         first = false;
@@ -800,7 +794,7 @@ export function ContextCard({ context }: { context: ItemContext }) {
     <details className="max-w-full rounded-lg border-l-2 border-line bg-card px-3 py-2 text-xs text-muted">
       <summary className="cursor-pointer break-words">{context.title}</summary>
       <div className="prose-chat mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
-        <Markdown components={{ a: MarkdownLink }}>{linkRefsMarkdown(context.text)}</Markdown>
+        <RefMarkdown>{context.text}</RefMarkdown>
       </div>
     </details>
   );

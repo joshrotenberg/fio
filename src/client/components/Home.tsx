@@ -407,22 +407,36 @@ export function RepoTag({
 }
 
 /**
- * The repo's hue at the lightness that reads at 4.5:1 on a card, for light and dark themes.
- * Yellows and greens need a darker shade than blues to reach the same contrast.
+ * The repo's hue at the lightness that reads at 4.5:1 on its chip, for light and dark themes. The
+ * chip background is the color itself at 12% (light) or 16% (dark) over the card, so the contrast
+ * is measured against that blend. Yellows and greens need a darker shade than blues.
  */
 export function repoColors(repo: string): Record<"--tag" | "--tag-dark", string> {
   let h = 0;
   for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  const light = [...Array(40).keys()].map((i) => 48 - i).find((l) => contrast(h, l, 1) >= 4.6);
+  const light = [...Array(40).keys()]
+    .map((i) => 48 - i)
+    .find((l) => chipContrast(h, l, [255, 255, 255], 0.12) >= 4.6);
   const dark = [...Array(40).keys()]
     .map((i) => 58 + i)
-    .find((l) => contrast(h, l, luminance(0x1c, 0x1d, 0x21)) >= 4.6);
+    .find((l) => chipContrast(h, l, [0x1c, 0x1d, 0x21], 0.16) >= 4.6);
   return { "--tag": `hsl(${h} 65% ${light ?? 25}%)`, "--tag-dark": `hsl(${h} 65% ${dark ?? 80}%)` };
 }
 
-function contrast(h: number, l: number, bg: number): number {
-  const fg = luminance(...hslToRgb(h, 0.65, l / 100));
-  const [a, b] = fg > bg ? [fg, bg] : [bg, fg];
+/** Contrast of a tag color against the card with that color mixed in at `alpha`. */
+export function chipContrast(
+  h: number,
+  l: number,
+  card: [number, number, number],
+  alpha: number,
+): number {
+  const fg = hslToRgb(h, 0.65, l / 100);
+  const bg = fg.map((c, i) => c * alpha + (card[i] as number) * (1 - alpha)) as [
+    number,
+    number,
+    number,
+  ];
+  const [a, b] = [luminance(...fg), luminance(...bg)].sort((x, y) => y - x) as [number, number];
   return (a + 0.05) / (b + 0.05);
 }
 

@@ -1,7 +1,8 @@
 import { type ReactNode, useState } from "react";
+import Markdown from "react-markdown";
 import type { Dashboard } from "../../shared/schema.ts";
 import { api, type RefInfo } from "../lib/api.ts";
-import { refOfUrl, refUrl, splitRefs } from "../lib/refs.ts";
+import { refOfUrl, refUrl, remarkRefs, splitRefs } from "../lib/refs.ts";
 
 /** Titles of issues and PRs seen so far, by `owner/repo#n`, shared by every link. */
 const known = new Map<string, RefInfo | Promise<RefInfo | null>>();
@@ -34,17 +35,21 @@ export function seedRefs(dashboard: Dashboard | null) {
 const refLabel = (i: RefInfo) => `${i.title} (${i.kind === "pr" ? "PR" : "issue"}, ${i.state})`;
 
 /** A link to an issue or PR whose hover shows its title, looked up on first hover if needed. */
-export function RefLink({
-  repo,
-  number,
-  children,
-  className = "",
-}: {
+export function RefLink(props: RefLinkProps) {
+  // Keyed by identity so a link that is re-rendered for another reference starts fresh.
+  return <RefLinkInner key={`${props.repo}#${props.number}`} {...props} />;
+}
+
+type RefLinkProps = {
   repo: string;
   number: number;
+  /** The full destination when it is more than the issue page, such as a comment anchor. */
+  href?: string;
   children: ReactNode;
   className?: string;
-}) {
+};
+
+function RefLinkInner({ repo, number, href, children, className = "" }: RefLinkProps) {
   const key = `${repo}#${number}`;
   const cached = known.get(key);
   const [info, setInfo] = useState<RefInfo | null>(
@@ -66,7 +71,7 @@ export function RefLink({
   };
   return (
     <a
-      href={info?.url ?? refUrl(repo, number)}
+      href={href ?? info?.url ?? refUrl(repo, number)}
       target="_blank"
       rel="noreferrer"
       title={info ? refLabel(info) : key}
@@ -103,7 +108,7 @@ export function MarkdownLink({ href, children }: { href?: string; children?: Rea
   const ref = refOfUrl(href);
   if (ref)
     return (
-      <RefLink repo={ref.repo} number={ref.number}>
+      <RefLink repo={ref.repo} number={ref.number} href={ref.url}>
         {children}
       </RefLink>
     );
@@ -111,5 +116,17 @@ export function MarkdownLink({ href, children }: { href?: string; children?: Rea
     <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-2">
       {children}
     </a>
+  );
+}
+
+const REMARK = [remarkRefs];
+const COMPONENTS = { a: MarkdownLink };
+
+/** Chat Markdown with issue and PR references as links. */
+export function RefMarkdown({ children }: { children: string }) {
+  return (
+    <Markdown remarkPlugins={REMARK} components={COMPONENTS}>
+      {children}
+    </Markdown>
   );
 }
