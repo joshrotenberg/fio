@@ -1,5 +1,6 @@
 import { type Release, releaseText } from "../shared/releases.ts";
-import type { Dashboard } from "../shared/schema.ts";
+import type { Build, Dashboard } from "../shared/schema.ts";
+import { renderBuild } from "./build.ts";
 
 export type SelfContext = {
   /** docs/architecture.md, so the capo knows what it is made of. */
@@ -8,6 +9,8 @@ export type SelfContext = {
   harnesses: string[];
   failed: { id: string; kind: string; project: string; error: string; when: string }[];
   proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
+  /** The commit this capo runs and when it was deployed. */
+  build?: Build | null;
 };
 
 export type Memory = {
@@ -80,6 +83,7 @@ export function renderSelf(s: SelfContext): string {
     "",
     `Job kinds available: ${s.kinds.join(", ") || "none"}. Harnesses live workers can run: ${s.harnesses.join(", ") || "none seen"}.`,
   ];
+  if (s.build) out.push("", renderBuild(s.build));
   if (s.failed.length) {
     out.push("", "Recent failed jobs:");
     for (const f of s.failed)

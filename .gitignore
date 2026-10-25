@@ -9,3 +9,4 @@ snapshots/
 .lsp/
 test-results/
 playwright-report/
+build.json

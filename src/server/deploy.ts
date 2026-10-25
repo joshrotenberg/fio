@@ -54,6 +54,7 @@ export function queueDeploy(
       repo: cfg.repo,
       sprite: cfg.sprite,
       sha: merged.sha,
+      pr: merged.number,
       reason: `${merged.repo}#${merged.number} merged`,
       env: cfg.env,
     },
