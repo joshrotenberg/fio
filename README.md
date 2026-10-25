@@ -54,6 +54,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
   provider configuration and observed calls, and downloads of files under `data/outputs`.
   Both panels fit the phone and desktop dashboard.
+- Workers: the worker count opens an inline section on wide screens and a sheet on phones.
+  It shows identity, state, current jobs and progress, capabilities, checkout usage, and recent
+  results and self-updates. Job links open reports and events. Restart when idle stops new
+  assignments and waits for running work before restarting. The capo reads the same facts
+  with `list_workers`. Older workers show unknown observations and need an upgrade for restart
+  requests.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
@@ -234,6 +240,9 @@ outgrows the context window, a summary of the earlier part is kept as a record a
 the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
 messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
 
+Research as its own kind of work, with one revisable document per question, is designed in
+[docs/research.md](docs/research.md) and not built yet.
+
 Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
 with their relative path, size, update time, and download link. `GET /api/outputs` returns
 `outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
@@ -356,3 +365,29 @@ Mac points at it with `FIO_URL=https://<url> FIO_TOKEN=<token> npm run worker`.
 
 Actions minutes on this private repo are limited, so checks run locally: `lefthook.yml` runs
 `npm run check` and `npm run build` before every push.
+
+## Release pull requests
+
+Generated release PRs have `kind: release` and parsed release metadata in `repo_dashboard`
+and `/api/repos`. fio detects `release-plz-*`, `release-please--*`, and
+`changeset-release/*` branches, and bodies identifying those generators. Ordinary PRs with
+release-bearing changes, including `BREAKING CHANGE:` footers, retain their existing rule.
+`FIO_RELEASE_PRS` accepts a JSON object of per-repo overrides: for example,
+`{"owner/repo":{"branches":["ship/"]},"owner/manual":false}` adds a branch prefix for one
+repo and disables detection for another. Prefixes augment the known tool patterns.
+
+Releases have their own dashboard section and per-repo groups in Repos and Changes. They
+show per-package versions, changelog entries, shipped PRs, CI and semver results, and approved
+PRs waiting to merge. Metadata that cannot be fetched is shown as incomplete. A cheap
+`check_release` job verifies the bump against commits since each package's previous tag,
+changelog coverage of merged PRs, and CI and configured semver checks. Without CI it runs
+the repository's checks. Its verdict is tied to both the head and base commits.
+
+Release PRs receive no code review or conflict-fixing job. Failed checks or conflicts need
+regeneration by the release tool. Release merges always require confirmation, including on
+private repos. The confirmation re-reads the release and refuses a changed head, base, check
+state, or pending-work list. Approved PRs must merge first so the release tool can regenerate
+the release. Superseded release proposals become stale. After a merge made by fio or discovered in Changes, fio records
+that publication is pending, then checks for GitHub releases each minute and notes the
+published versions and tags with links when they appear. Pending publication checks survive
+a restart.

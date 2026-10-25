@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { Checkouts } from "./checkouts.ts";
 import { KINDS } from "./kinds/index.ts";
+import { identity } from "./observations.ts";
 import { installedToolchains } from "./toolchains.ts";
 import { RESTART_CODE, runIn, SelfUpdate } from "./update.ts";
 import { runWorker, type WorkerConfig } from "./worker.ts";
@@ -82,7 +83,8 @@ const cfg: WorkerConfig = {
   id: process.env.FIO_WORKER_ID ?? hostname().replace(/\.local$/, ""),
   url,
   token,
-  place: "local",
+  place: process.env.FIO_WORKER_PLACE === "sprite" ? "sprite" : "local",
+  details: await identity(root),
   dataDir,
   maxJobs: Number(process.env.FIO_WORKER_JOBS ?? 2),
   credentials,
@@ -106,7 +108,6 @@ const updater = updateMinutes > 0 ? await SelfUpdate.start({ run: runIn(root), l
 
 /** The restart, recorded on the capo as a finished job so the Jobs panel shows it. */
 async function recordRestart(to: string, error?: string) {
-  if (!updater) return;
   await fetch(`${url}/api/workers/${encodeURIComponent(cfg.id)}/restart`, {
     method: "POST",
     headers: {
@@ -115,13 +116,14 @@ async function recordRestart(to: string, error?: string) {
     },
     body: JSON.stringify({
       project: process.env.FIO_SELF_REPO ?? "joshrotenberg/fio",
-      from: updater.from,
+      from: updater?.from ?? cfg.details?.commit ?? "unknown",
       to,
       ...(error ? { error } : {}),
     }),
   }).catch((e) => log(`recording the restart: ${e}`));
 }
 
+let restartRequested = false;
 try {
   let n = 0;
   for (;;) {
@@ -132,6 +134,9 @@ try {
         fetch,
         checkouts,
         repos: managedRepos,
+        onRestart: () => {
+          restartRequested = true;
+        },
         installed: async () => [
           ...(await installedToolchains()),
           ...(has("mise", ["--version"]) ? ["mise"] : []),
@@ -148,6 +153,11 @@ try {
       },
       { signal: abort.signal },
     );
+    if (restartRequested && !abort.signal.aborted) {
+      await recordRestart(cfg.details?.commit ?? "unknown");
+      log(`restart requested; exiting ${RESTART_CODE}`);
+      process.exit(RESTART_CODE);
+    }
     const to = updater?.target;
     if (!to || abort.signal.aborted) break;
     try {

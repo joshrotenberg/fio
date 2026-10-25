@@ -1,3 +1,4 @@
+import { releaseTool } from "../shared/releases.ts";
 import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts";
 
 /**
@@ -8,6 +9,8 @@ import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts"
 
 export const ACTIONS = [
   "implement_issue",
+  "check_release",
+  "regenerate_release",
   "check_pr",
   "review_pr",
   "address_review",
@@ -94,6 +97,36 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       reason: "the title or body says it waits on something",
     };
   }
+  if (pull && (pull.kind === "release" || (pull.kind !== "pull" && releaseTool(pull)))) {
+    if (
+      [
+        "resolve_conflicts",
+        "fix_checks",
+        "review_pr",
+        "address_review",
+        "regenerate_release",
+      ].includes(action)
+    )
+      return {
+        verdict: "skip",
+        rule: "release-regenerate",
+        reason: "generated release PR; regenerate it with its release tool",
+      };
+    if (action === "check_release")
+      return {
+        verdict: ctx.failed_attempts ? "ask" : "act",
+        rule: "release-check",
+        reason: "check versions, changelog coverage, CI, and semver",
+      };
+    if (action === "merge_pr")
+      return {
+        verdict: "ask",
+        rule: "release-confirm",
+        reason: "merging publishes a release; confirmation is always required",
+      };
+    if (action === "ready_pr")
+      return { verdict: "act", rule: "release-ready", reason: "release check passed" };
+  }
   if (
     pull?.draft &&
     ![
@@ -116,6 +149,7 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   }
   if (
     RELEASE.test(text) ||
+    /BREAKING[ -]CHANGE\s*:/i.test(text) ||
     (pull && RELEASE_BRANCH.test(pull.branch)) ||
     labels.includes("release")
   ) {

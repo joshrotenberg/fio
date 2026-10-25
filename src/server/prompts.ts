@@ -1,3 +1,4 @@
+import { type Release, releaseText } from "../shared/releases.ts";
 import type { Build, Dashboard } from "../shared/schema.ts";
 import { renderBuild } from "./build.ts";
 
@@ -105,6 +106,7 @@ export function renderDashboard(d: Dashboard): string {
       `- ${r.owner}/${r.name}: ${r.open_issues} open issues, ${r.pulls.length} open PRs, default ${r.default_branch}, pushed ${r.pushed_at}`,
     );
     for (const p of r.pulls) {
+      if (p.release) out.push(`  - kind: release\n${releaseText(p.release)}`);
       out.push(
         `  - PR #${p.number} ${p.title} (${p.branch}${p.draft ? ", draft" : ""}, by ${p.author}, checks ${p.checks}, ${p.mergeable}, review ${p.review}, +${p.additions} -${p.deletions})`,
       );
@@ -127,6 +129,8 @@ export function workPrompt(w: {
   title: string;
   url: string;
   reason: string;
+  sha?: string;
+  release?: Release;
 }): string {
   const ref = `${w.repo}#${w.number} (${w.url}): ${w.title}`;
   const common =
@@ -134,6 +138,8 @@ export function workPrompt(w: {
   switch (w.action) {
     case "implement_issue":
       return `Implement issue ${ref}.\n\n${common} Read the issue with gh. Work on a feature branch, open a draft pull request that references the issue, implement it, run the project's checks, push, and mark the PR ready when the checks pass. If the issue is unclear or too big for one PR, stop and say what you need in the attention field instead of guessing.`;
+    case "check_release":
+      return `Check generated release pull request ${ref}. Expected head: ${w.sha ?? "unknown"}. Expected base: ${w.release?.base_sha ?? "unknown"}. Fail if either no longer matches.\n\n${common} This is a read-only release check, not a code review. Use gh to read the changed manifests, changelogs, CI statuses and check runs including semver checks. Find the previous release tag for EACH package. Inspect EVERY commit and merged PR since that tag. Check that each version bump matches the commits: breaking changes need a minor bump under 0.x and a major bump after 1.0, features a minor bump, fixes a patch. Confirm every merged PR appears in the changelog, matching content or titles when numbers are absent. Confirm CI and configured semver checks pass. When no CI exists, run the repository checks locally; report absent semver checks as not configured. Verify parsed versions against the actual manifest diff. List all PRs that would ship and approved open PRs that would change the release. Re-read head and base at the end. If anything is incomplete, uncertain, failing, or moved, fail and explain what the release tool needs to regenerate. First line of done must be exactly "RELEASE: pass" or "RELEASE: fail", followed by evidence, versions, tags, changelog coverage, CI and semver results. Do not post reviews, edit files, push, fix conflicts, mark ready, or merge.`;
     case "review_pr":
       return `Review pull request ${ref}.\n\n${common} Read the PR, its diff, and its linked issue with gh. Check correctness, tests, and the repo's conventions. Post the review as a comment review with gh (one account cannot approve its own PR; fio records the verdict itself). Then make the first line of your report's done field exactly "VERDICT: approve" when it is ready to merge, or "VERDICT: changes" when it needs work, followed by the summary. Do not merge, do not push to the branch.`;
     case "address_review":

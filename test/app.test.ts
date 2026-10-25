@@ -9,6 +9,7 @@ import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
+import { jobTools } from "../src/server/tools.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import { call, done, FakeGitHub, FakeProvider, repo, text } from "./fakes.ts";
@@ -336,6 +337,53 @@ describe("jobs endpoints", () => {
     expect(again.status).toBe(409);
     const list = await (await app.request("/api/jobs?status=done")).json();
     expect(list.jobs).toHaveLength(1);
+  });
+
+  it("shares worker details with chat, validates metadata, and wakes a poll for restart", async () => {
+    const { app, jobs } = build({ token: "secret" });
+    expect((await app.request("/api/workers")).status).toBe(401);
+    const auth = { Authorization: "Bearer secret" };
+    const request = (path: string, body: unknown) =>
+      app.request(path, {
+        ...post("", body),
+        headers: { ...auth, "Content-Type": "application/json" },
+      });
+    const declaration = {
+      ...claim,
+      control_version: 1,
+      wait_ms: 0,
+      details: {
+        name: "Mac",
+        started_at: Date.now() - 1000,
+        versions: { codex: "codex 1.0", token: "do not expose" },
+        secret: "do not expose",
+      },
+    };
+    await request("/api/workers/mac/claim", declaration);
+    const apiView = await (await app.request("/api/workers", { headers: auth })).json();
+    expect(apiView.workers[0]).toMatchObject({
+      state: "idle",
+      details: { name: "Mac", versions: { codex: "codex 1.0" } },
+    });
+    expect(JSON.stringify(apiView)).not.toContain("do not expose");
+    const tool = jobTools(jobs).find((t) => t.spec.name === "list_workers");
+    if (!tool) throw new Error("list_workers is missing");
+    const chatView = JSON.parse(await tool.run({}));
+    expect(chatView.workers[0]).toMatchObject({
+      ...apiView.workers[0],
+      uptime_ms: expect.any(Number),
+      recent: { ...apiView.workers[0].recent, since: expect.any(Number) },
+    });
+    const waiting = request("/api/workers/mac/claim", { ...declaration, wait_ms: 2000 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await request("/api/workers/mac/restart", { request: true })).status).toBe(202);
+    expect(await (await waiting).json()).toEqual({ job: null, restart: true });
+    expect(jobs.workerViews()[0]?.state).toBe("updating");
+    expect((await request("/api/workers/mac/restart", {})).status).toBe(400);
+    expect((await request("/api/workers/missing/restart", { request: true })).status).toBe(409);
+    expect(
+      (await app.request("/api/workers/mac/restart", post("", { request: true }))).status,
+    ).toBe(401);
   });
 
   it("holds a claim open until a matching job is enqueued", async () => {

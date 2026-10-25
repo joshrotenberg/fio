@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
+import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
 import { createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
@@ -9,6 +10,7 @@ import { deployConfig, queueDeploy } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Providers } from "./providers/index.ts";
+import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
 import { Sprites } from "./sprites.ts";
@@ -46,7 +48,17 @@ const buildInfo = readBuild(root);
 const build = new Deployment(buildInfo, { repo: selfRepo, github });
 // Deploy on merge: a merge to fio's own repo queues a deploy job when FIO_DEPLOY_SPRITE is set.
 const deploy = deployConfig();
-const afterMerge = (merged: { repo: string; number: number; sha: string }) => {
+const publications = new Publications(store.db, github, (text) => {
+  store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
+});
+setInterval(
+  () => void publications.refresh().catch((e) => console.error("publication refresh:", e)),
+  60_000,
+).unref();
+const afterMerge = (merged: { repo: string; number: number; sha: string; release?: Release }) => {
+  void publications
+    .track(merged.repo, merged.number, merged.release)
+    .catch((e) => console.error("release publication:", e));
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
@@ -85,6 +97,7 @@ const app = createApp(store, {
   architecture,
   afterMerge,
   build,
+  publications,
   distDir: existsSync(dist) ? dist : undefined,
 });
 
