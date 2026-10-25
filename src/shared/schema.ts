@@ -199,6 +199,8 @@ export const Status = z.object({
   repos: z.array(z.string()),
   messages: z.number().int(),
   context_tokens: z.number().int(),
+  /** Estimated tokens of conversation the capo sees each turn (FIO_CONTEXT_BUDGET). */
+  context_budget: z.number().int().default(60_000),
   /** Messages covered by the running summary (0 when none yet). */
   summarized: z.number().int().default(0),
   /** The chat turn in progress, if any; a client can attach to it with GET /api/chat/stream. */

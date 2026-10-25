@@ -115,6 +115,15 @@ function setAuthCookie(c: Context, token: string) {
   });
 }
 
+/** Estimated tokens of conversation the capo sees each turn when FIO_CONTEXT_BUDGET is unset. */
+export const DEFAULT_CONTEXT_BUDGET = 60_000;
+
+/** FIO_CONTEXT_BUDGET as a positive token count, or the default when unset or not a number. */
+export function contextBudgetFrom(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Math.floor(Number(env.FIO_CONTEXT_BUDGET));
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_CONTEXT_BUDGET;
+}
+
 export function createApp(store: Store, o: AppOptions) {
   const app = new Hono();
   const publications =
@@ -194,7 +203,7 @@ export function createApp(store: Store, o: AppOptions) {
     ...tagTools(tags),
     ...healthTools(health),
   ];
-  const contextBudget = o.contextBudget ?? 60_000;
+  const contextBudget = o.contextBudget ?? DEFAULT_CONTEXT_BUDGET;
 
   // Everything the capo and the person say is searchable later, as are job reports.
   let lastIndexedMessage = 0;
@@ -374,6 +383,7 @@ export function createApp(store: Store, o: AppOptions) {
       repos: o.repos.list(),
       messages: store.count(),
       context_tokens: store.contextTokens(),
+      context_budget: contextBudget,
       summarized: currentSummary(o.records)?.upTo ?? 0,
       turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
       records: o.records.count(),

@@ -27,7 +27,7 @@ import {
 } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
-import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { ActivityPanels, EnvironmentPanels, formatTokens, Repos, relativeTime } from "./Panels.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
@@ -526,6 +526,10 @@ function HealthLine({
     },
     { text: `${running.length} running, ${queued} queued`, ok: true, kind: "flight" },
     { text: `${failed} failed today`, ok: failed === 0, kind: "failures" },
+    {
+      text: `context ${formatTokens(status.context_tokens)} of ${formatTokens(status.context_budget)}`,
+      ok: true,
+    },
   ];
   return (
     <div className="flex flex-col gap-1">
