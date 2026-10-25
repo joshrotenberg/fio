@@ -28,6 +28,7 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
 
@@ -111,6 +112,7 @@ export function Home({
     };
   }, [selection, expand]);
   const repos = (dashboard?.repos ?? []).map((r) => `${r.owner}/${r.name}`);
+  seedRefs(dashboard);
   const cards = needCards(buildNeeds(jobs, watch, actions));
   const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
   return (
@@ -658,7 +660,7 @@ export function WriteCard({
           <CircleDot size={14} className="text-brand" />
         )
       }
-      title={<Lead text={shortSummary(a.summary)} />}
+      title={<Lead text={shortSummary(a.summary)} repo={repo} />}
       detail={
         failed
           ? `${writeNoun(a.kind)} failed${times(failures)} ${relativeTime(a.resolved_at ?? a.created_at)}: ${errorMessage(a.error)}`
@@ -796,9 +798,9 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
           title={
             <>
               <span className="font-semibold">{ACTION_VERB[w.action] ?? w.action}</span>{" "}
-              <a href={w.url} target="_blank" rel="noreferrer" className="hover:underline">
+              <RefLink repo={w.repo} number={w.number}>
                 #{w.number}
-              </a>{" "}
+              </RefLink>{" "}
               <span className="text-ink/80">{w.title}</span>
             </>
           }
@@ -1087,7 +1089,7 @@ function AttentionRow({
       tags={job.tags}
       onDiscuss={() => onDiscuss(jobContext(job, item))}
       icon={<MessageCircle size={14} className="text-brand" />}
-      title={item.text}
+      title={<Refs text={item.text} repo={job.project} />}
       detail={`${item.kind} from ${job.harness ?? job.kind}, ${relativeTime(job.finished_at ?? job.created_at)}`}
     >
       {options.map((o) => (
@@ -1309,7 +1311,9 @@ function Lately({
           <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
           <RepoTag repo={r.repo} />
           <TagChips tags={r.tags} />
-          <span className="min-w-0 truncate">{r.text}</span>
+          <span className="min-w-0 truncate">
+            <Refs text={r.text} repo={r.repo} />
+          </span>
           <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
         </div>
       ))}
@@ -1392,7 +1396,7 @@ function Item({
         className="line-clamp-2 pl-6 text-[13px] text-muted [overflow-wrap:anywhere] md:text-xs"
         title={detail}
       >
-        {detail}
+        <Refs text={detail} repo={repo} />
       </p>
       {history?.map((h) => (
         <p
@@ -1400,7 +1404,7 @@ function Item({
           className="line-clamp-2 pl-6 text-[13px] text-bad [overflow-wrap:anywhere] md:text-xs"
           title={h}
         >
-          {h}
+          <Refs text={h} repo={repo} />
         </p>
       ))}
       <TagChips tags={tags} />
@@ -1446,13 +1450,13 @@ function Button({
  * A write's summary with its action in bold ("Merge" in "Merge #399: ..."), so cards of
  * different kinds are told apart at a glance, as proposals are by their verb.
  */
-function Lead({ text }: { text: string }) {
+function Lead({ text, repo }: { text: string; repo: string }) {
   const m = text.match(/^(.+?)(?=( #\d|: |$))/);
   const head = m?.[1] ?? text;
   return (
     <>
       <span className="font-semibold">{head}</span>
-      {text.slice(head.length)}
+      <Refs text={text.slice(head.length)} repo={repo} />
     </>
   );
 }
