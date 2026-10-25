@@ -31,6 +31,8 @@ export type WorkerConfig = {
   retryMs?: number;
   /** The work-style rules, prepended to every agent job's instructions. */
   rules: string;
+  /** The fio commit this worker runs, declared on every claim. */
+  commit?: string;
 };
 
 /** What a worker needs from its checkouts; `Checkouts` is the real one, tests fake it. */
@@ -306,6 +308,7 @@ export async function runWorker(
       running: cap.running,
       cpus: cap.cpus,
       free_mb: cap.free_mb,
+      ...(cfg.commit ? { commit: cfg.commit } : {}),
       wait_ms: cap.running >= cfg.maxJobs ? 0 : cfg.waitMs,
     };
     let job: Job | null = null;
