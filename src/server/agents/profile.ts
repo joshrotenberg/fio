@@ -187,7 +187,7 @@ export class ProfileLearner {
 
   /** Queue a seed for a managed repo that has no profile yet. True when one was queued. */
   seed(repo: string, now = Date.now()): boolean {
-    if (!this.repos().includes(repo) || this.profiles.get(repo)) return false;
+    if (!this.repos().includes(repo) || this.profiles.seeded(repo)) return false;
     if (now - (this.seeding.get(repo) ?? -Infinity) < this.retryMs) return false;
     this.seeding.set(repo, now);
     this.queue.push({ kind: "seed", repo });
@@ -222,7 +222,7 @@ export class ProfileLearner {
   }
 
   private async runSeed(repo: string) {
-    if (this.profiles.get(repo)) return;
+    if (this.profiles.seeded(repo)) return;
     const material = await seedMaterial(this.github, repo);
     const { data } = await this.provider.json(
       { system: SEED_SYSTEM, prompt: material, signal: AbortSignal.timeout(120_000) },
@@ -235,7 +235,7 @@ export class ProfileLearner {
       ...data.toolchain.map((line) => ({ section: "Toolchain", line })),
     ];
     // A person may have written one while the seed ran; theirs wins.
-    if (this.profiles.get(repo)) return;
+    if (this.profiles.seeded(repo)) return;
     this.profiles.learn(repo, { add, remove: [] }, { source: "seed" });
     this.profiles.refreshHotFiles(repo);
   }
@@ -244,7 +244,7 @@ export class ProfileLearner {
     const lessons = reportLessons(job);
     if (!lessons) return;
     // A first lesson would otherwise stand in for the seed.
-    if (!this.profiles.get(job.project))
+    if (!this.profiles.seeded(job.project))
       await this.runSeed(job.project).catch((e) =>
         console.error(`profile seed for ${job.project}:`, e instanceof Error ? e.message : e),
       );

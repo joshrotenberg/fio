@@ -207,14 +207,59 @@ export class RepoProfiles {
     const profile = cols("repo_profiles");
     if (!profile.includes("job_id"))
       db.exec("ALTER TABLE repo_profiles ADD COLUMN job_id TEXT NOT NULL DEFAULT ''");
-    if (!profile.includes("hand"))
-      db.exec("ALTER TABLE repo_profiles ADD COLUMN hand TEXT NOT NULL DEFAULT '[]'");
     if (!cols("repo_profile_revisions").includes("job_id"))
       db.exec("ALTER TABLE repo_profile_revisions ADD COLUMN job_id TEXT NOT NULL DEFAULT ''");
+    if (!profile.includes("hand")) {
+      db.exec("ALTER TABLE repo_profiles ADD COLUMN hand TEXT NOT NULL DEFAULT '[]'");
+      this.backfillHand();
+    }
     // Profiles written before the record kind existed join the index once.
     if (records)
       for (const p of this.list())
         if (!records.has(`profile:${p.repo}`)) this.index(p.repo, p.text, p.updated_at);
+  }
+
+  /**
+   * Profiles written before hand lines were tracked: replay each repo's revisions, and take
+   * what every `hand` revision kept or added as the person's, as `write` does for a hand edit.
+   */
+  private backfillHand() {
+    const repos = this.db.prepare("SELECT repo, text, source FROM repo_profiles").all() as {
+      repo: string;
+      text: string;
+      source: string;
+    }[];
+    for (const r of repos) {
+      const revs = this.db
+        .prepare("SELECT text, source FROM repo_profile_revisions WHERE repo = ? ORDER BY id")
+        .all(r.repo) as { text: string; source: string }[];
+      if (!revs.length) revs.push({ text: r.text, source: r.source });
+      let hand: HandLine[] = [];
+      let prev = new Set<string>();
+      for (const rev of revs) {
+        const lines = allLines(parseProfile(rev.text));
+        if (rev.source === "hand") {
+          const kept = new Set(hand.map((h) => norm(h.line)));
+          hand = lines.filter((l) => kept.has(norm(l.line)) || !prev.has(norm(l.line)));
+        }
+        prev = new Set(lines.map((l) => norm(l.line)));
+      }
+      const now = new Set(allLines(parseProfile(r.text)).map((l) => norm(l.line)));
+      hand = hand.filter((h) => now.has(norm(h.line)));
+      if (hand.length)
+        this.db
+          .prepare("UPDATE repo_profiles SET hand = ? WHERE repo = ?")
+          .run(JSON.stringify(hand), r.repo);
+    }
+  }
+
+  /** Whether a seed or a person has given this repo its baseline; learned lines alone do not. */
+  seeded(repo: string): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM repo_profile_revisions WHERE repo = ? AND source IN ('seed', 'hand') LIMIT 1",
+      )
+      .get(repo);
   }
 
   get(repo: string): RepoProfile | undefined {

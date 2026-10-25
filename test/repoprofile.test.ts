@@ -164,7 +164,77 @@ describe("repo profiles", () => {
   });
 });
 
+describe("profile migration", () => {
+  it("keeps lines written by hand under the previous schema", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE repo_profiles (repo TEXT PRIMARY KEY, text TEXT NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE repo_profile_revisions (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL);
+    `);
+    const seed = "## Commands\n- seeded cmd";
+    const edited = "## Commands\n- seeded cmd\n- my cmd";
+    const ins = db.prepare(
+      "INSERT INTO repo_profile_revisions (repo, text, source, at) VALUES (?, ?, ?, ?)",
+    );
+    ins.run("josh/fio", seed, "seed", 1);
+    ins.run("josh/fio", edited, "hand", 2);
+    db.prepare("INSERT INTO repo_profiles VALUES (?, ?, ?, ?)").run("josh/fio", edited, "hand", 2);
+    const profiles = new RepoProfiles(db);
+    expect(profiles.get("josh/fio")?.hand).toEqual([{ section: "Commands", line: "- my cmd" }]);
+    const p = profiles.learn(
+      "josh/fio",
+      { add: [], remove: ["- my cmd", "- seeded cmd"] },
+      { source: "job abc" },
+    );
+    expect(p?.text).toBe("## Commands\n- my cmd");
+  });
+});
+
 describe("profile learner", () => {
+  it("retries the seed after it failed and a learned gotcha made the first profile", async () => {
+    const { profiles } = setup();
+    const gh = new FakeGitHub();
+    gh.setRest("/repos/josh/fio", { default_branch: "main", language: "TypeScript" });
+    const provider = new JsonProvider([
+      new Error("seed failed"),
+      { add: [{ section: "Gotchas", line: "builds need Node 24" }], remove: [] },
+      { commands: ["npm run check"], conventions: [], gotchas: [], toolchain: ["Node 24"] },
+    ]);
+    const json = provider.json.bind(provider);
+    provider.json = async (req, schema) => {
+      const next = provider.answers[0];
+      if (next instanceof Error) {
+        provider.answers.shift();
+        throw next;
+      }
+      return json(req, schema);
+    };
+    const learner = new ProfileLearner({
+      profiles,
+      provider,
+      github: gh,
+      repos: () => ["josh/fio"],
+    });
+    const job = {
+      id: "abcdef12-0000",
+      kind: "claude-code",
+      project: "josh/fio",
+      status: "done",
+      input: {},
+      result: report({ decisions: "Found that builds need Node 24." }),
+    } as unknown as Parameters<typeof learner.observe>[0];
+    expect(learner.observe(job)).toBe(true);
+    await learner.tick();
+    expect(profiles.get("josh/fio")?.text).toBe("## Gotchas\n- builds need Node 24 (job abcdef12)");
+    expect(profiles.seeded("josh/fio")).toBe(false);
+    expect(learner.seed("josh/fio", Date.now() + 2 * 3600_000)).toBe(true);
+    await learner.tick();
+    expect(profiles.seeded("josh/fio")).toBe(true);
+    const text = profiles.get("josh/fio")?.text ?? "";
+    expect(text).toContain("- npm run check");
+    expect(text).toContain("builds need Node 24");
+  });
+
   const github = () => {
     const gh = new FakeGitHub();
     const b64 = (s: string) => Buffer.from(s).toString("base64");
