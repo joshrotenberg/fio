@@ -120,6 +120,23 @@ describe("settings in the watch loop", () => {
     expect(skip).toMatchObject({ number: 6, status: "skipped", rule: "setting-off" });
   });
 
+  it("retires a pending proposal when its setting is switched off", async () => {
+    const { jobs, settings, w } = setup();
+    const state = dash([repo("snodo", { private: false, issues: [issue(5)] })]);
+    const [p] = await w.tick(state, 1000);
+    expect(p?.status).toBe("proposed");
+
+    settings.set("josh/snodo", "implement", "off", { private: false, by: "page" });
+    const touched = await w.tick(state, 2000);
+    expect(touched.map((x) => [x.id === p?.id, x.status])).toEqual([
+      [true, "stale"],
+      [false, "skipped"],
+    ]);
+    expect(touched[1]?.rule).toBe("setting-off");
+    expect(w.proposals()).toEqual([]);
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+  });
+
   it("merges with the repo's method and keeps the branch when deletion is off", async () => {
     const { db, github, settings, w } = setup();
     settings.set("josh/fio", "merge_method", "rebase", { private: true, by: "page" });

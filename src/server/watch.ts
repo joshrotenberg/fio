@@ -486,10 +486,10 @@ export class Watch {
             touched.push(this.retire(w.id, moved(w.sha, sha), now));
             continue;
           }
-          // A proposal the rules now act on or skip (a settings change, a new label) is
-          // decided again below instead of waiting in Needs you.
+          // Re-decide when settings turn a proposal into an act or switch it off.
+          // Transient skips, such as unknown mergeability, keep the existing card.
           const decided = live.get(`${w.repo}|${w.action}|${w.number}`)?.decision;
-          if (decided && decided.verdict !== "ask")
+          if (decided && (decided.verdict === "act" || decided.rule === "setting-off"))
             touched.push(
               this.retire(w.id, `re-decided: ${decided.verdict}, ${decided.reason}`, now),
             );
