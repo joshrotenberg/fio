@@ -48,6 +48,8 @@ export const AttentionItem = z.object({
   kind: z.enum(ATTENTION_KINDS),
   text: z.string(),
   options: z.array(z.string()).default([]),
+  /** The option the job recommends, shown as the primary button. */
+  recommended: z.string().nullable().default(null),
   answer: z.string().nullable().default(null),
 });
 export type AttentionItem = z.infer<typeof AttentionItem>;
@@ -78,6 +80,8 @@ export const JobReport = JobResult.omit({ attention: true, artifacts: true }).ex
         kind: z.enum(ATTENTION_KINDS),
         text: z.string(),
         options: z.array(z.string()).default([]),
+        /** One of the options when the job recommends it, else null. Required for strict schemas. */
+        recommended: z.string().nullable().default(null),
       }),
     )
     .default([]),
