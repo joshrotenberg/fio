@@ -1321,6 +1321,9 @@ function firstLine(s: string | null | undefined): string {
 }
 
 function jobLabel(j: Job): string {
+  const items = j.input.items as { action: string; number: number }[] | undefined;
+  if (j.kind === "lane" && items?.length)
+    return `lane: ${items.map((i) => `${STEP_NOW[i.action] ?? i.action} #${i.number}`).join(", ")}`;
   const verb = STEP_NOW[String(j.input.action)];
   const n = j.input.number;
   if (verb && n) return `${verb} #${n}`;

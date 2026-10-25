@@ -7,6 +7,7 @@ import { type Action, type Decision, decide } from "./decide.ts";
 import { type GitHub, mergePull } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
+import { LANE_BATCH, type Lanes } from "./lanes.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
@@ -333,6 +334,8 @@ export type WatchDeps = {
   actions?: ActionStore;
   /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
   afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
+  /** Repos whose building work goes to a resident lane (#134); all cold without it. */
+  lanes?: Lanes;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -504,7 +507,9 @@ export class Watch {
       if (gate.kind === "refused")
         decision = { verdict: "skip", rule: "mergeable", reason: gate.reason };
     }
-    if (decision.verdict === "act") {
+    const lane = decision.verdict === "act" && Boolean(this.deps.lanes?.resident(repo, c.action));
+    if (lane && !this.laneRoom(repo)) return [];
+    if (decision.verdict === "act" && !lane) {
       const n = limits.active.get(repo) ?? this.activeJobs(repo);
       if (n >= 1) return [];
       // A direct step finishes within the tick and holds no job, so it leaves the slot free.
@@ -560,7 +565,7 @@ export class Watch {
       const more = await this.perform(w, limits);
       return [this.get(w.id) ?? w, ...more];
     }
-    if (w.status === "queued") w.job_id = this.enqueue(w).id;
+    if (w.status === "queued") w.job_id = (lane ? this.enqueueLane(w) : this.enqueue(w)).id;
     this.insert(w);
     return [w];
   }
@@ -877,7 +882,7 @@ export class Watch {
       await this.perform(w, newLimits(), true);
       return this.get(id);
     }
-    const job = this.enqueue(w);
+    const job = this.deps.lanes?.resident(w.repo, w.action) ? this.enqueueLane(w) : this.enqueue(w);
     this.db
       .prepare("UPDATE work SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?")
       .run(job.id, Date.now(), id);
@@ -937,11 +942,51 @@ export class Watch {
       .map(workRow);
   }
 
+  /** Cold jobs queued or running for the repo; a resident lane has its own slot. */
   private activeJobs(repo: string): number {
-    return (
-      this.jobs.list({ project: repo, status: "running" }).length +
-      this.jobs.list({ project: repo, status: "queued" }).length
-    );
+    return [
+      ...this.jobs.list({ project: repo, status: "running" }),
+      ...this.jobs.list({ project: repo, status: "queued" }),
+    ].filter((j) => j.kind !== "lane").length;
+  }
+
+  /** Room in the repo's lane mailbox: no lane job waiting, or one with fewer than a batch. */
+  private laneRoom(repo: string): boolean {
+    const queued = this.jobs.queuedLane(repo);
+    return !queued || ((queued.input.items as unknown[]) ?? []).length < LANE_BATCH;
+  }
+
+  /** The lane item for a piece of work: what the lane's session needs to do it. */
+  private laneItem(w: Work) {
+    return {
+      work_id: w.id,
+      action: w.action,
+      number: w.number,
+      title: w.title,
+      url: w.url,
+      sha: w.sha,
+      prompt: workPrompt(w),
+      decision: { rule: w.rule, reason: w.reason },
+    };
+  }
+
+  /**
+   * Put a piece of work in the repo's lane mailbox: the waiting lane job when it has room,
+   * else a new lane job. The worker's lane drains one job at a time per repo.
+   */
+  private enqueueLane(w: Work) {
+    const item = this.laneItem(w);
+    const queued = this.jobs.queuedLane(w.repo);
+    if (queued && ((queued.input.items as unknown[]) ?? []).length < LANE_BATCH) {
+      const joined = this.jobs.appendLaneItem(queued.id, item);
+      if (joined) return joined;
+    }
+    return this.jobs.enqueue({
+      project: w.repo,
+      kind: "lane",
+      input: { repo: w.repo, items: [item] },
+      needs: { repos: [w.repo], credentials: ["gh"] },
+    });
   }
 
   /** Harnesses a live worker can run; every harness when no worker has been seen, so work still queues. */
