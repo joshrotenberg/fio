@@ -20,7 +20,12 @@ import {
   RetryJob,
   SetLabels,
 } from "./actions.ts";
-import { describeResearch, needsConfirmation, startResearch } from "./agents/research.ts";
+import {
+  activeResearchJob,
+  describeResearch,
+  needsConfirmation,
+  startResearch,
+} from "./agents/research.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { HealthCheck } from "./health.ts";
@@ -1248,6 +1253,11 @@ export function startResearchTool(
         throw new Error(`research ${input.name} exists; ask a follow_up on it instead`);
       if (!input.question && !research.get(input.name ?? ""))
         throw new Error(`no research ${input.name}`);
+      const active = input.name ? activeResearchJob(jobs, input.name) : undefined;
+      if (active)
+        throw new Error(
+          `job ${active.id.slice(0, 8)} is already ${active.status} on ${input.name}`,
+        );
       const a = actions.propose("start_research", input, `${describeResearch(input)} (${why})`);
       onProposal(a.id);
       return {

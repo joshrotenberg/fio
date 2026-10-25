@@ -101,7 +101,9 @@ Result: the standard report, plus an optional `document` field on `JobResult` ho
 revision's Markdown. The field is optional with no default change to other kinds, so existing
 workers stay compatible. A `subagent` job returns it in its JSON. An agent job writes
 `RESEARCH.md` at the worktree root and the worker reads it into `document` before finishing,
-so the write-up never depends on parsing a transcript. When a research job finishes with a
+preferring a new or changed file over the report's `document` field. An unchanged or blank
+file is ignored, and nonblank report text is the fallback. The write-up never depends on
+parsing a transcript. When a research job finishes with a
 `document`, the capo appends the revision; without one, the job report is kept as usual and
 the document is unchanged.
 
@@ -127,6 +129,11 @@ As built (`src/server/agents/research.ts`, `start_research` in `src/server/tools
 | run commands and checks in its own job worktree        | a budget above the default                    |
 | write a revision and update the mirror                 | any GitHub write: issue, comment, branch, PR  |
 | set status `answered` on a new revision                | promotion into a repo (below)                 |
+
+The restriction on committing, pushing, and opening PRs is an instruction in the research
+prompt, not a permission boundary. Agent harnesses also receive general work-style rules
+about code changes; prototype edits must follow the research prompt's scratch-work rules.
+A job stopped at its minutes limit does not publish a partial revision from `RESEARCH.md`.
 
 Reads stay free, matching the rest of fio. A research job never pushes; a prototype worth
 keeping becomes an issue or an `implement` job through the usual proposals. The confirmation

@@ -255,6 +255,19 @@ describe("start_research tool", () => {
     expect(research.get(String(a?.result?.research))?.question).toBe("Does sccache help?");
   });
 
+  it("refuses a prototype card while a job is queued or running on the document", async () => {
+    const { store, research, jobs } = fresh();
+    const actions = new ActionStore(store.db);
+    const proposed: string[] = [];
+    const t = startResearchTool(research, jobs, actions, (id) => proposed.push(id));
+    const { document } = startResearch({ research, jobs }, req({ question: "Q?" }));
+    const input = { name: document.name, follow_up: "Try it", mode: "prototype", repo: "josh/fio" };
+    await expect(t.run(input)).rejects.toThrow(/already queued/);
+    claimAll(jobs);
+    await expect(t.run(input)).rejects.toThrow(/already running/);
+    expect(proposed).toEqual([]);
+  });
+
   it("proposes a bigger budget, and refuses Sprites and unknown names before proposing", async () => {
     const { store, research, jobs } = fresh();
     const actions = new ActionStore(store.db);
@@ -352,15 +365,21 @@ describe("a research job end to end", () => {
       req({ question: "Does it?", mode: "prototype", repo: "josh/fio", harness: "claude-code" }),
     );
 
-  it("falls back to RESEARCH.md when the report's document is blank", async () => {
-    for (const blank of ["", "  \n "]) {
+  it("prefers fresh RESEARCH.md over a blank or placeholder report document", async () => {
+    for (const [reported, previous] of [
+      ["", ""],
+      ["  \n ", ""],
+      ["Written to RESEARCH.md", ""],
+      ["Written to RESEARCH.md", "Old answer"],
+    ]) {
       const { jobs, research, fetch, cfg, dir, checkouts } = app();
+      if (previous) writeFileSync(join(dir, "RESEARCH.md"), previous);
       const agent: JobKind = {
         name: "claude-code",
         needs: () => ({ repos: ["josh/fio"] }),
         async run(_input, ctx) {
           writeFileSync(join(ctx.repoPath("josh/fio"), "RESEARCH.md"), "## Answer\n\nYes.\n");
-          return { ...report({ done: "x" }), document: blank };
+          return { ...report({ done: "x" }), document: reported };
         },
       };
       const { job, document } = protoJob(jobs, research);
@@ -369,6 +388,21 @@ describe("a research job end to end", () => {
       expect(research.get(document.name)).toMatchObject({ revisions: 1 });
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("uses the report document when RESEARCH.md is unchanged", async () => {
+    const { jobs, research, fetch, cfg, dir, checkouts } = app();
+    writeFileSync(join(dir, "RESEARCH.md"), "old text\n");
+    const agent: JobKind = {
+      name: "claude-code",
+      needs: () => ({ repos: ["josh/fio"] }),
+      run: async () => ({ ...report(), document: "## Answer\n\nNew answer.\n" }),
+    };
+    const { job, document } = protoJob(jobs, research);
+    await runWorker(cfg, { kinds: [agent], fetch, checkouts }, { stopWhenIdle: true });
+    expect(jobs.get(job.id)?.result?.document).toBe("## Answer\n\nNew answer.\n");
+    expect(research.get(document.name)).toMatchObject({ revisions: 1 });
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("ignores a RESEARCH.md that was there before the job and was not changed", async () => {
@@ -381,7 +415,7 @@ describe("a research job end to end", () => {
     };
     const { job, document } = protoJob(jobs, research);
     await runWorker(cfg, { kinds: [agent], fetch, checkouts }, { stopWhenIdle: true });
-    expect(jobs.get(job.id)?.result?.document ?? "").toBe("");
+    expect(jobs.get(job.id)?.result?.document).toBeUndefined();
     expect(research.get(document.name)).toMatchObject({ revisions: 0 });
     rmSync(dir, { recursive: true, force: true });
   });

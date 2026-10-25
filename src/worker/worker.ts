@@ -216,11 +216,10 @@ export async function runWorker(
         if (signal.aborted) throw new Error("cancelled");
         const r = JobReport.parse(report);
         // A research job on an agent harness leaves its write-up in the worktree.
-        const document = r.document?.trim()
-          ? r.document
-          : typeof job.input.research === "string"
-            ? await researchFile(paths, before)
-            : undefined;
+        const { document: reportedDocument, ...summary } = r;
+        const fileDocument =
+          typeof job.input.research === "string" ? await researchFile(paths, before) : undefined;
+        const document = fileDocument ?? (reportedDocument.trim() ? reportedDocument : undefined);
         const files = new Set<string>();
         // A kept worktree moves between items, so its diff from the start is not this job's.
         for (const repo of kind.keepWorktree ? [] : used) {
@@ -232,7 +231,7 @@ export async function runWorker(
           }
         }
         return {
-          ...r,
+          ...summary,
           ...(document ? { document } : {}),
           attention: r.attention.map((a, i) => ({
             ...a,

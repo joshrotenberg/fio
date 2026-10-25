@@ -80,7 +80,12 @@ export type JobResult = z.infer<typeof JobResult>;
 /** What a worker reports to a job kind's model: the same fields, no ids. */
 export const JobReport = JobResult.omit({ attention: true, artifacts: true }).extend({
   /** Empty when there is no write-up. Required in the emitted schema, as strict output needs. */
-  document: z.string().default(""),
+  document: z
+    .string()
+    .describe(
+      "A research job's full write-up as Markdown; empty for every other job. Agent research jobs write RESEARCH.md and may leave this empty.",
+    )
+    .default(""),
   attention: z
     .array(
       z.object({
