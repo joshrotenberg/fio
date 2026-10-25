@@ -114,6 +114,9 @@ export async function sweepStale(
     const s = a.targets.map((t) => states.get(t));
     // An item retires only when every target it names is known to be over.
     if (s.some((x) => x === undefined || x === "open")) continue;
+    // A person may have answered while the GitHub lookup was in flight.
+    const current = deps.jobs.get(a.job)?.result?.attention.find((item) => item.id === a.item);
+    if (!current || current.answer !== null) continue;
     const answer = answerFor(s as TargetState[]);
     deps.jobs.answer(a.job, a.item, answer);
     retired.push({

@@ -100,6 +100,40 @@ describe("sweepStale", () => {
     ).toEqual([open.id, unknown.id].sort());
   });
 
+  it.each(["MERGED", "CLOSED"])(
+    "preserves an answer saved while the %s lookup is in flight",
+    async (state) => {
+      const { jobs, actions } = setup();
+      const answered = asked(jobs, { repo: "josh/fio", number: 1 }, "Merge?");
+      const unanswered = asked(jobs, { repo: "josh/fio", number: 2 }, "Ready?");
+      const gh = new StateGitHub({ "josh/fio#1": state, "josh/fio#2": state });
+      const lookup = gh.graphql.bind(gh);
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      gh.graphql = async <T>(query: string): Promise<T> => {
+        await pending;
+        return lookup<T>(query);
+      };
+      const sweep = sweepStale({ github: gh, jobs, actions });
+      jobs.answer(answered.id, "q1", "Keep my response");
+      release();
+      const retired = await sweep;
+      expect(answerOf(jobs, answered.id)).toBe("Keep my response");
+      const automatic = state === "MERGED" ? "(closed: merged)" : "(closed)";
+      expect(answerOf(jobs, unanswered.id)).toBe(automatic);
+      expect(retired).toEqual([
+        {
+          kind: "attention",
+          id: `${unanswered.id}/q1`,
+          target: "josh/fio#2",
+          outcome: automatic,
+        },
+      ]);
+    },
+  );
+
   it("keeps a question that names an open target beside a closed one", async () => {
     const { jobs, actions } = setup();
     const j = asked(jobs, {}, "Merge josh/fio#1 before josh/fio#2?");
