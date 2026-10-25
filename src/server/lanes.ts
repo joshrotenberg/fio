@@ -28,8 +28,14 @@ export type LanePeriod = {
   jobs: number;
   items: number;
   failed_items: number;
+  /** Every token the model read or wrote, cached input included, counted the same for both harnesses. */
   tokens: number;
   tokens_per_item: number | null;
+  /** Tokens not served from cache: fresh input, cache writes, and output. */
+  fresh_tokens: number;
+  fresh_tokens_per_item: number | null;
+  /** Claude jobs recorded before cache reads were (their tokens are undercounted). */
+  jobs_missing_cache: number;
   /** Median minutes from queued to finished, per job. */
   median_minutes: number | null;
   conflict_jobs: number;
@@ -153,7 +159,8 @@ export class Lanes {
     const setting = this.get(repo);
     const resident = setting.mode === "resident" && setting.updated_at > 0;
     const since = resident ? setting.updated_at : now - days * 86_400_000;
-    const length = now - since;
+    // The cold period before is at least `days` long, so a young lane still has a baseline.
+    const length = Math.max(now - since, days * 86_400_000);
     return {
       repo,
       mode: setting.mode,
@@ -184,16 +191,23 @@ export class Lanes {
     let tokens = 0;
     const minutes: number[] = [];
     const usage = this.db.prepare(
-      `SELECT COALESCE(SUM(json_extract(data, '$.input_tokens')), 0)
-            + COALESCE(SUM(json_extract(data, '$.output_tokens')), 0) AS n
-       FROM job_events WHERE job_id = ? AND type = 'usage'`,
+      "SELECT data FROM job_events WHERE job_id = ? AND type = 'usage'",
     );
+    let fresh = 0;
+    let missing = 0;
     for (const j of jobs) {
       const n =
         j.kind === "lane" ? ((JSON.parse(j.input) as { items?: unknown[] }).items?.length ?? 0) : 1;
       items += n;
       if (j.status === "failed") failed += n;
-      tokens += Number((usage.get(j.id) as { n: number } | undefined)?.n ?? 0);
+      let gap = false;
+      for (const row of usage.all(j.id) as { data: string }[]) {
+        const u = tokenCounts(JSON.parse(row.data) as Record<string, unknown>);
+        tokens += u.total;
+        fresh += u.fresh;
+        gap ||= u.missingCache;
+      }
+      if (gap) missing += 1;
       if (j.finished_at) minutes.push((j.finished_at - j.created_at) / 60_000);
     }
     const count = (sql: string) =>
@@ -228,6 +242,9 @@ export class Lanes {
       failed_items: failed,
       tokens,
       tokens_per_item: items ? Math.round(tokens / items) : null,
+      fresh_tokens: fresh,
+      fresh_tokens_per_item: items ? Math.round(fresh / items) : null,
+      jobs_missing_cache: missing,
       median_minutes: median === null ? null : Math.round(median * 10) / 10,
       conflict_jobs,
       merges,
@@ -237,4 +254,28 @@ export class Lanes {
       first_pass_rate: firsts.length ? Math.round((approvals / firsts.length) * 100) / 100 : null,
     };
   }
+}
+
+/**
+ * One usage event as total and fresh tokens. Claude reports cached input apart from
+ * input_tokens (cache_read_input_tokens, cache_creation_input_tokens); Codex counts cached
+ * input inside input_tokens and reports cached_input_tokens as a part of it.
+ */
+export function tokenCounts(d: Record<string, unknown>): {
+  total: number;
+  fresh: number;
+  missingCache: boolean;
+} {
+  const n = (k: string) => Number(d[k] ?? 0) || 0;
+  if (d.provider === "codex") {
+    const input = n("input_tokens");
+    return {
+      total: input + n("output_tokens"),
+      fresh: input - n("cached_input_tokens") + n("output_tokens"),
+      missingCache: false,
+    };
+  }
+  const missingCache = !("cache_read_input_tokens" in d);
+  const fresh = n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
+  return { total: fresh + n("cache_read_input_tokens"), fresh, missingCache };
 }

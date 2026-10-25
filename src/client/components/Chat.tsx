@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import Markdown from "react-markdown";
 import {
   ATTACHMENT_ACCEPT,
   type Attachment,
@@ -35,6 +34,7 @@ import {
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
+import { RefMarkdown, Refs } from "./Refs.tsx";
 import { TagChips } from "./Tags.tsx";
 
 type Activity = {
@@ -412,7 +412,7 @@ export function Chat({
             splitBubbles(draft).map((b, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: bubbles of one draft, in order
               <Bubble key={i} from="assistant">
-                <Markdown>{b}</Markdown>
+                <RefMarkdown>{b}</RefMarkdown>
               </Bubble>
             ))}
           {busy && !draft && activity.length === 0 && (
@@ -643,7 +643,7 @@ function MessageView({
                 : undefined
             }
           >
-            {message.role === "assistant" ? <Markdown>{b}</Markdown> : b}
+            {message.role === "assistant" ? <RefMarkdown>{b}</RefMarkdown> : <Refs text={b} />}
           </Bubble>,
         );
         first = false;
@@ -735,11 +735,11 @@ function Bubble({
 }) {
   const user = from === "user";
   const bubble = user ? (
-    <div className="min-w-0 whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-white">
+    <div className="min-w-0 whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 md:text-[15px] text-white">
       {children}
     </div>
   ) : (
-    <div className="prose-chat min-w-0 rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5">
+    <div className="prose-chat min-w-0 rounded-2xl rounded-bl-md border border-line bg-card px-4 py-2.5 md:text-[15px]">
       {children}
     </div>
   );
@@ -794,7 +794,7 @@ export function ContextCard({ context }: { context: ItemContext }) {
     <details className="max-w-full rounded-lg border-l-2 border-line bg-card px-3 py-2 text-xs text-muted">
       <summary className="cursor-pointer break-words">{context.title}</summary>
       <div className="prose-chat mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
-        <Markdown>{context.text}</Markdown>
+        <RefMarkdown>{context.text}</RefMarkdown>
       </div>
     </details>
   );

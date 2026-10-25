@@ -466,6 +466,42 @@ export function createApp(store: Store, o: AppOptions) {
     }
   });
 
+  // One issue or PR by reference, for the title a link shows on hover. GitHub's issues
+  // endpoint answers for PRs too. Answers are kept ten minutes.
+  const refCache = new Map<string, { at: number; ref: unknown }>();
+  app.get("/api/ref", async (c) => {
+    const q = z
+      .object({
+        repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+        number: z.coerce.number().int().positive(),
+      })
+      .safeParse(c.req.query());
+    if (!q.success) return c.json({ error: q.error.message }, 400);
+    const key = `${q.data.repo}#${q.data.number}`;
+    const hit = refCache.get(key);
+    if (hit && Date.now() - hit.at < 600_000) return c.json(hit.ref);
+    try {
+      const i = await o.github.rest<{
+        title: string;
+        state: string;
+        html_url: string;
+        pull_request?: { merged_at: string | null };
+      }>(`/repos/${q.data.repo}/issues/${q.data.number}`);
+      const ref = {
+        repo: q.data.repo,
+        number: q.data.number,
+        title: i.title,
+        kind: i.pull_request ? "pr" : "issue",
+        state: i.pull_request?.merged_at ? "merged" : i.state,
+        url: i.html_url,
+      };
+      refCache.set(key, { at: Date.now(), ref });
+      return c.json(ref);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 404);
+    }
+  });
+
   app.get("/api/changes", async (c) => {
     captureMessages();
     const snapshot = await o.dashboard.get(c.req.query("refresh") === "1");

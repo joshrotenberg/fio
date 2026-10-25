@@ -209,6 +209,7 @@ export const claudeDriver: Driver = async (t) => {
             input_tokens: e.usage.input_tokens ?? 0,
             output_tokens: e.usage.output_tokens ?? 0,
             cache_read_input_tokens: e.usage.cache_read_input_tokens ?? 0,
+            cache_creation_input_tokens: e.usage.cache_creation_input_tokens ?? 0,
           },
         });
     }
