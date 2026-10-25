@@ -25,6 +25,7 @@ import {
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
+import { TagChips } from "./Tags.tsx";
 
 type Activity = {
   id: string;
@@ -34,6 +35,7 @@ type Activity = {
   error: boolean;
 };
 type Proposal = {
+  tags?: string[];
   id: string;
   kind: string;
   summary: string;
@@ -156,7 +158,14 @@ export function Chat({
             ? p
             : [
                 ...p,
-                { id: e.id, kind: e.kind, summary: e.summary, input: e.input, status: "proposed" },
+                {
+                  id: e.id,
+                  kind: e.kind,
+                  summary: e.summary,
+                  input: e.input,
+                  tags: e.tags,
+                  status: "proposed",
+                },
               ],
         );
         break;
@@ -625,7 +634,12 @@ function MessageView({
       items.push(<ActivityLine key={key} name={p.name} input={p.input} done error={false} />);
     }
   });
-  return <>{items}</>;
+  return (
+    <>
+      {items}
+      <TagChips tags={message.tags} />
+    </>
+  );
 }
 
 function AttachmentView({
@@ -798,6 +812,7 @@ export function ProposalCard({
         {proposal.kind.replaceAll("_", " ")}
       </p>
       <p className="font-medium">{proposal.summary}</p>
+      <TagChips tags={proposal.tags} />
       {body && <p className="mt-1 whitespace-pre-wrap text-muted">{body}</p>}
       {proposal.status === "proposed" ? (
         <div className="mt-2 flex gap-2">

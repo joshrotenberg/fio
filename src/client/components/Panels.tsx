@@ -9,6 +9,7 @@ import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
+import { TagChips } from "./Tags.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
 /** Facts about the running environment and conversation. */
@@ -343,6 +344,7 @@ function Repo({
                         #{p.number} {p.title}
                       </a>
                     </div>
+                    <TagChips tags={p.tags} />
                     {p.release && (
                       <ReleaseDetails release={p.release} repo={`${repo.owner}/${repo.name}`} />
                     )}
@@ -373,6 +375,7 @@ function Repo({
                     #{p.number} {p.title}
                   </span>
                 </a>
+                <TagChips tags={p.tags} />
                 {p.draft && <span className="ml-auto shrink-0 text-muted">draft</span>}
               </div>
             ))}

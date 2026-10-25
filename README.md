@@ -137,7 +137,7 @@ The server keeps its data in `data/` (or `FIO_DATA`):
 
 | File            |                                                                   |
 | --------------- | ----------------------------------------------------------------- |
-| `fio.db`        | the conversation, the repo list, jobs, and records                |
+| `fio.db`        | the conversation, the repo list, jobs, records, and research      |
 | `fio.token`     | the app's own key; with no token, auth is off                     |
 | `github.token`  | GitHub token with repo scope; `gh auth token` is used when absent |
 | `anthropic.key` | Anthropic API key; without it the capo uses `claude -p`           |
@@ -253,22 +253,68 @@ name one option as `recommended`, shown as the primary button.
 
 ## Records and memory
 
-Everything fio keeps is one table with a full-text index: notes and research it writes
-(`write_note`, also saved as Markdown under `data/outputs/notes`), every job's report, the
-conversation's messages, and summaries. The capo searches it as a tool, and before each turn
-the person's message is searched so related records land in the prompt. When the conversation
-outgrows the context window, a summary of the earlier part is kept as a record and shown to
-the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
-messages. The Records panel has a search box; `bb search <words>` and `bb notes` do the same.
+Everything fio keeps is one table with a full-text index: notes it writes (`write_note`, also
+saved as Markdown under `data/outputs/notes`), the current revision of each research document,
+every job's report, the conversation's messages, and summaries. The capo searches it as a tool,
+and before each turn the person's message is searched so related records land in the prompt.
+When the conversation outgrows the context window, a summary of the earlier part is kept as a
+record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20)
+newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
+do the same.
 
-Research as its own kind of work, with one revisable document per question, is designed in
-[docs/research.md](docs/research.md) and not built yet.
+Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
+a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
+`write_note` with `kind: "research"` creates a document, or adds a revision when the name
+exists; the title is the question. Only the current revision is in the records index, so
+search and retrieval see one entry per question. Issue and PR references in a revision join
+its links. `list_research`, `get_research`, `set_research_status`, and `link_research` are
+the capo's tools; `GET /api/research` (with `status`, `project`, and `q`) and
+`GET /api/research/:name` (with every revision) serve the same. Each document is mirrored as
+`data/outputs/research/<name>.md` (a header with the question, status, links, and revision
+list, then the current text) and `data/outputs/research/<name>/<n>.md` per revision. Research
+records written before documents existed become documents with one revision each on startup.
+The research job, the Home view, and promotion are not built yet.
 
-Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note`,
-with their relative path, size, update time, and download link. `GET /api/outputs` returns
-`outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and `download_url`.
-Downloads use the app's existing authentication and cannot follow symlinks or leave that
-directory. An absent directory is an empty list. The panel refreshes with the dashboard.
+Tags share one vocabulary across records, conversation messages, jobs, watch work and proposals,
+pending actions, and mirrored GitHub issues and PRs. Existing rows are indexed on startup once;
+SQLite captures subsequent writes durably. Deterministic tags use namespaces: `repo:owner/name`,
+`kind:research`, `harness:codex`, `tier:cheap`, `model:...`, `label:...`, `file:src/server/tags.ts`,
+and `dir:src/server`. Workers collect changed paths before releasing a job's worktree. Manual
+tags survive automatic updates. Record APIs expose canonical tags; the legacy `records.tags`
+column retains tags supplied by the caller.
+
+A background topic subagent processes one item at a time with the `tag_topics` cheap/low
+profile. It sees the existing vocabulary, including aliases and descriptions, before adding
+new topics. `FIO_TAG_MODEL` overrides the classifier model on the capo's provider. Providers
+with a tier map use its cheap model; OpenAI-compatible and local endpoints otherwise use
+their configured model, so set `FIO_TAG_MODEL` to select a cheaper classifier there. Calls
+have a 30-second timeout and three persisted attempts with backoff. Failures leave writes
+and chat available; `list_tags` reports pending work and errors, and `retry_tagging` retries
+after a provider problem is fixed. A response for an older revision is discarded.
+
+The home filter bar selects tags alongside repo and kind. An item chip opens its tag view:
+canonical description, aliases, weighted neighbors, and stored items grouped by kind. Exact
+queries require every selected tag. Expansion includes items up to three graph hops away,
+ranked by direct tag matches, edge weight, and recency. Co-occurrence weights count distinct
+shared items, and explicit relations such as `elixir` under `beam` add edges in both query
+directions. The graph is computed from current assignments so updates, deletes, and merges
+do not leave stale counts. GitHub mirrors retain items after they leave the dashboard.
+
+The capo has `search_by_tags(tags, expand)`, `list_tags`, `tag_item`, `merge_tags`, `rename_tag`,
+`describe_tag`, and `relate_tags`. Merges retain the old names as aliases; model suggestions
+appear in `list_tags` and do not merge tags automatically. Retrieval before each chat turn
+combines full-text results with graph results for tags or aliases mentioned in the message.
+`GET /api/tags?tags=sprites,elixir&expand=1` returns the vocabulary, neighbors, ranked items,
+and pending/error counts. The `tags` parameter also accepts a JSON array for names containing
+commas. Item keys have the form `record:<id>`, `message:<id>`, `job:<id>`, `work:<id>`,
+`action:<id>`, `issue:owner/name#N`, or `pr:owner/name#N`.
+
+Outputs lists regular files under `data/outputs`, including Markdown saved by `write_note` and
+the research mirror, with their relative path, size, update time, and download link. `GET
+/api/outputs` returns `outputs` and `error`; each file has `path`, `bytes`, `updated_at`, and
+`download_url`. Downloads use the app's existing authentication and cannot follow symlinks or
+leave that directory. An absent directory is an empty list. The panel refreshes with the
+dashboard.
 
 Connectors reads `GET /api/status`. GitHub identity and scopes are cached for one minute;
 `?refresh=1` refreshes them. Scopes are shown as not reported when GitHub omits the OAuth

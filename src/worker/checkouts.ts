@@ -39,6 +39,7 @@ export class Checkouts {
   /** One git operation on a base clone at a time: two jobs fetching at once fight over refs. */
   private observation: WorkerDetails["checkouts"];
   private locks = new Map<string, Promise<unknown>>();
+  private starts = new Map<string, string>();
 
   constructor(o: CheckoutsOptions) {
     this.o = {
@@ -155,7 +156,11 @@ export class Checkouts {
   async worktree(repo: string, jobId: string): Promise<string> {
     const base = await this.base(repo);
     const path = this.worktreePath(repo, jobId);
-    if (existsSync(path)) return path;
+    if (existsSync(path)) {
+      const { stdout } = await exec("git", ["-C", path, "rev-parse", "HEAD"]);
+      this.starts.set(`${repo}:${jobId}`, stdout.trim());
+      return path;
+    }
     mkdirSync(join(path, ".."), { recursive: true });
     const branch = await this.defaultBranch(repo);
     await exec("git", [
@@ -169,12 +174,29 @@ export class Checkouts {
       path,
       `origin/${branch}`,
     ]);
+    const { stdout } = await exec("git", ["-C", path, "rev-parse", "HEAD"]);
+    this.starts.set(`${repo}:${jobId}`, stdout.trim());
     return path;
+  }
+
+  /** Committed, staged, unstaged, and untracked paths, excluding ignored build outputs. */
+  async changedFiles(repo: string, jobId: string): Promise<string[]> {
+    const start = this.starts.get(`${repo}:${jobId}`);
+    if (!start) return [];
+    const path = this.worktreePath(repo, jobId);
+    const [diff, untracked] = await Promise.all([
+      exec("git", ["-C", path, "diff", "--name-only", "-z", start, "--"]),
+      exec("git", ["-C", path, "ls-files", "--others", "--exclude-standard", "-z"]),
+    ]);
+    return [
+      ...new Set([...diff.stdout.split("\0"), ...untracked.stdout.split("\0")].filter(Boolean)),
+    ].sort();
   }
 
   /** The job is over: remove its worktree, or keep it a while when the job failed. */
   async release(repo: string, jobId: string, failed = false, now = Date.now()): Promise<void> {
     const path = this.worktreePath(repo, jobId);
+    this.starts.delete(`${repo}:${jobId}`);
     if (!existsSync(path)) return;
     if (failed) {
       writeFileSync(join(path, KEEP_MARKER), String(now + this.o.keepFailedMs));

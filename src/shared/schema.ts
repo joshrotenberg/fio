@@ -33,6 +33,7 @@ export const ItemContext = z.object({
 export type ItemContext = z.infer<typeof ItemContext>;
 
 export const Message = z.object({
+  tags: z.array(z.string()).optional(),
   id: z.number().int(),
   role: z.enum(ROLES),
   parts: z.array(Part),
@@ -66,7 +67,14 @@ export type ChatEvent =
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; call_id: string; name: string; is_error: boolean; summary: string }
   | { type: "assistant"; message: Message }
-  | { type: "proposal"; id: string; kind: string; summary: string; input: Record<string, unknown> }
+  | {
+      type: "proposal";
+      id: string;
+      kind: string;
+      summary: string;
+      input: Record<string, unknown>;
+      tags?: string[];
+    }
   | { type: "error"; error: string };
 
 export const CHECK_STATES = ["success", "failure", "pending", "none"] as const;
@@ -76,6 +84,8 @@ export const MERGEABLE = ["mergeable", "conflicting", "unknown"] as const;
 export const REVIEW = ["approved", "changes_requested", "review_required", "none"] as const;
 
 export const PullSummary = z.object({
+  tags: z.array(z.string()).optional(),
+
   kind: z.enum(["pull", "release"]).optional(),
   release: Release.optional(),
   base_sha: z.string().optional(),
@@ -102,6 +112,7 @@ export const PullSummary = z.object({
 });
 
 export const IssueSummary = z.object({
+  tags: z.array(z.string()).optional(),
   number: z.number().int(),
   title: z.string(),
   url: z.string(),

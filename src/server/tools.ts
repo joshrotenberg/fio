@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { JOB_EVENT_TYPES, JobInput, Profile } from "../shared/jobs.ts";
+import { ResearchName, ResearchStatus } from "../shared/research.ts";
 import {
   type Action,
   type ActionKind,
@@ -23,6 +24,7 @@ import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
+import type { ResearchStore } from "./research.ts";
 import type { Watch } from "./watch.ts";
 import { encodeRef, writeNote } from "./writes.ts";
 
@@ -1044,19 +1046,39 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
 }
 
 /** fio's own memory: notes and research it writes, and everything it has indexed. */
-export function recordTools(records: RecordStore): Tool[] {
+export function recordTools(records: RecordStore, research: ResearchStore): Tool[] {
   return [
     tool(
       "write_note",
-      "Keep a note or a piece of research: it is indexed for search, shown in the Records panel, and written as a Markdown file downloadable from Outputs. Use it for decisions, findings, and anything the person asks to remember. No confirmation needed.",
+      "Keep a note or a piece of research: it is indexed for search, shown in the Records panel, and written as a Markdown file downloadable from Outputs. Use it for decisions, findings, and anything the person asks to remember. No confirmation needed. With kind research, the title is the question: a new name (from `name`, or derived from the title) creates a research document, and an existing name adds a revision that replaces its current text. Write research as Markdown with the sections Answer, Evidence, Recommendation, Open questions, Sources, in that order, leaving out any with nothing to say.",
       z.object({
         title: z.string().trim().min(1).max(120),
         text: z.string().trim().min(1),
         kind: z.enum(["note", "research"]).default("note"),
+        name: ResearchName.optional().describe(
+          "Research only: the document's name, to add a revision to it or to choose the name of a new one.",
+        ),
         project: z.string().default(""),
         tags: z.array(z.string()).default([]),
       }),
-      async ({ title, text, kind, project, tags }) => {
+      async ({ title, text, kind, name, project, tags }) => {
+        if (kind === "research") {
+          const { document, revision } = research.write({
+            name,
+            question: title,
+            project,
+            text,
+            prompt: title,
+            tags,
+          });
+          return {
+            name: document.name,
+            revision,
+            status: document.status,
+            record_id: document.record_id,
+            file: research.filePath(document.name),
+          };
+        }
         const r = records.add({ kind, title, text, project, tags });
         return { id: r.id, title: r.title, file: records.filePath(r) };
       },
@@ -1112,6 +1134,150 @@ export function recordTools(records: RecordStore): Tool[] {
             tags: r.tags,
             updated_at: new Date(r.updated_at).toISOString(),
           })),
+    ),
+  ];
+}
+
+/** Research documents: one per question, with a status, links, and revisions. */
+export function researchTools(research: ResearchStore): Tool[] {
+  const brief = (d: ReturnType<ResearchStore["list"]>[number]) => ({
+    name: d.name,
+    question: d.question,
+    project: d.project,
+    status: d.status,
+    ...(d.superseded_by ? { superseded_by: d.superseded_by } : {}),
+    links: d.links,
+    revisions: d.revisions,
+    updated_at: new Date(d.updated_at).toISOString(),
+  });
+  return [
+    tool(
+      "list_research",
+      "Research documents, open questions first, then the most recently answered. Filter by status or project, or search the question and current text.",
+      z.object({
+        status: ResearchStatus.optional(),
+        project: z.string().optional(),
+        query: z.string().optional(),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      async ({ status, project, query, limit }) =>
+        research.list({ status, project, q: query, limit }).map(brief),
+    ),
+    tool(
+      "get_research",
+      "One research document by name: its question, status, links, the current revision's text, and the list of revisions. Pass `revision` to read an earlier one.",
+      z.object({ name: z.string(), revision: z.number().int().positive().optional() }),
+      async ({ name, revision }) => {
+        const d = research.get(name);
+        if (!d) throw new Error(`no research ${name}`);
+        const all = research.revisions(name);
+        const shown = revision ? all.find((v) => v.n === revision) : all.at(-1);
+        if (revision && !shown) throw new Error(`research ${name} has no revision ${revision}`);
+        return {
+          ...brief(d),
+          revision: shown?.n ?? null,
+          text: shown?.text ?? "",
+          history: all.map((v) => ({
+            n: v.n,
+            prompt: v.prompt,
+            job_id: v.job_id,
+            created_at: new Date(v.created_at).toISOString(),
+          })),
+          file: research.filePath(name),
+        };
+      },
+    ),
+    tool(
+      "set_research_status",
+      "Reopen a research document (open), mark it answered, or mark it superseded by another document. A new revision already sets answered. No confirmation needed.",
+      z.object({
+        name: z.string(),
+        status: ResearchStatus,
+        superseded_by: z
+          .string()
+          .optional()
+          .describe("Required for superseded: the replacing document's name."),
+      }),
+      async ({ name, status, superseded_by }) =>
+        brief(research.setStatus(name, status, superseded_by ?? "")),
+    ),
+    tool(
+      "link_research",
+      "Add issues or pull requests to a research document's links, as owner/name#N or GitHub URLs. References in a revision's text are linked on their own. No confirmation needed.",
+      z.object({ name: z.string(), links: z.array(z.string()).min(1) }),
+      async ({ name, links }) => brief(research.link(name, links)),
+    ),
+  ];
+}
+
+/** Local vocabulary changes are reversible, like editing a note. */
+export function tagTools(tags: import("./tags.ts").TagStore): Tool[] {
+  const Name = z.string().trim().min(1).max(200);
+  return [
+    tool(
+      "search_by_tags",
+      "Find stored items by canonical tags or aliases. At depth 0 require every tag; at depths 1 to 3 include graph neighbors, with direct matches first. Item keys can be passed to tag_item.",
+      z.object({
+        tags: z.array(Name).min(1).max(12),
+        expand: z.number().int().min(0).max(3).default(0),
+        limit: z.number().int().min(1).max(100).default(30),
+      }),
+      async ({ tags: names, expand, limit }) => tags.search(names, expand, limit),
+    ),
+    tool(
+      "list_tags",
+      "The shared vocabulary: canonical names, aliases, descriptions, counts, and proposed synonym merges. Optionally inspect one tag's graph neighbors.",
+      z.object({ tag: Name.optional() }),
+      async ({ tag }) => ({
+        tags: tags.list(),
+        neighbors: tag ? tags.neighbors(tag) : [],
+        proposed_merges: tags.proposals(),
+        failed_items: tags.failures(),
+        ...tags.status(),
+      }),
+    ),
+    tool(
+      "tag_item",
+      "Add manual tags to a stored item by its stable key (record:, job:, message:, work:, action:, issue: or pr:). Automatic updates preserve these tags.",
+      z.object({ item: z.string().min(1), tags: z.array(Name).min(1).max(30) }),
+      async ({ item, tags: names }) => ({ tags: tags.tagItem(item, names) }),
+    ),
+    tool(
+      "merge_tags",
+      "Merge a source tag into a target, preserving item assignments, aliases, and relations. Old names remain searchable aliases.",
+      z.object({ source: Name, target: Name }),
+      async ({ source, target }) => ({ name: tags.merge(source, target) }),
+    ),
+    tool(
+      "rename_tag",
+      "Rename a canonical tag, retaining the old name as an alias.",
+      z.object({ name: Name, next: Name }),
+      async ({ name, next }) => ({ name: tags.rename(name, next) }),
+    ),
+    tool(
+      "describe_tag",
+      "Create or describe a tag and add synonymous aliases. Distinct existing tags must be merged explicitly.",
+      z.object({
+        name: Name,
+        aliases: z.array(Name).max(20).default([]),
+        description: z.string().max(300).default(""),
+      }),
+      async ({ name, aliases, description }) => ({ name: tags.define(name, aliases, description) }),
+    ),
+    tool(
+      "retry_tagging",
+      "Retry pending topic classification after fixing a provider failure. Optionally restrict to one item key.",
+      z.object({ item: z.string().min(1).optional() }),
+      async ({ item }) => ({ retried: tags.retry(item) }),
+    ),
+    tool(
+      "relate_tags",
+      "Add an explicit graph relation, for example elixir under beam or sprites under fly. Relations expand queries in either direction.",
+      z.object({ from: Name, to: Name, relation: z.string().min(1).max(100) }),
+      async ({ from, to, relation }) => {
+        tags.relate(from, to, relation);
+        return { ok: true };
+      },
     ),
   ];
 }

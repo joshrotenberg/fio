@@ -1,9 +1,18 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
+import type { TagView } from "../../shared/tags.ts";
 import { answerOptions } from "../lib/answers.ts";
 import { type ActionView, AuthError, api, type JobsView, type WatchView } from "../lib/api.ts";
 import { actionContext, jobContext, proposalContext, pullContext } from "../lib/discussion.ts";
@@ -19,6 +28,7 @@ import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
+import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
 
 const WorkersPanel = lazy(() =>
   import("./WorkersPanel.tsx").then((m) => ({ default: m.WorkersPanel })),
@@ -65,133 +75,197 @@ export function Home({
     kind: "all",
     sort: "newest",
   });
+  const parentTags = useContext(TagNavigation);
+  const [localTags, setLocalTags] = useState<string[]>([]);
+  const selected = parentTags?.selected ?? localTags;
+  const select = parentTags?.select ?? setLocalTags;
+  const [tagView, setTagView] = useState<TagView | null>(null);
+  const [tagError, setTagError] = useState<string | null>(null);
+  const [expand, setExpand] = useState(0);
+  const [tagKind, setTagKind] = useState("all");
+  const selection = JSON.stringify(selected);
+  useEffect(() => {
+    let active = true;
+    setTagView(null);
+    setTagError(null);
+    setTagKind("all");
+    const load = () =>
+      api
+        .tags(JSON.parse(selection) as string[], expand)
+        .then((view) => {
+          if (active) {
+            setTagView(view);
+            setTagError(null);
+          }
+        })
+        .catch((e) => {
+          if (e instanceof AuthError) throw e;
+          if (active) setTagError(e instanceof Error ? e.message : String(e));
+        });
+    void load();
+    const timer = setInterval(() => void load(), 15_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [selection, expand]);
   const repos = (dashboard?.repos ?? []).map((r) => `${r.owner}/${r.name}`);
   const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
-      <HealthLine
-        status={status}
-        jobs={jobs}
-        watch={watch}
-        actions={actions}
-        onFilter={(kind) => setFilter({ ...filter, kind })}
-        onWorkers={() => setWorkersOpen(true)}
-        workersOpen={workersOpen}
-      />
-      {workersOpen && (
-        <Suspense fallback={<Muted>Loading workers</Muted>}>
-          <WorkersPanel onClose={closeWorkers} />
-        </Suspense>
-      )}
-      <FilterBar repos={repos} filter={filter} onChange={setFilter} />
-      <NeedsYou
-        jobs={jobs}
-        watch={watch}
-        actions={actions}
-        filter={filter}
-        onChange={onChange}
-        onDiscuss={onDiscuss}
-      />
-      {(filter.kind === "all" || filter.kind === "flight") && (
-        <InFlight
-          dashboard={dashboard}
+    <TagNavigation value={{ selected, select }}>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
+        <HealthLine
+          status={status}
+          actions={actions}
+          onFilter={(kind) => setFilter({ ...filter, kind })}
           jobs={jobs}
           watch={watch}
-          shown={shown}
-          onDiscuss={onDiscuss}
+          onWorkers={() => setWorkersOpen(true)}
+          workersOpen={workersOpen}
         />
-      )}
-      {(filter.kind === "all" || filter.kind === "releases") && (
-        <Section title="Releases">
-          {(dashboard?.repos ?? [])
-            .filter((r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release))
-            .map((r) => (
-              <div key={`${r.owner}/${r.name}`} className="space-y-2">
-                <h3 className="text-sm font-medium">
-                  {r.owner}/{r.name}
-                </h3>
-                {r.pulls
-                  .filter((p) => p.release)
-                  .map((p) => (
-                    <Item
-                      key={p.number}
-                      repo={`${r.owner}/${r.name}`}
-                      icon={<GitMerge size={14} />}
-                      title={
-                        <a
-                          href={p.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="hover:underline"
-                        >
-                          #{p.number} {p.title}
-                        </a>
-                      }
-                      detail={`checks ${p.checks}, ${p.mergeable}`}
-                      onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
-                    >
-                      {p.release && (
-                        <ReleaseDetails
-                          release={p.release}
-                          repo={`${r.owner}/${r.name}`}
-                          check={
-                            watch?.work.find(
-                              (w) => w.repo === `${r.owner}/${r.name}` && w.number === p.number,
-                            )?.release_check
-                          }
-                        />
-                      )}
-                    </Item>
-                  ))}
-              </div>
-            ))}
-          {dashboard &&
-            !dashboard.repos.some(
-              (r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release),
-            ) && <Muted>No pending releases.</Muted>}
-        </Section>
-      )}
-      {filter.kind === "all" && (
-        <Section title="Repos">
-          {dashboard ? (
-            <Repos
-              onDiscuss={onDiscuss}
-              dashboard={{
-                ...dashboard,
-                repos: dashboard.repos.filter((r) => shown(`${r.owner}/${r.name}`)),
-              }}
-            />
-          ) : (
-            <Muted>Loading</Muted>
-          )}
-        </Section>
-      )}
-      {(filter.kind === "all" || filter.kind === "lately") && (
-        <Lately
-          jobs={jobs}
-          actions={actions}
-          since={lastVisit}
-          shown={shown}
-          sort={filter.sort}
-          onDiscuss={onDiscuss}
+        {workersOpen && (
+          <Suspense fallback={<Muted>Loading workers</Muted>}>
+            <WorkersPanel onClose={closeWorkers} />
+          </Suspense>
+        )}
+        <FilterBar
+          repos={repos}
+          filter={filter}
+          onChange={setFilter}
+          tagKinds={
+            selected.length
+              ? [...new Set((tagView?.items ?? []).map((item) => item.kind))].sort()
+              : undefined
+          }
+          tagKind={tagKind}
+          onTagKind={setTagKind}
         />
-      )}
-      {filter.kind === "all" && (
-        <Details>
-          <EnvironmentPanels status={status} />
-          <ActivityPanels
-            status={status}
-            dashboard={dashboard}
-            changes={changes}
-            outputs={outputs ?? null}
-            jobs={jobs}
-            watch={watch}
-            onRefresh={onRefresh}
-            refreshing={refreshing}
+        <TagFilter view={tagView} selected={selected} select={select} />
+        {selected.length ? (
+          <TagResults
+            view={tagView}
+            expand={expand}
+            onExpand={setExpand}
+            error={tagError}
+            items={(tagView?.items ?? []).filter(
+              (item) => shown(item.project) && (tagKind === "all" || item.kind === tagKind),
+            )}
           />
-        </Details>
-      )}
-    </div>
+        ) : (
+          <>
+            <NeedsYou
+              jobs={jobs}
+              watch={watch}
+              actions={actions}
+              filter={filter}
+              onChange={onChange}
+              onDiscuss={onDiscuss}
+            />
+            {(filter.kind === "all" || filter.kind === "flight") && (
+              <InFlight
+                dashboard={dashboard}
+                jobs={jobs}
+                watch={watch}
+                shown={shown}
+                onDiscuss={onDiscuss}
+              />
+            )}
+            {(filter.kind === "all" || filter.kind === "releases") && (
+              <Section title="Releases">
+                {(dashboard?.repos ?? [])
+                  .filter((r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release))
+                  .map((r) => (
+                    <div key={`${r.owner}/${r.name}`} className="space-y-2">
+                      <h3 className="text-sm font-medium">
+                        {r.owner}/{r.name}
+                      </h3>
+                      {r.pulls
+                        .filter((p) => p.release)
+                        .map((p) => (
+                          <Item
+                            key={p.number}
+                            repo={`${r.owner}/${r.name}`}
+                            tags={p.tags}
+                            icon={<GitMerge size={14} />}
+                            title={
+                              <a
+                                href={p.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="hover:underline"
+                              >
+                                #{p.number} {p.title}
+                              </a>
+                            }
+                            detail={`checks ${p.checks}, ${p.mergeable}`}
+                            onDiscuss={() => onDiscuss(pullContext(`${r.owner}/${r.name}`, p))}
+                          >
+                            {p.release && (
+                              <ReleaseDetails
+                                release={p.release}
+                                repo={`${r.owner}/${r.name}`}
+                                check={
+                                  watch?.work.find(
+                                    (w) =>
+                                      w.repo === `${r.owner}/${r.name}` && w.number === p.number,
+                                  )?.release_check
+                                }
+                              />
+                            )}
+                          </Item>
+                        ))}
+                    </div>
+                  ))}
+                {dashboard &&
+                  !dashboard.repos.some(
+                    (r) => shown(`${r.owner}/${r.name}`) && r.pulls.some((p) => p.release),
+                  ) && <Muted>No pending releases.</Muted>}
+              </Section>
+            )}
+            {filter.kind === "all" && (
+              <Section title="Repos">
+                {dashboard ? (
+                  <Repos
+                    onDiscuss={onDiscuss}
+                    dashboard={{
+                      ...dashboard,
+                      repos: dashboard.repos.filter((r) => shown(`${r.owner}/${r.name}`)),
+                    }}
+                  />
+                ) : (
+                  <Muted>Loading</Muted>
+                )}
+              </Section>
+            )}
+            {(filter.kind === "all" || filter.kind === "lately") && (
+              <Lately
+                jobs={jobs}
+                actions={actions}
+                since={lastVisit}
+                shown={shown}
+                sort={filter.sort}
+                onDiscuss={onDiscuss}
+              />
+            )}
+            {filter.kind === "all" && (
+              <Details>
+                <EnvironmentPanels status={status} />
+                <ActivityPanels
+                  status={status}
+                  dashboard={dashboard}
+                  changes={changes}
+                  outputs={outputs ?? null}
+                  jobs={jobs}
+                  watch={watch}
+                  onRefresh={onRefresh}
+                  refreshing={refreshing}
+                />
+              </Details>
+            )}
+          </>
+        )}
+      </div>
+    </TagNavigation>
   );
 }
 
@@ -215,10 +289,16 @@ function FilterBar({
   repos,
   filter,
   onChange,
+  tagKinds,
+  tagKind,
+  onTagKind,
 }: {
   repos: string[];
   filter: Filter;
   onChange: (f: Filter) => void;
+  tagKinds?: string[];
+  tagKind: string;
+  onTagKind: (kind: string) => void;
 }) {
   return (
     <div className="flex flex-col gap-2">
@@ -233,21 +313,29 @@ function FilterBar({
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        {KINDS.map(([k, label]) => (
-          <Chip key={k} on={filter.kind === k} onClick={() => onChange({ ...filter, kind: k })}>
-            {label}
-          </Chip>
-        ))}
-        <select
-          value={filter.sort}
-          onChange={(e) => onChange({ ...filter, sort: e.target.value as Sort })}
-          aria-label="Sort"
-          className="ml-auto rounded-full border border-line bg-paper px-2 py-1 text-xs"
-        >
-          <option value="newest">Newest first</option>
-          <option value="oldest">Oldest first</option>
-          <option value="repo">By repo</option>
-        </select>
+        {tagKinds
+          ? ["all", ...tagKinds].map((kind) => (
+              <Chip key={kind} on={tagKind === kind} onClick={() => onTagKind(kind)}>
+                {kind === "all" ? "All kinds" : kind}
+              </Chip>
+            ))
+          : KINDS.map(([k, label]) => (
+              <Chip key={k} on={filter.kind === k} onClick={() => onChange({ ...filter, kind: k })}>
+                {label}
+              </Chip>
+            ))}
+        {!tagKinds && (
+          <select
+            value={filter.sort}
+            onChange={(e) => onChange({ ...filter, sort: e.target.value as Sort })}
+            aria-label="Sort"
+            className="ml-auto rounded-full border border-line bg-paper px-2 py-1 text-xs"
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="repo">By repo</option>
+          </select>
+        )}
       </div>
     </div>
   );
@@ -500,6 +588,7 @@ export function WriteCard({
   return (
     <Item
       repo={repo}
+      tags={a.tags}
       onDiscuss={onDiscuss ? () => onDiscuss(withHistory(actionContext(a), history)) : undefined}
       icon={
         failed ? (
@@ -649,6 +738,7 @@ function NeedsYou({
       render: (history) => (
         <Item
           repo={w.repo}
+          tags={w.tags}
           onDiscuss={() => onDiscuss(withHistory(proposalContext(w), history))}
           icon={<CircleDot size={14} className="text-accent" />}
           title={
@@ -778,6 +868,7 @@ function NeedsYou({
       render: (history) => (
         <Item
           repo={j.project}
+          tags={j.tags}
           onDiscuss={() => onDiscuss(withHistory(jobContext(j), history))}
           icon={<AlertTriangle size={14} className="text-bad" />}
           title={`${j.kind} failed${g.count > 1 ? ` ${g.count} times` : ""}`}
@@ -881,6 +972,7 @@ function AttentionRow({
   return (
     <Item
       repo={job.project}
+      tags={job.tags}
       onDiscuss={() => onDiscuss(jobContext(job, item))}
       icon={<MessageCircle size={14} className="text-brand" />}
       title={item.text}
@@ -1001,6 +1093,7 @@ function InFlight({
               />
             </ChatAbout>
             <RepoTag repo={repo} />
+            <TagChips tags={pull.tags} />
             <a
               href={pull.url}
               target="_blank"
@@ -1025,6 +1118,7 @@ function InFlight({
             />
           </ChatAbout>
           <RepoTag repo={j.project} />
+          <TagChips tags={j.tags} />
           <span className="min-w-0 truncate">
             <span className="font-mono text-xs">{j.harness ?? j.kind}</span> {jobLabel(j)}
           </span>
@@ -1070,6 +1164,7 @@ function Lately({
             ) : (
               <Check size={14} className="shrink-0 text-ok" />
             ),
+          tags: a.tags,
           context: actionContext(a),
           text: a.summary.replace(/ [\w.-]+\/[\w.-]+#/, " #"),
         })),
@@ -1080,6 +1175,7 @@ function Lately({
           repo: j.project,
           at: j.finished_at ?? j.created_at,
           icon: <Check size={14} className="shrink-0 text-muted" />,
+          tags: j.tags,
           context: jobContext(j),
           text: `${j.harness ?? j.kind}: ${firstLine(j.result?.done ?? "")}`,
         })),
@@ -1093,6 +1189,7 @@ function Lately({
         <div key={r.key} className="flex items-center gap-2 text-sm">
           <ChatAbout onClick={() => onDiscuss(r.context)}>{r.icon}</ChatAbout>
           <RepoTag repo={r.repo} />
+          <TagChips tags={r.tags} />
           <span className="min-w-0 truncate">{r.text}</span>
           <span className="ml-auto shrink-0 text-xs text-muted">{relativeTime(r.at)}</span>
         </div>
@@ -1141,6 +1238,7 @@ function Section({
 
 function Item({
   repo,
+  tags,
   icon,
   title,
   detail,
@@ -1149,6 +1247,7 @@ function Item({
   onDiscuss,
 }: {
   repo: string;
+  tags?: string[];
   icon: ReactNode;
   title: ReactNode;
   detail: string;
@@ -1180,6 +1279,7 @@ function Item({
           {h}
         </p>
       ))}
+      <TagChips tags={tags} />
       {children && <div className="flex flex-wrap items-center gap-1.5 pl-6">{children}</div>}
     </div>
   );
