@@ -182,6 +182,12 @@ export function githubTools(gh: GitHub, dashboard: DashboardCache): Tool[] {
 export function jobTools(jobs: JobStore): Tool[] {
   return [
     tool(
+      "list_workers",
+      "Workers: identity, live state, current jobs and progress, capabilities, checkout usage, recent results and restarts. Missing observations are unknown.",
+      z.object({}),
+      async () => ({ workers: jobs.workerViews(), live: jobs.liveWorkers().map((w) => w.id) }),
+    ),
+    tool(
       "enqueue_job",
       `Put a job on the queue for a worker. Kinds: shell (input: {repo?, command}), agent (input: {repo, prompt}; picks claude-code or codex by round robin), claude-code or codex (the same, on that harness), subagent (input: {prompt, system?}). Needs name what the job must have where it runs: repos, credentials (gh, claude, codex), tools, isolation. profile sets the model tier (cheap, mid, strong) and effort (low, medium, high); the default per action is ${JSON.stringify(PROFILES)}.`,
       JobInput.extend({ profile: Profile.partial().optional() }),

@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, CircleDot, GitMerge, MessageCircle } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
@@ -10,6 +10,10 @@ import { foldFailures, jobKey, writeKey } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+
+const WorkersPanel = lazy(() =>
+  import("./WorkersPanel.tsx").then((m) => ({ default: m.WorkersPanel })),
+);
 
 /**
  * The home screen: what needs the person, what is moving, the repos, what changed lately,
@@ -45,6 +49,8 @@ export function Home({
   /** Open the chat and start a turn with this item snapshot. */
   onDiscuss: (context: ItemContext) => void;
 }) {
+  const [workersOpen, setWorkersOpen] = useState(false);
+  const closeWorkers = useCallback(() => setWorkersOpen(false), []);
   const [filter, setFilter] = useStored<Filter>("fio.filter", {
     repo: "all",
     kind: "all",
@@ -54,7 +60,18 @@ export function Home({
   const shown = (repo: string) => filter.repo === "all" || repo === filter.repo;
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
-      <HealthLine status={status} jobs={jobs} watch={watch} />
+      <HealthLine
+        status={status}
+        jobs={jobs}
+        watch={watch}
+        onWorkers={() => setWorkersOpen(true)}
+        workersOpen={workersOpen}
+      />
+      {workersOpen && (
+        <Suspense fallback={<Muted>Loading workers</Muted>}>
+          <WorkersPanel onClose={closeWorkers} />
+        </Suspense>
+      )}
       <FilterBar repos={repos} filter={filter} onChange={setFilter} />
       <NeedsYou
         jobs={jobs}
@@ -246,10 +263,14 @@ function HealthLine({
   status,
   jobs,
   watch,
+  onWorkers,
+  workersOpen,
 }: {
   status: Status | null;
   jobs: JobsView | null;
   watch: WatchView | null;
+  onWorkers: () => void;
+  workersOpen: boolean;
 }) {
   if (!status || !jobs) return <p className="text-xs text-muted">Loading</p>;
   const live = jobs.workers.filter((w) => jobs.live.includes(w.id));
@@ -268,11 +289,26 @@ function HealthLine({
   ];
   return (
     <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-      {parts.map(([text, ok]) => (
-        <span key={text} className={ok ? "text-muted" : "text-wait"}>
-          {text}
-        </span>
-      ))}
+      {parts.map(([text, ok], index) =>
+        index === 2 ? (
+          <button
+            key="workers"
+            type="button"
+            onClick={(event) => {
+              event.currentTarget.focus();
+              onWorkers();
+            }}
+            aria-expanded={workersOpen}
+            className={`${ok ? "text-muted" : "text-wait"} underline decoration-dotted underline-offset-2`}
+          >
+            {text}
+          </button>
+        ) : (
+          <span key={text} className={ok ? "text-muted" : "text-wait"}>
+            {text}
+          </span>
+        ),
+      )}
     </p>
   );
 }

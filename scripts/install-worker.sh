@@ -23,7 +23,7 @@ if [ -d "$app" ]; then mv "$app" "$home/worker.old"; fi
 mv "$home/worker.new" "$app"
 
 path="$home/.local/bin:$home/.local/share/mise/shims:/.sprite/bin:/usr/local/bin:/usr/bin:/bin"
-env_list="PATH=$path,FIO_URL=$FIO_URL,FIO_DATA=$data,FIO_WORK_DIR=$data/work,FIO_WORKER_JOBS=${FIO_WORKER_JOBS:-2},NODE_NO_WARNINGS=1"
+env_list="PATH=$path,FIO_URL=$FIO_URL,FIO_DATA=$data,FIO_WORK_DIR=$data/work,FIO_WORKER_JOBS=${FIO_WORKER_JOBS:-2},FIO_WORKER_PLACE=sprite,NODE_NO_WARNINGS=1"
 [ -n "${FIO_TOKEN:-}" ] && env_list="$env_list,FIO_TOKEN=$FIO_TOKEN"
 
 sprite-env services delete fio-worker >/dev/null 2>&1 || true

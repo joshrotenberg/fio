@@ -48,6 +48,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 - Connectors and Outputs: dashboard details show GitHub login and reported token scopes,
   provider configuration and observed calls, and downloads of files under `data/outputs`.
   Both panels fit the phone and desktop dashboard.
+- Workers: the worker count opens an inline section on wide screens and a sheet on phones.
+  It shows identity, state, current jobs and progress, capabilities, checkout usage, and recent
+  results and self-updates. Job links open reports and events. Restart when idle stops new
+  assignments and waits for running work before restarting. The capo reads the same facts
+  with `list_workers`. Older workers show unknown observations and need an upgrade for restart
+  requests.
 - Dashboard discussions: an item's leading icon opens chat and starts a turn about it. A
   quoted snapshot keeps the item's context and links in the conversation.
 - Layout: the chat fills a phone, with panels in a sheet. Tablets use one panel column;
