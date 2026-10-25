@@ -22,7 +22,9 @@ const echo: JobKind = {
       blockers: "",
       decisions: "",
       snippet: String(input.what),
-      attention: input.ask ? [{ kind: "approval", text: "ok?", options: ["yes", "no"] }] : [],
+      attention: input.ask
+        ? [{ kind: "approval", text: "ok?", options: ["yes", "no"], recommended: "yes" }]
+        : [],
     };
   },
 };
@@ -98,6 +100,7 @@ describe("runWorker", () => {
     expect(ja?.result?.attention[0]).toMatchObject({
       kind: "approval",
       id: `${a.id.slice(0, 8)}-1`,
+      recommended: "yes",
       answer: null,
     });
     expect(jobs.eventsOf(a.id).map((e) => e.text)).toEqual(["echoing hi"]);

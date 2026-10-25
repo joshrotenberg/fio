@@ -248,7 +248,8 @@ and conflicts mid at medium, marking ready and merging cheap at low, research mi
 to models per harness (claude-code: haiku, sonnet, opus; codex: the configured model with the
 effort setting, or `FIO_CODEX_MODELS="strong=...,mid=...,cheap=..."`). A job's input can
 override the profile, a retry after a failure moves one step up, and the Jobs panel shows it. Every job ends in the same report: done, next, blockers, decisions, snippet,
-and attention items (questions, approvals, choices) answered in the Jobs panel.
+and attention items (questions, approvals, choices) answered in the Jobs panel. An item can
+name one option as `recommended`, shown as the primary button.
 
 ## Records and memory
 

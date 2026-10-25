@@ -39,4 +39,6 @@ These rules apply to every job fio hands to a worker agent, on every harness.
 Every job ends in the same report, and it is the only thing the person reads first:
 `done` (what changed, with links), `next`, `blockers`, `decisions` (choices made and why),
 `snippet` (one line worth showing), and `attention` (questions, approvals, or choices the
-person must answer; empty when none).
+person must answer; empty when none). When an attention item has options and you recommend
+one, set `recommended` to that option, word for word (null otherwise); it is shown as the
+primary button.

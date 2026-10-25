@@ -77,6 +77,7 @@ same shape for every kind:
       "kind": "approval",
       "text": "merge?",
       "options": ["yes", "no"],
+      "recommended": "yes",
       "answer": null
     }
   ],
@@ -86,7 +87,8 @@ same shape for every kind:
 
 Each `attention` item requires an `id`, which should be unique within the job because
 `POST /api/jobs/{job id}/answer` matches items by it. `attention` kinds are `question`,
-`approval`, `choice` and `discuss`. Two conventions ride on `done`: a review job puts
+`approval`, `choice` and `discuss`. `recommended` is optional: one of the options, which the
+dashboard shows as the primary button, first in the row. Two conventions ride on `done`: a review job puts
 `VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
 

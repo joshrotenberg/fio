@@ -231,13 +231,26 @@ export class ActionStore {
     return this.get(id);
   }
 
+  /** Set aside a proposal, or a failed write the person has seen; it stops showing either way. */
   dismiss(id: string): Action | undefined {
     this.db
       .prepare(
-        "UPDATE pending_actions SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status = 'proposed'",
+        "UPDATE pending_actions SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status IN ('proposed', 'failed')",
       )
       .run(Date.now(), id);
     return this.get(id);
+  }
+
+  /**
+   * Propose a failed write again, unchanged, and set the failed one aside. The new proposal
+   * still needs confirming; a write that did not fail is returned as it is.
+   */
+  retry(id: string, now = Date.now()): Action | undefined {
+    const a = this.get(id);
+    if (a?.status !== "failed") return a;
+    const again = this.propose(a.kind as ActionKind, a.input, a.summary, now);
+    this.dismiss(id);
+    return again;
   }
 }
 

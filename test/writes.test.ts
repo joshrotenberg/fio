@@ -80,7 +80,7 @@ describe("dashboard WriteCard", () => {
     expect(html).toContain("Confirm");
   });
 
-  it("keeps a failed write visible with its error and no buttons", () => {
+  it("keeps a failed write visible with its error and a way to dismiss it", () => {
     const html = renderToStaticMarkup(
       createElement(WriteCard, {
         action: {
@@ -91,9 +91,28 @@ describe("dashboard WriteCard", () => {
         },
       }),
     );
-    expect(html).toContain("write failed");
-    expect(html).toContain("403 permission denied");
+    expect(html).toContain("failed, just now: 403 permission denied");
+    expect(html).toContain("Dismiss");
     expect(html).not.toContain("Confirm");
+    expect(html).not.toContain("Try again");
+  });
+
+  it("shows GitHub's message for a failed write, a count, and Try again when it may pass", () => {
+    const html = renderToStaticMarkup(
+      createElement(WriteCard, {
+        action: {
+          ...base,
+          status: "failed",
+          error:
+            'GitHub 502 for POST /repos/josh/fio/issues/3/comments: {"message":"Server Error","documentation_url":"https://docs.github.com/rest"}',
+          resolved_at: Date.now(),
+        },
+        failures: 3,
+      }),
+    );
+    expect(html).toContain("failed 3 times, last just now: GitHub 502: Server Error");
+    expect(html).not.toContain("documentation_url");
+    expect(html).toContain("Try again");
   });
 });
 

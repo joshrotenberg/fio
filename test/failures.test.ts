@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { foldFailures, jobKey, writeKey } from "../src/client/lib/failures.ts";
+import {
+  errorMessage,
+  foldFailures,
+  jobKey,
+  transient,
+  writeKey,
+} from "../src/client/lib/failures.ts";
 
 type X = { id: string; key: string; at: number; ok: boolean };
 const fold = (xs: X[]) => foldFailures(xs, (x) => x);
@@ -41,6 +47,14 @@ describe("keys", () => {
       writeKey("merge_pull_request", { number: 3, repo: "a/b", sha: "y" }),
     );
   });
+  it("treats the watch loop's and the chat's merge of one PR as the same write", () => {
+    expect(writeKey("merge_pr", { repo: "a/b", number: 56, sha: "x" })).toBe(
+      writeKey("merge_pull_request", { repo: "a/b", number: 56, method: "squash", branch: "f" }),
+    );
+    expect(writeKey("merge_pr", { repo: "a/b", number: 56 })).not.toBe(
+      writeKey("merge_pr", { repo: "a/b", number: 57 }),
+    );
+  });
   it("tells two different comments on one issue apart", () => {
     expect(writeKey("comment_on_issue", { repo: "a/b", number: 3, body: "one" })).not.toBe(
       writeKey("comment_on_issue", { repo: "a/b", number: 3, body: "two" }),
@@ -51,5 +65,27 @@ describe("keys", () => {
     expect(jobKey({ ...j, kind: "codex" })).toBe(
       jobKey({ ...j, kind: "claude-code", input: { ...j.input, harness: "claude-code" } }),
     );
+  });
+});
+
+describe("errorMessage", () => {
+  it("keeps GitHub's message and drops the path and JSON", () => {
+    expect(
+      errorMessage(
+        'GitHub 405 for PUT /repos/joshrotenberg/adrs/pulls/399/merge: {"message":"Squash merges are not allowed on this repository.","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}',
+      ),
+    ).toBe("GitHub 405: Squash merges are not allowed on this repository.");
+  });
+  it("falls back to the first line", () => {
+    expect(errorMessage("failed command\nfull error details")).toBe("failed command");
+    expect(errorMessage(null)).toBe("unknown error");
+  });
+});
+
+describe("transient", () => {
+  it("tells retryable failures from refusals", () => {
+    expect(transient("GitHub 502 for POST /x: {}")).toBe(true);
+    expect(transient("fetch failed")).toBe(true);
+    expect(transient("GitHub 405 for PUT /x: {}")).toBe(false);
   });
 });
