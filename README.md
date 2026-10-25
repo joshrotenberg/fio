@@ -357,7 +357,24 @@ ready, then merging. Ready and merge are direct GitHub calls by the capo, re-che
 the last look and recorded as actions, not agent jobs. fio records check results and review
 verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
-approves a proposal. Jobs run with a hermetic context:
+approves a proposal.
+
+Each repo has rules, stored in the `repo_settings` table and changed from the gear beside the
+repo in the Repos section (or `GET`/`PUT`/`DELETE /api/repos/:owner/:name/settings`, or
+`set_repo_setting` from the chat behind a card). Each step (implement, check, review, address
+review, fix checks, resolve conflicts, mark ready, merge) is act, ask, or off. A private repo
+acts on all of them by default, implementing only p1 issues sized small or medium unattended;
+a public repo asks on implement, address, fix, conflicts, and merge. Merge `auto` (the
+private default) turns on GitHub auto-merge when the repo allows it and its base branch
+requires status checks, and otherwise merges directly once checked and approved; fio's own
+repo always merges directly so the deploy follows. The merge method (the repo's allowed one,
+squash first), branch deletion, the harness for agent work, and the large diff threshold (800
+lines) are settings too. Contributor work, changes to CI, secrets, deploy or install files,
+changes to fio's own rules, a step that failed before, and releases ask whatever the settings
+say. A change applies on the next tick, which re-decides proposals it turns into acts or
+skips, and is logged in the Watch panel and as a record.
+
+Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 

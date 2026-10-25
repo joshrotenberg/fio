@@ -325,3 +325,145 @@ describe("blockedByText", () => {
     expect(blockedByText("fix: blocked by nothing", "")).toBe(false);
   });
 });
+
+describe("repo settings", () => {
+  const pub = repo("snodo", { private: false });
+  const unscoped = issue({ labels: [] });
+  const verdicts = (ctx: Partial<DecideContext>, actions: Parameters<typeof decide>[0][]) =>
+    actions.map((a) => {
+      const d = decide(a, { ...base, ...ctx, pull: a === "implement_issue" ? undefined : pull(1) });
+      return [a, d.verdict, d.rule];
+    });
+
+  it("acts on every step of own work on a private repo by default, scoped implement", () => {
+    expect(
+      verdicts({ issue: issue() }, [
+        "implement_issue",
+        "check_pr",
+        "review_pr",
+        "address_review",
+        "fix_checks",
+        "resolve_conflicts",
+        "ready_pr",
+        "merge_pr",
+      ]).map(([, v]) => v),
+    ).toEqual(["act", "act", "act", "act", "act", "act", "act", "act"]);
+    expect(decide("implement_issue", { ...base, issue: unscoped })).toMatchObject({
+      verdict: "ask",
+      rule: "unscoped",
+    });
+  });
+
+  it("asks on a public repo except checks, reviews, and ready", () => {
+    expect(
+      verdicts({ repo: pub, issue: issue() }, [
+        "implement_issue",
+        "check_pr",
+        "review_pr",
+        "address_review",
+        "fix_checks",
+        "resolve_conflicts",
+        "ready_pr",
+        "merge_pr",
+      ]),
+    ).toEqual([
+      ["implement_issue", "ask", "public-repo"],
+      ["check_pr", "act", "default"],
+      ["review_pr", "act", "default"],
+      ["address_review", "ask", "public-repo"],
+      ["fix_checks", "ask", "public-repo"],
+      ["resolve_conflicts", "ask", "public-repo"],
+      ["ready_pr", "act", "default"],
+      ["merge_pr", "ask", "public-repo"],
+    ]);
+  });
+
+  it("lets a public repo act on implement, address, and fix while merge still asks", () => {
+    const settings = { implement: "act", address: "act", fix: "act" } as const;
+    expect(
+      verdicts({ repo: pub, settings, issue: unscoped }, [
+        "implement_issue",
+        "address_review",
+        "fix_checks",
+        "merge_pr",
+      ]),
+    ).toEqual([
+      ["implement_issue", "act", "default"],
+      ["address_review", "act", "default"],
+      ["fix_checks", "act", "default"],
+      ["merge_pr", "ask", "public-repo"],
+    ]);
+  });
+
+  it("asks or skips a private repo's step when set to ask or off", () => {
+    expect(
+      decide("merge_pr", { ...base, settings: { merge: "ask" }, pull: pull(1) }),
+    ).toMatchObject({ verdict: "ask", rule: "setting-ask" });
+    expect(
+      decide("review_pr", { ...base, settings: { review: "off" }, pull: pull(1) }),
+    ).toMatchObject({ verdict: "skip", rule: "setting-off" });
+    expect(
+      decide("implement_issue", { ...base, settings: { implement: "off" }, issue: issue() }),
+    ).toMatchObject({ verdict: "skip", rule: "setting-off" });
+  });
+
+  it("moves the large diff threshold", () => {
+    const big = pull(1, { additions: 900, deletions: 100 });
+    expect(
+      decide("merge_pr", { ...base, settings: { large_diff: 2000 }, pull: big }),
+    ).toMatchObject({ verdict: "act" });
+    expect(
+      decide("merge_pr", { ...base, settings: { large_diff: 100 }, pull: pull(1) }),
+    ).toMatchObject({ verdict: "act" });
+    expect(
+      decide("merge_pr", { ...base, settings: { large_diff: 10 }, pull: pull(1) }),
+    ).toMatchObject({ verdict: "ask", rule: "large-diff" });
+  });
+
+  it.each([
+    [
+      "contributor issue",
+      "implement_issue",
+      { issue: issue({ author: "ann" }) },
+      "contributor-issue",
+    ],
+    ["contributor PR", "merge_pr", { pull: pull(1, { author: "ann" }) }, "contributor-pr"],
+    [
+      "CI text",
+      "fix_checks",
+      { pull: pull(1, { body: "edits .github/workflows/ci.yml" }) },
+      "reach",
+    ],
+    [
+      "CI files",
+      "merge_pr",
+      { pull: pull(1, { files: [".github/workflows/ci.yml"] }) },
+      "reach-files",
+    ],
+    [
+      "fio's own rules",
+      "merge_pr",
+      { self_repo: "josh/fio", pull: pull(1, { files: ["src/server/decide.ts"] }) },
+      "self-rules",
+    ],
+    ["failed before", "fix_checks", { pull: pull(1), failed_attempts: 1 }, "failed-before"],
+    ["release", "merge_pr", { pull: pull(1, { title: "chore: release 1.2.0" }) }, "release"],
+  ] as const)("still asks for %s with every step set to act", (_name, action, extra, rule) => {
+    const settings = {
+      implement: "act",
+      check: "act",
+      review: "act",
+      address: "act",
+      fix: "act",
+      conflicts: "act",
+      ready: "act",
+      merge: "act",
+      large_diff: 1_000_000,
+    } as const;
+    for (const r of [repo("fio"), repo("fio", { private: false })])
+      expect(decide(action, { ...base, repo: r, settings, ...extra })).toMatchObject({
+        verdict: "ask",
+        rule,
+      });
+  });
+});

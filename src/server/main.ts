@@ -16,6 +16,7 @@ import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
 import { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
+import { RepoSettingsStore } from "./settings.ts";
 import { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
@@ -66,8 +67,9 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   const job = queueDeploy(jobs, deploy, merged);
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
-const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const settings = new RepoSettingsStore(store.db, { records });
+const watch = new Watch(store.db, jobs, me, { github, actions, afterMerge, settings });
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),
 });
@@ -102,6 +104,7 @@ const app = createApp(store, {
   github,
   dashboard,
   repos,
+  settings,
   jobs,
   watch,
   actions,

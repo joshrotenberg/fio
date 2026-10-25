@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_EVENT_TYPES, JobInput, Profile } from "../shared/jobs.ts";
 import { ResearchName, ResearchStatus } from "../shared/research.ts";
+import { RepoSettings, SETTING_SPECS } from "../shared/settings.ts";
 import {
   type Action,
   type ActionKind,
@@ -14,6 +15,7 @@ import {
   RepoRef,
   RetryJob,
   SetLabels,
+  SetRepoSetting,
 } from "./actions.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
@@ -25,6 +27,7 @@ import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import type { ResearchStore } from "./research.ts";
+import type { RepoSettingsStore } from "./settings.ts";
 import type { Watch } from "./watch.ts";
 import { encodeRef, writeNote } from "./writes.ts";
 
@@ -798,6 +801,7 @@ export function writeTools(
   repos: RepoList,
   jobs: JobStore,
   onProposal: (id: string) => void,
+  settings?: RepoSettingsStore,
 ): Tool[] {
   const AWAIT =
     "Nothing happens until the person confirms the card in the chat. Say in your text what you proposed and why.";
@@ -912,6 +916,33 @@ export function writeTools(
         return propose("remove_repo", { repo: name }, `Remove ${name} from the repos fio manages`);
       },
     ),
+    ...(settings
+      ? [
+          tool(
+            "set_repo_setting",
+            `Propose changing one of a repo's rules (see get_repo_settings for the keys and choices), or resetting it to the default with null. The next watch tick applies it. ${AWAIT}`,
+            SetRepoSetting.pick({ repo: true, key: true, value: true }),
+            async (input) => {
+              const name = repos.list().find((r) => r.toLowerCase() === input.repo.toLowerCase());
+              if (!name)
+                throw new Error(`${input.repo} is not in the list: ${repos.list().join(", ")}`);
+              if (input.value !== null) {
+                const ok = RepoSettings.shape[input.key].safeParse(input.value);
+                if (!ok.success)
+                  throw new Error(`invalid ${input.key}: ${settingChoices(input.key)}`);
+              }
+              const r = await gh.rest<{ private?: boolean }>(`/repos/${name}`);
+              const isPrivate = r.private === true;
+              const before = settings.resolved(name, isPrivate)[input.key];
+              return propose(
+                "set_repo_setting",
+                { repo: name, key: input.key, value: input.value, private: isPrivate },
+                `Set ${name} ${input.key} from ${before} to ${input.value ?? "the default"}`,
+              );
+            },
+          ),
+        ]
+      : []),
     tool(
       "cancel_job",
       `Propose stopping a queued or running job, by id or a unique prefix. ${AWAIT}`,
@@ -948,6 +979,39 @@ export function writeTools(
           { ...input, id: j.id },
           `Retry ${j.status} job ${j.id.slice(0, 8)}: ${j.kind} on ${j.project}${changes.length ? ` ${changes.join(" ")}` : ""}`,
         );
+      },
+    ),
+  ];
+}
+
+function settingChoices(key: string): string {
+  const spec = SETTING_SPECS.find((s) => s.key === key);
+  return spec?.choices ? spec.choices.map((c) => c.value).join(", ") : "a whole number of lines";
+}
+
+/** A repo's rules as the watch loop applies them, read freely. */
+export function settingsTools(
+  settings: RepoSettingsStore,
+  privateOf: (repo: string) => Promise<boolean>,
+): Tool[] {
+  return [
+    tool(
+      "get_repo_settings",
+      "A repo's rules for the watch loop: for each step act (fio does it), ask (a card in Needs you), or off (never proposed), plus merge method, branch deletion, harness, and the large diff threshold. Shows the current value, the default, and the choices. Contributor work, CI and deploy changes, fio's own rules, failed attempts, and releases always ask.",
+      z.object({ repo: Repo }),
+      async ({ repo }) => {
+        const view = settings.view(repo, await privateOf(repo));
+        return {
+          repo: view.repo,
+          private: view.private,
+          settings: SETTING_SPECS.map((s) => ({
+            key: s.key,
+            label: s.label,
+            value: view.settings[s.key],
+            default: view.defaults[s.key],
+            choices: s.choices?.map((c) => c.value) ?? "lines",
+          })),
+        };
       },
     ),
   ];

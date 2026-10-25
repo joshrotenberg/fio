@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { Profile } from "../shared/jobs.ts";
+import { SETTING_KEYS, type SettingKey } from "../shared/settings.ts";
 
 /**
  * Writes behind confirmation. A tool proposes an action; nothing happens until the person
@@ -77,6 +78,16 @@ export const RetryJob = z.object({
   profile: Profile.partial().optional().describe("Override the model tier, effort, or model."),
 });
 
+export const SetRepoSetting = z.object({
+  repo: Repo,
+  key: z.enum(SETTING_KEYS as [SettingKey, ...SettingKey[]]),
+  value: z
+    .union([z.string(), z.number(), z.null()])
+    .describe("The new value, one of the setting's choices; null resets it to the default."),
+  /** The repo's visibility when proposed, which picks the defaults. */
+  private: z.boolean().default(false),
+});
+
 export const PullRef = z.object({
   repo: z.string(),
   number: z.number().int().positive(),
@@ -94,6 +105,7 @@ export const ACTION_KINDS = {
   remove_repo: RepoRef,
   cancel_job: CancelJob,
   retry_job: RetryJob,
+  set_repo_setting: SetRepoSetting,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;

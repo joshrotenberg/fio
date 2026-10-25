@@ -2,14 +2,23 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
+import { type RepoOverrides, type RepoSettings, resolveSettings } from "../shared/settings.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
-import { type GitHub, mergePull } from "./github.ts";
+import {
+  autoMergeAvailable,
+  autoMergeRefusedAsClean,
+  enableAutoMerge,
+  type GitHub,
+  mergePull,
+  pickMergeMethod,
+} from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
+import type { RepoSettingsStore } from "./settings.ts";
 
 /**
  * The watch loop: repo state in, jobs or proposals out. Each candidate piece of work is
@@ -201,6 +210,8 @@ export function plan(
     harnesses: Harness[];
     /** fio's own repo, owner/name; merges there that change its rules ask. */
     selfRepo?: string;
+    /** A repo's stored rule overrides; none means its defaults. */
+    settingsOf?: (repo: string) => RepoOverrides;
   },
 ): Candidate[] {
   const out: Candidate[] = [];
@@ -216,6 +227,7 @@ export function plan(
       active_jobs: o.activeJobs(full),
       failed_attempts: o.failedAttempts(full, action, n),
       self_repo: o.selfRepo,
+      settings: o.settingsOf?.(full),
       ...extra,
     });
     const releaseKey = (p: RepoStatus["pulls"][number]) => {
@@ -333,6 +345,8 @@ export type WatchDeps = {
   actions?: ActionStore;
   /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
   afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
+  /** Per-repo rules; without it every repo uses the defaults for its visibility. */
+  settings?: RepoSettingsStore;
 };
 
 const DIRECT: Action[] = ["ready_pr", "merge_pr"];
@@ -405,6 +419,7 @@ export class Watch {
       releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
       harnesses: this.harnesses(),
       selfRepo: selfRepo(),
+      settingsOf: (repo) => this.overridesOf(repo),
     });
     this.last = { at: now, candidates, error: d.error };
     this.pulls.clear();
@@ -435,7 +450,7 @@ export class Watch {
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
     const live = new Map(
-      candidates.map((c) => [`${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`, c.sha]),
+      candidates.map((c) => [`${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`, c]),
     );
     // A failed snapshot has no candidates because it has no data, not because the work is over.
     // The dashboard lists only the most recent open items, so an item missing from it may
@@ -447,7 +462,7 @@ export class Watch {
       ]),
     );
     for (const w of d.error ? [] : this.proposals()) {
-      const sha = live.get(`${w.repo}|${w.action}|${w.number}`);
+      const sha = live.get(`${w.repo}|${w.action}|${w.number}`)?.sha;
       if (sha !== undefined) {
         if (w.release) {
           // A release card is pinned to the head and contents it was decided on.
@@ -464,8 +479,17 @@ export class Watch {
             continue;
         } else {
           // A merge is pinned to the head it was decided on; a new head is planned afresh.
-          if (w.action !== "merge_pr" || !w.sha || sha === w.sha) continue;
-          touched.push(this.retire(w.id, moved(w.sha, sha), now));
+          if (w.action === "merge_pr" && w.sha && sha !== w.sha) {
+            touched.push(this.retire(w.id, moved(w.sha, sha), now));
+            continue;
+          }
+          // A proposal the rules now act on or skip (a settings change, a new label) is
+          // decided again below instead of waiting in Needs you.
+          const decided = live.get(`${w.repo}|${w.action}|${w.number}`)?.decision;
+          if (decided && decided.verdict !== "ask")
+            touched.push(
+              this.retire(w.id, `re-decided: ${decided.verdict}, ${decided.reason}`, now),
+            );
           continue;
         }
       } else if (
@@ -504,6 +528,17 @@ export class Watch {
       if (gate.kind === "refused")
         decision = { verdict: "skip", rule: "mergeable", reason: gate.reason };
     }
+    // An auto-merge already turned on for this head: GitHub finishes it.
+    if (
+      c.action === "merge_pr" &&
+      decision.verdict === "act" &&
+      this.db
+        .prepare(
+          "SELECT 1 FROM work WHERE repo = ? AND action = 'merge_pr' AND number = ? AND sha = ? AND status = 'done' LIMIT 1",
+        )
+        .get(repo, c.number, c.sha)
+    )
+      return [];
     if (decision.verdict === "act") {
       const n = limits.active.get(repo) ?? this.activeJobs(repo);
       if (n >= 1) return [];
@@ -607,6 +642,7 @@ export class Watch {
             active_jobs: this.activeJobs(merge.repo),
             failed_attempts: this.count(merge.repo, "resolve_conflicts", merge.number, "failed"),
             self_repo: selfRepo(),
+            settings: this.overridesOf(merge.repo),
           }),
         },
         now,
@@ -695,6 +731,7 @@ export class Watch {
             checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
             releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
             harnesses: this.harnesses(),
+            settingsOf: (repo) => this.overridesOf(repo),
           },
         );
         const candidate = candidates.find((c) => c.number === w.number && c.action === w.action);
@@ -732,10 +769,32 @@ export class Watch {
         const review = this.reviewOf(w.repo, w.number, w.sha);
         if (review?.verdict !== "approve") throw new Error("no approving review of this head");
       }
-      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
-      await gh
-        .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
-        .catch(() => {});
+      const settings = this.settingsOf(w.repo, pr.repo.private);
+      const prefer = settings.merge_method === "auto" ? undefined : settings.merge_method;
+      // Auto: GitHub merges once its required checks pass. Not in fio's own repo, whose deploy
+      // follows a merge fio sees land, and not for a release, which is merged on confirmation.
+      if (
+        settings.merge === "auto" &&
+        !w.release &&
+        w.repo !== selfRepo() &&
+        (await autoMergeAvailable(gh, w.repo, pr.pull.base_branch || pr.repo.default_branch).catch(
+          () => false,
+        ))
+      ) {
+        const method = await pickMergeMethod(gh, w.repo, prefer);
+        try {
+          await enableAutoMerge(gh, { repo: w.repo, number: w.number, sha: w.sha, method });
+          return { merged: false, auto_merge: true, method };
+        } catch (e) {
+          // GitHub refuses auto-merge on a PR that can merge now; merge it directly.
+          if (!autoMergeRefusedAsClean(e)) throw e;
+        }
+      }
+      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha, prefer });
+      if (settings.delete_branch === "on")
+        await gh
+          .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
+          .catch(() => {});
       return { merged: merged.merged, sha: merged.sha, method: merged.method };
     });
     if (done?.status === "done") {
@@ -966,11 +1025,14 @@ export class Watch {
         needs: { repos: [w.repo] },
       });
     }
+    // The lifecycle's choice (a review by the other harness) comes first, then the repo's.
+    const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    const setting = this.settingsOf(w.repo, pr?.repo.private ?? this.privateOf(w.repo)).harness;
     const harness =
       chooseHarness(
         this.harnesses(),
         this.jobs.harnessUsage(monthStart()),
-        w.harness ?? undefined,
+        w.harness ?? (setting === "round-robin" ? undefined : setting),
       ) ?? "claude-code";
     return this.jobs.enqueue({
       project: w.repo,
@@ -987,6 +1049,24 @@ export class Watch {
       },
       needs: { repos: [w.repo], credentials: ["gh", harness === "codex" ? "codex" : "claude"] },
     });
+  }
+
+  private overridesOf(repo: string): RepoOverrides {
+    return this.deps.settings?.overrides(repo) ?? {};
+  }
+
+  private settingsOf(repo: string, isPrivate: boolean): RepoSettings {
+    return resolveSettings(this.overridesOf(repo), isPrivate);
+  }
+
+  /** From the last look; a repo not in it counts as public, whose defaults ask more. */
+  private privateOf(repo: string): boolean {
+    for (const { repo: r } of this.pulls.values())
+      if (`${r.owner}/${r.name}` === repo) return r.private;
+    return (
+      this.last?.candidates.find((c) => `${c.repo.owner}/${c.repo.name}` === repo)?.repo.private ??
+      false
+    );
   }
 
   reviewOf(repo: string, n: number, sha: string): Review | undefined {

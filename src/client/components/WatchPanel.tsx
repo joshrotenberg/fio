@@ -71,6 +71,18 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
           </div>
         </div>
       ))}
+      {(view.settings_changes ?? []).slice(0, 5).map((s) => (
+        <div key={`${s.repo}|${s.key}|${s.at}`} className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-muted">setting</span>
+          <span className="truncate" title={`${relativeTime(s.at)}, from the ${s.by}`}>
+            {s.repo.split("/")[1]}{" "}
+            {s.key === "reset"
+              ? `reset to defaults (${s.from ?? ""})`
+              : `${s.key}: ${s.from} to ${s.to}`}
+          </span>
+          <span className="ml-auto shrink-0 text-muted">{s.by}</span>
+        </div>
+      ))}
       {rest.map((w) => (
         <div key={w.id}>
           <div className="flex items-center gap-2">

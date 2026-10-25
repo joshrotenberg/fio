@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Settings } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Change, Changes } from "../../shared/changes.ts";
 import type { Outputs } from "../../shared/outputs.ts";
@@ -9,6 +9,7 @@ import { ChatAbout } from "./ChatAbout.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { RecordsPanel } from "./RecordsPanel.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
+import { RepoSettings } from "./RepoSettings.tsx";
 import { TagChips } from "./Tags.tsx";
 import { WatchPanel } from "./WatchPanel.tsx";
 
@@ -302,6 +303,7 @@ function Repo({
   onDiscuss?: (context: ItemContext) => void;
 }) {
   const [open, setOpen] = useState(true);
+  const [settings, setSettings] = useState(false);
   const icon = open ? <ChevronDown size={14} /> : <ChevronRight size={14} />;
   return (
     <div>
@@ -310,6 +312,15 @@ function Repo({
         <a href={repo.url} target="_blank" rel="noreferrer" className="font-medium hover:underline">
           {repo.name}
         </a>
+        <button
+          type="button"
+          onClick={() => setSettings(true)}
+          aria-label={`${repo.name} settings`}
+          title="Settings"
+          className="rounded-md p-0.5 text-muted hover:text-ink"
+        >
+          <Settings size={13} />
+        </button>
         <button
           type="button"
           onClick={() => setOpen(!open)}
@@ -322,6 +333,9 @@ function Repo({
           {repo.open_issues === 1 ? "" : "s"}
         </button>
       </div>
+      {settings && (
+        <RepoSettings repo={`${repo.owner}/${repo.name}`} onClose={() => setSettings(false)} />
+      )}
       {open && (
         <div className="ml-4 flex flex-col gap-1 py-1">
           {repo.pulls.length === 0 && <Muted>No open pull requests</Muted>}

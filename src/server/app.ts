@@ -25,6 +25,7 @@ import {
   ReactionRequest,
   type Status,
 } from "../shared/schema.ts";
+import { RepoSettings, SETTING_KEYS, type SettingKey } from "../shared/settings.ts";
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
@@ -45,6 +46,7 @@ import type { RECORD_KINDS, RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
+import { RepoSettingsStore } from "./settings.ts";
 import type { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import {
@@ -55,6 +57,7 @@ import {
   limitResult,
   recordTools,
   researchTools,
+  settingsTools,
   type Tool,
   tagTools,
   watchTools,
@@ -75,6 +78,8 @@ export type AppOptions = {
   dashboard: DashboardCache;
   /** The repos fio manages; the dashboard reads the same list. */
   repos: RepoList;
+  /** Per-repo rules; the watch loop reads the same store. Built on the store's db when absent. */
+  settings?: RepoSettingsStore;
   jobs: JobStore;
   watch: Watch;
   actions: ActionStore;
@@ -182,10 +187,22 @@ export function createApp(store: Store, o: AppOptions) {
       ),
       queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
     });
+  const settings = o.settings ?? new RepoSettingsStore(store.db, { records: o.records });
+  /** From the last dashboard, else GitHub; unknown counts as public, whose defaults ask more. */
+  const privateOf = async (repo: string): Promise<boolean> => {
+    const d = await o.dashboard.get().catch(() => null);
+    const r = d?.repos.find((x) => `${x.owner}/${x.name}`.toLowerCase() === repo.toLowerCase());
+    if (r) return r.private;
+    return o.github
+      .rest<{ private?: boolean }>(`/repos/${repo}`)
+      .then((x) => x.private === true)
+      .catch(() => false);
+  };
   const readTools = [
     ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
     ...watchTools(o.watch, o.dashboard),
+    ...settingsTools(settings, privateOf),
     ...recordTools(o.records, research),
     ...researchTools(research),
     ...tagTools(tags),
@@ -288,7 +305,7 @@ export function createApp(store: Store, o: AppOptions) {
    */
   const confirmAction = async (id: string, note = true): Promise<Action | undefined> => {
     const a = await o.actions.confirm(id, (action) =>
-      performWrite(o.github, action, o.repos, o.jobs),
+      performWrite(o.github, action, o.repos, o.jobs, settings),
     );
     if (!a) return undefined;
     // The conversation records what happened, so every device sees it.
@@ -542,19 +559,26 @@ export function createApp(store: Store, o: AppOptions) {
     const proposed = new Set<string>();
     const tools = [
       ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
-        proposed.add(id);
-        const a = o.actions.get(id);
-        if (a)
-          emit({
-            type: "proposal",
-            id: a.id,
-            kind: a.kind,
-            summary: a.summary,
-            input: a.input,
-            tags: tagged("action", a).tags,
-          });
-      }),
+      ...writeTools(
+        o.actions,
+        o.github,
+        o.repos,
+        o.jobs,
+        (id) => {
+          proposed.add(id);
+          const a = o.actions.get(id);
+          if (a)
+            emit({
+              type: "proposal",
+              id: a.id,
+              kind: a.kind,
+              summary: a.summary,
+              input: a.input,
+              tags: tagged("action", a).tags,
+            });
+        },
+        settings,
+      ),
       ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
     const maxCalls = nativeCallBudget();
@@ -946,6 +970,7 @@ export function createApp(store: Store, o: AppOptions) {
         }
       : null,
     work: o.watch.list().map((w) => tagged("work", w)),
+    settings_changes: settings.changes(10),
   });
 
   app.get("/api/watch", (c) => c.json(watchView()));
@@ -956,6 +981,45 @@ export function createApp(store: Store, o: AppOptions) {
     const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d);
     if (c.req.query("dry") === "1") o.watch.preview(d);
     return c.json({ touched, ...watchView() });
+  });
+
+  // --- per-repo rules: read and changed from the settings page, saved at once ---
+
+  const repoName = (c: Context) => {
+    const full = `${c.req.param("owner")}/${c.req.param("name")}`;
+    return o.repos.list().find((r) => r.toLowerCase() === full.toLowerCase());
+  };
+
+  app.get("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    return c.json(settings.view(repo, await privateOf(repo)));
+  });
+
+  // {key, value}; a null value resets that key to the default.
+  app.put("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    const body = z
+      .object({
+        key: z.enum(SETTING_KEYS as [SettingKey, ...SettingKey[]]),
+        value: z.union([z.string(), z.number(), z.null()]),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const { key, value } = body.data;
+    if (value !== null && !RepoSettings.shape[key].safeParse(value).success)
+      return c.json({ error: `invalid value for ${key}` }, 400);
+    const isPrivate = await privateOf(repo);
+    settings.set(repo, key, value as never, { private: isPrivate, by: "page" });
+    return c.json(settings.view(repo, isPrivate));
+  });
+
+  app.delete("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    settings.reset(repo, "page");
+    return c.json(settings.view(repo, await privateOf(repo)));
   });
 
   app.post("/api/work/:id/approve", async (c) => {

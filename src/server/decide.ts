@@ -1,10 +1,12 @@
 import { releaseTool } from "../shared/releases.ts";
 import type { IssueSummary, PullSummary, RepoStatus } from "../shared/schema.ts";
+import { type RepoOverrides, resolveSettings, type SettingKey } from "../shared/settings.ts";
 
 /**
  * Whether a piece of repo work runs on its own, asks first, or is left alone. Pure, so the
  * rules are a table that tests can read. The reason lands in the job's decisions field and
- * on the proposal card, so a rule that annoys can be found and changed.
+ * on the proposal card, so a rule that annoys can be found and changed. The repo's settings
+ * turn steps off, make them ask, or let them act; the fixed rules ask whatever they say.
  */
 
 export const ACTIONS = [
@@ -37,6 +39,20 @@ export type DecideContext = {
   failed_attempts: number;
   /** fio's own repo, owner/name. A merge there that changes how fio decides or deploys asks. */
   self_repo?: string;
+  /** The repo's stored overrides; the defaults for its visibility fill the rest. */
+  settings?: RepoOverrides;
+};
+
+/** The setting behind each step the person can change; release steps have none. */
+export const STEP_SETTING: Partial<Record<Action, SettingKey>> = {
+  implement_issue: "implement",
+  check_pr: "check",
+  review_pr: "review",
+  address_review: "address",
+  fix_checks: "fix",
+  resolve_conflicts: "conflicts",
+  ready_pr: "ready",
+  merge_pr: "merge",
 };
 
 const RELEASE_ISSUE_TITLE = /\b(release|publish|version bump|bump version|changelog)\b/i;
@@ -72,7 +88,6 @@ const REACH_FILES = /^(\.github\/workflows\/|(.*\/)?(deploy|install|deploy-worke
  */
 const SELF_RULE_FILES =
   /^(src\/server\/(decide|profiles|prompts|watch|deploy)\.ts|src\/worker\/(update|supervise)\.ts|skills\/|scripts\/|bb\.edn$|\.github\/)/;
-const LARGE_DIFF = 800;
 const NOT_IMPLEMENTABLE = /\(epic\)|^(research|idea|spike|question)\b|exploration/i;
 const SCOPED_SIZES = ["size/small", "size/medium"];
 
@@ -86,6 +101,9 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   const own = (author: string) => author === ctx.me || author === "";
   const text = `${pull?.title ?? issue?.title ?? ""}\n${pull?.body ?? ""}`;
   const labels = pull?.labels ?? issue?.labels ?? [];
+  const settings = resolveSettings(ctx.settings ?? {}, ctx.repo.private);
+  const key = STEP_SETTING[action];
+  const mode = key ? String(settings[key]) : "act";
 
   if (BLOCKED_LABELS.some((l) => labels.includes(l))) {
     return {
@@ -144,6 +162,9 @@ export function decide(action: Action, ctx: DecideContext): Decision {
   ) {
     return { verdict: "skip", rule: "draft", reason: "still a draft" };
   }
+  if (mode === "off") {
+    return { verdict: "skip", rule: "setting-off", reason: `${key} is off in the repo's settings` };
+  }
   if (ctx.failed_attempts >= 1) {
     return {
       verdict: "ask",
@@ -161,9 +182,6 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     /BREAKING[ -]CHANGE\s*:/i.test(text)
   ) {
     return { verdict: "ask", rule: "release", reason: "looks release-bearing" };
-  }
-  if (!ctx.repo.private && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
-    return { verdict: "ask", rule: "public-repo", reason: "public repo" };
   }
   if (REACH_TEXT.test(text) && !["review_pr", "ready_pr", "check_pr"].includes(action)) {
     return { verdict: "ask", rule: "reach", reason: "touches CI, secrets, deploy, or permissions" };
@@ -186,7 +204,7 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       return { verdict: "ask", rule: "reach-files", reason: `changes ${listFiles(reach)}` };
     }
   }
-  if (pull && pull.additions + pull.deletions > LARGE_DIFF && action === "merge_pr") {
+  if (pull && pull.additions + pull.deletions > settings.large_diff && action === "merge_pr") {
     return {
       verdict: "ask",
       rule: "large-diff",
@@ -207,8 +225,11 @@ export function decide(action: Action, ctx: DecideContext): Decision {
       if (!own(issue.author)) {
         return { verdict: "ask", rule: "contributor-issue", reason: `opened by ${issue.author}` };
       }
-      // Unattended implementation only for work that is marked urgent and bounded.
-      if (!(labels.includes("p1") && SCOPED_SIZES.some((l) => labels.includes(l)))) {
+      // Scoped: unattended implementation only for work that is marked urgent and bounded.
+      if (
+        mode === "scoped" &&
+        !(labels.includes("p1") && SCOPED_SIZES.some((l) => labels.includes(l)))
+      ) {
         return {
           verdict: "ask",
           rule: "unscoped",
@@ -254,5 +275,16 @@ export function decide(action: Action, ctx: DecideContext): Decision {
     }
   }
 
-  return { verdict: "act", rule: "default", reason: "own work on a private repo" };
+  if (mode === "ask") {
+    // A public repo's default asks keep their old rule name, so the reason reads the same.
+    return !ctx.repo.private && key && ctx.settings?.[key] === undefined
+      ? { verdict: "ask", rule: "public-repo", reason: "public repo; the settings can change it" }
+      : { verdict: "ask", rule: "setting-ask", reason: `${key} asks in the repo's settings` };
+  }
+
+  return {
+    verdict: "act",
+    rule: "default",
+    reason: ctx.repo.private ? "own work on a private repo" : "own work; the repo's settings act",
+  };
 }
