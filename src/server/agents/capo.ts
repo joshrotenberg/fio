@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Attachment } from "../../shared/attachments.ts";
 
 import {
   type ChatEvent,
@@ -10,9 +11,12 @@ import {
 import type { Store } from "../db.ts";
 import type { Provider, ProviderMessage } from "../providers/types.ts";
 import { limitResult, type Tool } from "../tools.ts";
+import type { UploadFiles } from "../uploads.ts";
 
 export type CapoDeps = {
   provider: Provider;
+  uploads?: UploadFiles;
+  attachments?: Attachment[];
   tools: Tool[];
   store: Store;
   /** The system prompt for this turn, given the person's message so retrieval can use it. */
@@ -65,7 +69,10 @@ export async function runCapo(
 ): Promise<Message> {
   const { provider, store } = deps;
   const { text, reply_to, context } = typeof input === "string" ? { text: input } : input;
-  const user = store.add("user", [{ type: "text", text }], { reply_to, context });
+  const user = store.add("user", [{ type: "text", text }, ...(deps.attachments ?? [])], {
+    reply_to,
+    context,
+  });
   emit({ type: "user", message: user });
   // The text streamed so far in the current round, kept for the failure message.
   let partial = "";
@@ -105,9 +112,18 @@ async function turn(
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
 
   for (let round = 0; ; round++) {
-    const history: ProviderMessage[] = store
-      .context(deps.contextBudget ?? 60_000)
-      .map((m) => ({ role: m.role, parts: withQuote(store, m) }));
+    const history: ProviderMessage[] = await Promise.all(
+      store.context(deps.contextBudget ?? 60_000).map(async (m) => ({
+        role: m.role,
+        parts: await Promise.all(
+          withQuote(store, m).map(async (p) => {
+            if (p.type !== "image" && p.type !== "document") return p;
+            if (!deps.uploads) throw new Error("Uploads are not configured.");
+            return { ...p, data: await deps.uploads.data(p) };
+          }),
+        ),
+      })),
+    );
     const parts: Part[] = [];
     let textBuf = "";
     // All text of this round, across tool calls, for the failure message.

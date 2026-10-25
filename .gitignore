@@ -7,4 +7,6 @@ fio.token*
 snapshots/
 .clj-kondo/
 .lsp/
+test-results/
+playwright-report/
 build.json

@@ -58,6 +58,11 @@
   ;; --- develop ---
   check {:doc "tsc, biome, vitest, then build"
          :task (do (shell "npm run check") (shell "npm run build"))}
+  screenshots {:doc "Retake docs/screenshots against the fixture; rewrites only images that changed"
+               :task (do (shell "npx playwright install chromium") (shell "npm run screenshots"))}
+  screenshots-check {:doc "Report screens that differ from docs/screenshots without writing"
+                     :task (do (shell "npx playwright install chromium")
+                               (shell "npm run screenshots:check"))}
   dev {:doc "API on :8788 and Vite on :5174 (proxied), with reload"
        :task (shell "npm run dev")}
   start {:doc "Build and serve the app and API on :8080 (PORT to change), data in ./data"

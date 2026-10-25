@@ -1,3 +1,4 @@
+import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
@@ -95,6 +96,11 @@ export type RecordHit = {
 export const api = {
   tags: (tags: string[] = [], expand = 0) =>
     req<TagView>(`/api/tags?tags=${encodeURIComponent(JSON.stringify(tags))}&expand=${expand}`),
+  upload: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return req<{ attachment: Attachment }>("/api/uploads", { method: "POST", body });
+  },
   login: async (key: string) => (await fetch("/api/login", json("POST", { key }))).ok,
   status: (refresh = false) => req<Status>(`/api/status${refresh ? "?refresh=1" : ""}`),
   outputs: () => req<Outputs>("/api/outputs"),

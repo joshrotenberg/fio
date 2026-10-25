@@ -114,7 +114,7 @@ export class Store {
     let used = 0;
     for (const row of rows) {
       const m = fromRow(row, this.db);
-      used += estimateTokens(row.parts + (row.context ?? ""));
+      used += estimateTokens(row.parts + (row.context ?? "")) + attachmentTokens(m.parts);
       if (used > budget && picked.length) break;
       picked.push(m);
     }
@@ -155,12 +155,25 @@ export class Store {
         "SELECT COALESCE(SUM(LENGTH(parts) + COALESCE(LENGTH(context), 0)), 0) AS n FROM messages",
       )
       .get() as { n: number };
-    return estimateTokens(" ".repeat(row.n));
+    const attachments = this.db.prepare("SELECT parts FROM messages").all() as { parts: string }[];
+    return (
+      estimateTokens(" ".repeat(row.n)) +
+      attachments.reduce((sum, r) => sum + attachmentTokens(JSON.parse(r.parts) as Part[]), 0)
+    );
   }
 
   close() {
     this.db.close();
   }
+}
+
+/** Text bytes approximate tokens; image token use varies with the model and dimensions. */
+function attachmentTokens(parts: Part[]): number {
+  return parts.reduce(
+    (sum, p) =>
+      sum + (p.type === "document" ? Math.ceil(p.bytes / 4) : p.type === "image" ? 2048 : 0),
+    0,
+  );
 }
 
 function fromRow(r: Row, db: DatabaseSync): Message {

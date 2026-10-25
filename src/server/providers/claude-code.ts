@@ -92,11 +92,12 @@ export class ClaudeCodeProvider implements Provider {
       yield { type: "done", stop: "end", usage: { input_tokens: 0, output_tokens: 0 } };
       return;
     }
-    const prompt = renderConversation(req.messages);
+    const input = conversationInput(req.messages);
     const native = Boolean(req.tools?.length && req.bridge);
     const sys = systemFile(req.system);
     const args = [
       ...this.baseArgs(sys.path),
+      ...input.args,
       "--output-format",
       "stream-json",
       "--verbose",
@@ -106,7 +107,7 @@ export class ClaudeCodeProvider implements Provider {
     const child = spawn(this.command, args, { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"] });
     // A process that exits before reading its stdin must not take the server down with EPIPE.
     child.stdin.on("error", () => {});
-    child.stdin.end(prompt);
+    child.stdin.end(input.stdin);
     child.on("close", sys.done);
     child.on("error", sys.done);
     req.signal?.addEventListener("abort", () => child.kill());
@@ -168,7 +169,11 @@ export class ClaudeCodeProvider implements Provider {
   private async *toolTurn(req: StreamRequest, tools: ToolSpec[]): AsyncIterable<StreamEvent> {
     const system = `${req.system}\n\n${renderTools(tools)}`;
     const prompt = renderConversation(req.messages);
-    const { data, usage } = await this.json({ system, prompt, signal: req.signal }, Turn);
+    const { data, usage } = await this.structured(
+      { system, prompt, signal: req.signal },
+      Turn,
+      conversationInput(req.messages),
+    );
     if (data.text) yield { type: "text", text: data.text };
     for (const call of data.tool_calls) {
       yield {
@@ -182,9 +187,18 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async json<T>(req: JsonRequest, schema: z.ZodType<T>): Promise<{ data: T; usage: Usage }> {
+    return this.structured(req, schema, { args: [], stdin: req.prompt });
+  }
+
+  private async structured<T>(
+    req: JsonRequest,
+    schema: z.ZodType<T>,
+    input: { args: string[]; stdin: string },
+  ): Promise<{ data: T; usage: Usage }> {
     const sys = systemFile(req.system);
     const args = [
       ...this.baseArgs(sys.path),
+      ...input.args,
       "--output-format",
       "json",
       "--json-schema",
@@ -195,7 +209,7 @@ export class ClaudeCodeProvider implements Provider {
       args,
       this.cwd,
       req.signal,
-      req.prompt,
+      input.stdin,
     ).finally(sys.done);
     let res: {
       is_error?: boolean;
@@ -306,6 +320,8 @@ export function renderConversation(messages: ProviderMessage[]): string {
     for (const p of m.parts) {
       if (p.type === "tool_call") {
         lines.push(`fio called ${p.name} with ${JSON.stringify(p.input)}`);
+      } else if (p.type === "document") {
+        lines.push(`${who} attached document ${p.name}:\n${p.data}`);
       } else if (p.type === "tool_result") {
         const body =
           p.content.length > RESULT_IN_PROMPT
@@ -318,6 +334,26 @@ export function renderConversation(messages: ProviderMessage[]): string {
   const last = messages.at(-1);
   if (last?.role !== "user") lines.push("User: (continue)");
   return `${lines.join("\n\n")}\n\nfio:`;
+}
+
+/** JSON input carries actual image blocks, including on the structured tool path. */
+export function conversationInput(messages: ProviderMessage[]): { args: string[]; stdin: string } {
+  const transcript = renderConversation(messages);
+  const images = messages.flatMap((m) =>
+    m.parts.flatMap((p) =>
+      p.type === "image"
+        ? [
+            { type: "text", text: `${m.role} attached image: ${p.name}` },
+            { type: "image", source: { type: "base64", media_type: p.media_type, data: p.data } },
+          ]
+        : [],
+    ),
+  );
+  if (!images.length) return { args: [], stdin: transcript };
+  return {
+    args: ["--input-format", "stream-json"],
+    stdin: `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: transcript }, ...images] }, parent_tool_use_id: null })}\n`,
+  };
 }
 
 /** The tool catalog for the system prompt, with each input schema. */

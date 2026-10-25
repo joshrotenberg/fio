@@ -71,6 +71,7 @@ const click = async (el: Element | null | undefined) => {
 };
 const flush = () =>
   act(async () => {
+    await vi.dynamicImportSettled();
     await new Promise((r) => setTimeout(r, 0));
   });
 beforeEach(() => {

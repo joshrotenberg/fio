@@ -10,6 +10,7 @@ import {
   type JobInput,
   JobResult,
   type JobStatus,
+  type Profile,
   type WorkerClaim,
   type WorkerInfo,
   type WorkerView,
@@ -318,6 +319,34 @@ export class JobStore {
     return cancelled;
   }
 
+  /**
+   * Queue a failed or cancelled job again as a new job with the same project, input, and needs.
+   * An agent job may move to another harness, and the profile may be overridden.
+   */
+  retry(
+    jobId: string,
+    o: { harness?: "claude-code" | "codex"; profile?: Partial<Profile> } = {},
+    now = Date.now(),
+  ): Job {
+    const job = this.get(jobId);
+    if (!job) throw new Error(`no job ${jobId}`);
+    if (job.status !== "failed" && job.status !== "cancelled")
+      throw new Error(`job ${jobId} is ${job.status}; only failed or cancelled jobs are retried`);
+    const agent = job.kind === "claude-code" || job.kind === "codex";
+    if (o.harness && !agent) throw new Error(`a ${job.kind} job has no harness to change`);
+    const kind = o.harness ?? job.kind;
+    const input = o.profile
+      ? {
+          ...job.input,
+          profile: { ...((job.input.profile as object | undefined) ?? {}), ...o.profile },
+        }
+      : job.input;
+    return this.enqueue(
+      { project: job.project, kind, input, needs: job.needs, harness: agent ? kind : job.harness },
+      now,
+    );
+  }
+
   /** Record an answer to an attention item on a finished job. */
   answer(jobId: string, itemId: string, answer: string): Job | undefined {
     const job = this.get(jobId);
@@ -441,14 +470,44 @@ export class JobStore {
     });
   }
 
-  /** Jobs per harness since `since`, for round robin and the panel. */
-  harnessUsage(since: number): Record<string, number> {
+  /** Jobs per harness created in [since, until), for round robin and the panel. */
+  harnessUsage(since: number, until = Number.MAX_SAFE_INTEGER): Record<string, number> {
     const rows = this.db
       .prepare(
-        "SELECT harness, COUNT(*) AS n FROM jobs WHERE harness IS NOT NULL AND created_at >= ? GROUP BY harness",
+        "SELECT harness, COUNT(*) AS n FROM jobs WHERE harness IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY harness",
       )
-      .all(since) as { harness: string; n: number }[];
+      .all(since, until) as { harness: string; n: number }[];
     return Object.fromEntries(rows.map((r) => [r.harness, r.n]));
+  }
+
+  /** Tokens workers reported in [since, until), by provider and model, with the jobs that used them. */
+  tokenUsage(
+    since: number,
+    until = Number.MAX_SAFE_INTEGER,
+  ): {
+    provider: string;
+    model: string;
+    jobs: number;
+    input_tokens: number;
+    output_tokens: number;
+  }[] {
+    return this.db
+      .prepare(
+        `SELECT COALESCE(json_extract(data, '$.provider'), '') AS provider,
+           COALESCE(json_extract(data, '$.model'), '') AS model,
+           COUNT(DISTINCT job_id) AS jobs,
+           COALESCE(SUM(json_extract(data, '$.input_tokens')), 0) AS input_tokens,
+           COALESCE(SUM(json_extract(data, '$.output_tokens')), 0) AS output_tokens
+         FROM job_events WHERE type = 'usage' AND created_at >= ? AND created_at < ?
+         GROUP BY 1, 2 ORDER BY 1, 2`,
+      )
+      .all(since, until) as {
+      provider: string;
+      model: string;
+      jobs: number;
+      input_tokens: number;
+      output_tokens: number;
+    }[];
   }
 
   /** Harnesses some worker seen in the last `freshMs` can run. */
