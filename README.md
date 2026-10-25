@@ -98,7 +98,10 @@ It also captures PR-specific tool calls and worker reports, including PR and com
 References persist in SQLite, including after a PR is merged or closed; existing messages and
 reports are indexed on startup. The panel polls with the other panels, shares a one-minute
 GitHub cache, and has a refresh button. If GitHub is unavailable, it keeps the stored state and
-shows the refresh error. `GET /api/changes` returns `changes`, `fetched_at`, and `error`;
+shows the refresh error. Missing PRs, repositories, and commits do not count as refresh
+errors. References that have never resolved show as a muted unresolved count, and every
+refresh retries them so private repositories and commits pushed later can recover.
+`GET /api/changes` returns `changes`, `fetched_at`, and `error`;
 `?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output, including reviews, and
 `human` for conversation references.
 
