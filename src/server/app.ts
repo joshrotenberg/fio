@@ -10,9 +10,10 @@ import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
-import { healthChecks } from "./health.ts";
+import { type HealthCheck, healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import type { Lanes } from "./lanes.ts";
+import type { Pause } from "./pause.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
@@ -24,6 +25,7 @@ import { registerChatRoutes } from "./routes/chat.ts";
 import { registerConnectorRoutes } from "./routes/connectors.ts";
 import { registerJobRoutes } from "./routes/jobs.ts";
 import { registerLaneRoutes } from "./routes/lanes.ts";
+import { registerPauseRoutes } from "./routes/pause.ts";
 import { registerRecordRoutes } from "./routes/records.ts";
 import { registerRepoRoutes } from "./routes/repos.ts";
 import { registerWatchRoutes } from "./routes/watch.ts";
@@ -34,6 +36,7 @@ import {
   githubTools,
   healthTools,
   jobTools,
+  pauseTools,
   recordTools,
   researchTools,
   tagTools,
@@ -58,6 +61,8 @@ export type AppOptions = {
   watch: Watch;
   /** Resident lanes and repo profiles (#134); routes answer empty without it. */
   lanes?: Lanes;
+  /** The global pause; without it fio is never paused. */
+  pause?: Pause;
   actions: ActionStore;
   records: RecordStore;
   /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
@@ -139,8 +144,21 @@ export function createApp(store: Store, o: AppOptions) {
     if (result.success) changes.report(row.project, result.data);
   }
 
-  const health = () =>
-    healthChecks({
+  const pausedCheck = (): HealthCheck[] => {
+    const p = o.pause?.state();
+    if (!p?.paused) return [];
+    const until = p.until ? `, until ${new Date(p.until).toISOString()}` : ", until resumed";
+    return [
+      {
+        level: "warn",
+        check: "pause",
+        message: `paused since ${new Date(p.since ?? 0).toISOString()}${until}${p.reason ? `: ${p.reason}` : ""}`,
+      },
+    ];
+  };
+  const health = () => [
+    ...pausedCheck(),
+    ...healthChecks({
       capo: { provider: o.capo.id, model: o.capo.model },
       messages: store.count(),
       watch: o.watch,
@@ -150,7 +168,8 @@ export function createApp(store: Store, o: AppOptions) {
         process.env.FIO_HEALTH_TICK_MIN ?? 2.5 * Number(process.env.FIO_WATCH_MINUTES ?? 10),
       ),
       queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
-    });
+    }),
+  ];
   const readTools = [
     ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
@@ -159,6 +178,7 @@ export function createApp(store: Store, o: AppOptions) {
     ...researchTools(research),
     ...tagTools(tags),
     ...healthTools(health),
+    ...(o.pause ? pauseTools(o.pause) : []),
   ];
   const contextBudget = o.contextBudget ?? 60_000;
 
@@ -290,6 +310,7 @@ export function createApp(store: Store, o: AppOptions) {
   registerRecordRoutes(app, o, { research, tags });
   registerJobRoutes(app, o, { tagged, self, staleMs });
   registerLaneRoutes(app, o);
+  registerPauseRoutes(app, o);
   registerActionRoutes(app, o, { tagged, confirmAction });
   registerWatchRoutes(app, o, { tagged });
 

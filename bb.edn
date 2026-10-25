@@ -124,6 +124,13 @@
                        id (->> (:work (api "/api/watch")) (map :id) (filter (fn [i] (str/starts-with? i prefix))) first)]
                    (pp (api :post (str "/api/work/" id "/approve") {})))}
 
+  pause {:doc "Pause fio's automatic work: bb pause [hours] [reason...]; running jobs finish"
+         :task (let [[hours & words] *command-line-args*
+                     h (some-> hours parse-double)
+                     reason (str/join " " (if h words (remove nil? (cons hours words))))]
+                 (pp (api :post "/api/pause" (cond-> {:reason reason :by "bb"} h (assoc :hours h)))))}
+  resume {:doc "Resume fio's automatic work after a pause"
+          :task (pp (api :post "/api/resume" {:by "bb"}))}
   lane {:doc "Resident lanes (#134): bb lane (list), bb lane owner/repo resident|cold"
         :task (let [[repo mode] *command-line-args*]
                 (if repo
@@ -134,7 +141,8 @@
                :task (let [[repo days] *command-line-args*
                            r (api (str "/api/lanes/report?repo=" repo (when days (str "&days=" days))))
                            rows [[:jobs "jobs"] [:items "items"] [:failed_items "failed items"]
-                                 [:tokens_per_item "tokens per item"] [:median_minutes "median minutes, queued to done"]
+                                 [:tokens_per_item "tokens per item"] [:fresh_tokens_per_item "fresh tokens per item"]
+                                 [:jobs_missing_cache "jobs without cache figures"] [:median_minutes "median minutes, queued to done"]
                                  [:conflicts_per_merge "conflict jobs per merge"] [:first_pass_rate "first-pass review approval"]]]
                        (println (:repo r) (:mode r))
                        (println (format "%-32s %12s %12s" "" "before" "lane"))

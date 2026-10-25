@@ -10,7 +10,7 @@ export function registerConnectorRoutes(
   app: Hono,
   o: Pick<
     AppOptions,
-    "capo" | "providers" | "github" | "repos" | "records" | "build" | "outputsDir"
+    "capo" | "providers" | "github" | "repos" | "records" | "build" | "outputsDir" | "pause"
   >,
   d: {
     store: Store;
@@ -59,6 +59,7 @@ export function registerConnectorRoutes(
       records: o.records.count(),
       github: githubIdentity,
       build: o.build ? await o.build.status() : null,
+      pause: o.pause?.state() ?? null,
     };
     return c.json(status);
   });
