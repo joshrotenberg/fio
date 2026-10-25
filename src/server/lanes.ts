@@ -4,8 +4,8 @@ import type { DatabaseSync } from "node:sqlite";
  * Resident lanes (#134): a repo set to `resident` has its building work (implement, address
  * review, fix checks, resolve conflicts) queued as `lane` jobs of up to LANE_BATCH items,
  * drained by one resumed session per repo on the worker. Checks and reviews stay cold. This
- * module holds the setting, the repo profile a lane rolls into, and the report that compares
- * a lane period with the cold period before it.
+ * module holds the setting and the report that compares a lane period with the cold period
+ * before it. The repo profile a lane rolls into lives in repoprofile.ts.
  */
 
 export const LANE_ACTIONS = [
@@ -19,7 +19,6 @@ export const LANE_MODES = ["resident", "cold"] as const;
 export type LaneMode = (typeof LANE_MODES)[number];
 
 export type LaneSetting = { repo: string; mode: LaneMode; updated_at: number };
-export type RepoProfile = { repo: string; text: string; source: string; updated_at: number };
 
 /** The numbers #134 compares, for one stretch of time. */
 export type LanePeriod = {
@@ -54,20 +53,6 @@ CREATE TABLE IF NOT EXISTS lane_settings (
   mode TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS repo_profiles (
-  repo TEXT PRIMARY KEY,
-  text TEXT NOT NULL,
-  source TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS repo_profile_revisions (
-  id INTEGER PRIMARY KEY,
-  repo TEXT NOT NULL,
-  text TEXT NOT NULL,
-  source TEXT NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS repo_profile_revisions_repo ON repo_profile_revisions (repo, at);
 `;
 
 const actionList = LANE_ACTIONS.map((a) => `'${a}'`).join(", ");
@@ -114,35 +99,6 @@ export class Lanes {
     return this.db
       .prepare("SELECT * FROM lane_settings ORDER BY repo")
       .all() as unknown as LaneSetting[];
-  }
-
-  profile(repo: string): RepoProfile | undefined {
-    return this.db.prepare("SELECT * FROM repo_profiles WHERE repo = ?").get(repo) as
-      | RepoProfile
-      | undefined;
-  }
-
-  /** Replace the repo's profile, keeping the old text as a revision. */
-  setProfile(repo: string, text: string, source: string, now = Date.now()): RepoProfile {
-    this.db
-      .prepare(
-        `INSERT INTO repo_profiles (repo, text, source, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(repo) DO UPDATE SET text = excluded.text, source = excluded.source,
-           updated_at = excluded.updated_at`,
-      )
-      .run(repo, text, source, now);
-    this.db
-      .prepare("INSERT INTO repo_profile_revisions (repo, text, source, at) VALUES (?, ?, ?, ?)")
-      .run(repo, text, source, now);
-    return this.profile(repo) as RepoProfile;
-  }
-
-  revisions(repo: string, limit = 20): { text: string; source: string; at: number }[] {
-    return this.db
-      .prepare(
-        "SELECT text, source, at FROM repo_profile_revisions WHERE repo = ? ORDER BY at DESC, id DESC LIMIT ?",
-      )
-      .all(repo, limit) as { text: string; source: string; at: number }[];
   }
 
   /**

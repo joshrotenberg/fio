@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
+import { ProfileLearner } from "./agents/profile.ts";
 import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
@@ -15,6 +16,7 @@ import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
+import { RepoProfiles } from "./repoprofile.ts";
 import { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { Sprites } from "./sprites.ts";
@@ -81,6 +83,16 @@ setInterval(
   () => void tagger.tick().catch((e) => console.error("tagging failed:", e)),
   1000,
 ).unref();
+// Repo profiles (#133): seeded on first use and learned from job reports, on the cheap tier.
+const profiles = new RepoProfiles(store.db, records);
+const profileModel = modelFor(capo.id, profileFor("repo_profile"));
+const learner = new ProfileLearner({
+  profiles,
+  provider: profileModel ? providers.withModel(capo.id, profileModel) : capo,
+  github,
+  repos: () => repos.list(),
+});
+setInterval(() => void learner.tick(), 2000).unref();
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -107,6 +119,8 @@ const app = createApp(store, {
   jobs,
   watch,
   lanes,
+  profiles,
+  learner,
   actions,
   records,
   research,

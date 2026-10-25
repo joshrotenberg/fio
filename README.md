@@ -265,6 +265,24 @@ record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` 
 newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
 do the same.
 
+Each managed repo has a profile (`src/server/repoprofile.ts`): Markdown with the sections
+Commands, Conventions, Hot files, Gotchas, and Toolchain, kept to about 60 lines. The first
+time a job, a turn, or a read needs one, a cheap-tier pass (the `repo_profile` profile) seeds
+it from the repo's settings, README, CLAUDE.md or AGENTS.md, manifests, CI workflows, and the
+last 20 merged PRs. After a job finishes, another pass reads the report's decisions, blockers,
+and attention and adds what a later job would need; each gotcha names the job it came from.
+Hot files are counted from data: the files in the PRs the dashboard saw over 60 days and in
+PRs that needed a conflict resolution, recounted at most every six hours. Every change is a
+revision with its source and job id. A write through `PUT /api/profiles/:owner/:name` with
+the default source `hand` marks its new lines as the person's; learned changes and lane rolls
+never drop them. A claude-code or codex job gets its repo's profile ahead of its task when a
+worker claims it, after the `skills/` rules. The capo's prompt has the profile of each managed
+repo the message names, and `get_repo_profile` reads any of them with recent revisions.
+`GET /api/profiles` lists them, `GET /api/profiles/:owner/:name` returns one with its
+revisions, and the current text is a `profile` record for search. The learning queue is in
+memory, so passes queued when the server stops are not run; a missing seed is queued again on
+the next use.
+
 Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
 a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
 `write_note` with `kind: "research"` creates a document, or adds a revision when the name
