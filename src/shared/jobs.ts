@@ -79,6 +79,8 @@ export type JobResult = z.infer<typeof JobResult>;
 
 /** What a worker reports to a job kind's model: the same fields, no ids. */
 export const JobReport = JobResult.omit({ attention: true, artifacts: true }).extend({
+  /** Empty when there is no write-up. Required in the emitted schema, as strict output needs. */
+  document: z.string().default(""),
   attention: z
     .array(
       z.object({
@@ -92,6 +94,8 @@ export const JobReport = JobResult.omit({ attention: true, artifacts: true }).ex
     .default([]),
 });
 export type JobReport = z.infer<typeof JobReport>;
+/** What a kind may return: defaulted fields can be left out. */
+export type JobReportInput = z.input<typeof JobReport>;
 
 export const JobInput = z.object({
   project: z.string().describe("Repo as owner/name, or a topic for work not tied to a repo."),

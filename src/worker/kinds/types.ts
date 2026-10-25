@@ -1,4 +1,4 @@
-import type { Job, JobEventInput, JobNeeds, JobReport } from "../../shared/jobs.ts";
+import type { Job, JobEventInput, JobNeeds, JobReportInput } from "../../shared/jobs.ts";
 
 export type KindContext = {
   job: Job;
@@ -18,7 +18,7 @@ export type JobKind = {
   name: string;
   /** Needs implied by the input, merged with what the job declared. */
   needs?: (input: Record<string, unknown>) => JobNeeds;
-  run: (input: Record<string, unknown>, ctx: KindContext) => Promise<JobReport>;
+  run: (input: Record<string, unknown>, ctx: KindContext) => Promise<JobReportInput>;
 };
 
 export function tail(lines: string[], n: number): string {

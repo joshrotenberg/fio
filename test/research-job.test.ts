@@ -381,7 +381,7 @@ describe("a research job end to end", () => {
     };
     const { job, document } = protoJob(jobs, research);
     await runWorker(cfg, { kinds: [agent], fetch, checkouts }, { stopWhenIdle: true });
-    expect(jobs.get(job.id)?.result?.document).toBeUndefined();
+    expect(jobs.get(job.id)?.result?.document ?? "").toBe("");
     expect(research.get(document.name)).toMatchObject({ revisions: 0 });
     rmSync(dir, { recursive: true, force: true });
   });

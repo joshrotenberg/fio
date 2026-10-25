@@ -92,7 +92,7 @@ dashboard shows as the primary button, first in the row. Two conventions ride on
 `VERDICT: approve` or `VERDICT: changes` on its first line, and a
 check job puts `CHECKS: pass` or `CHECKS: fail`; the capo records both against the PR head.
 
-A report may also carry `document`, a string of Markdown: a research job's write-up, which
+A report carries `document` (empty when there is no write-up; always present in the schema a model fills, as strict structured output requires), a string of Markdown: a research job's write-up, which
 the capo adds as the next revision of the research document named by `input.research`. It is
 optional; reports without it are unchanged. A research job's `input` carries `research` (the
 document name), `mode` (`write-up`, `read`, or `prototype`), `prompt`, an optional
