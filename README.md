@@ -357,7 +357,19 @@ ready, then merging. Ready and merge are direct GitHub calls by the capo, re-che
 the last look and recorded as actions, not agent jobs. fio records check results and review
 verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
-approves a proposal. Jobs run with a hermetic context:
+approves a proposal. A job that finishes, done or failed, starts a pass for its repo 30
+seconds later on a fresh dashboard, so a PR takes its next step without waiting for the
+timer; finishes inside those 30 seconds share one pass, and passes run one after another. A
+pass queues at most one act per issue or PR at a time, and at most `FIO_REPO_ACTS` (default
+2) cold jobs queued or running per repo. Active retries also hold their target. An
+implementation waits while any of its `area/` labels is held by an open PR or a queued or
+running implementation in the same repo, including a resident lane item. An open PR holds
+its own `area/` labels and those of the issues that link to it, since fio's PRs carry no
+labels. Issues without an area label use the target and repo limits. Approving a proposal
+whose target has an active job, or whose area is held, keeps it proposed with the reason
+(`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
+pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
+and In flight. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 

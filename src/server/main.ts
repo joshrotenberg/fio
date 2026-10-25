@@ -78,11 +78,15 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
 };
 const lanes = new Lanes(store.db);
+// The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
+// A finished job also starts a pass for its repo on a fresh dashboard, 30 seconds later.
+const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
 const watch = new Watch(store.db, jobs, me, {
   github,
   actions,
   afterMerge,
   lanes,
+  refresh: watchMinutes > 0 ? () => dashboard.get(true) : undefined,
   paused: () => pause.paused(),
 });
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
@@ -143,8 +147,6 @@ const app = createApp(store, {
   distDir: existsSync(dist) ? dist : undefined,
 });
 
-// The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
-const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
 if (watchMinutes > 0) {
   const tick = async () => {
     try {

@@ -1092,7 +1092,7 @@ export function createApp(store: Store, o: AppOptions) {
   // ?dry=1 looks without queuing or proposing anything.
   app.post("/api/watch", async (c) => {
     const d = await o.dashboard.get(c.req.query("refresh") === "1");
-    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d);
+    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d, Date.now(), "request");
     if (c.req.query("dry") === "1") o.watch.preview(d);
     return c.json({ touched, ...watchView() });
   });
