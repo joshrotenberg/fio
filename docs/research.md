@@ -12,8 +12,8 @@ request each. Slice 1 (documents) is implemented; the rest is not yet.
   `kind: "research"` adds a record, indexes it for full-text search, and writes
   `data/outputs/notes/<slug>-<id8>.md`. A record has no status, no history, and its file name
   changes when its title does.
-- `search_records` and the pre-turn retrieval (`memoryFor` in `src/server/app.ts`) already
-  find research records.
+- `search_records` and the pre-turn retrieval (`memoryFor` in `src/server/routes/chat.ts`)
+  already find research records.
 - A `subagent` job does LLM-only work and returns the standard report; `claude-code` and
   `codex` jobs run in a worktree of a repo. A finished job becomes a `job_report` record.
 - README.md says the research profile is mid; `PROFILES` in `src/server/profiles.ts` has no

@@ -1,66 +1,43 @@
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
-import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { type Attachment, MAX_IMAGE_BYTES } from "../shared/attachments.ts";
-import {
-  FinishInput,
-  JOB_STATUSES,
-  type Job,
-  JobEventInput,
-  JobInput,
-  JobResult,
-  WorkerClaim,
-  WorkerRestart,
-} from "../shared/jobs.ts";
-import { ResearchStatus } from "../shared/research.ts";
-import {
-  type ChatEvent,
-  ChatRequest,
-  messageText,
-  ReactionRequest,
-  type Status,
-} from "../shared/schema.ts";
+import { JobResult } from "../shared/jobs.ts";
+import { messageText } from "../shared/schema.ts";
 import type { Action, ActionStore } from "./actions.ts";
-import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
-import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
-import { monthStart } from "./harness.ts";
 import { healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
-import { OutputFiles } from "./outputs.ts";
-import { profileFor } from "./profiles.ts";
-import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
-import type { RECORD_KINDS, RecordStore } from "./records.ts";
+import type { RecordStore } from "./records.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
-import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
+import { registerActionRoutes } from "./routes/actions.ts";
+import { registerChatRoutes } from "./routes/chat.ts";
+import { registerConnectorRoutes } from "./routes/connectors.ts";
+import { registerJobRoutes } from "./routes/jobs.ts";
+import { registerRecordRoutes } from "./routes/records.ts";
+import { registerRepoRoutes } from "./routes/repos.ts";
+import { registerWatchRoutes } from "./routes/watch.ts";
+import { gatherSelf } from "./selfreview.ts";
 import type { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import {
-  actionTools,
   githubTools,
   healthTools,
   jobTools,
-  limitResult,
   recordTools,
   researchTools,
-  type Tool,
   tagTools,
   watchTools,
-  writeTools,
 } from "./tools.ts";
-import { UploadError, UploadFiles } from "./uploads.ts";
+import { UploadFiles } from "./uploads.ts";
 import type { Watch } from "./watch.ts";
 import { performWrite, writeNote } from "./writes.ts";
 
@@ -119,7 +96,6 @@ export function createApp(store: Store, o: AppOptions) {
     new Publications(store.db, o.github, (text) => {
       store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
     });
-  const outputs = new OutputFiles(o.outputsDir);
   const research =
     o.research ??
     new ResearchStore(store.db, o.records, {
@@ -158,17 +134,6 @@ export function createApp(store: Store, o: AppOptions) {
     const result = JobResult.safeParse(raw);
     if (result.success) changes.report(row.project, result.data);
   }
-  // Turns in progress, for a transport that runs this turn's tools natively through the bridge.
-  const turns = new Map<
-    string,
-    {
-      tools: Tool[];
-      emit: (e: ChatEvent) => void;
-      calls: number;
-      maxCalls: number;
-      executed: ExecutedCall[];
-    }
-  >();
 
   const health = () =>
     healthChecks({
@@ -234,44 +199,6 @@ export function createApp(store: Store, o: AppOptions) {
     },
   );
   indexMessages();
-  const memoryFor = (text: string) => {
-    tags.flush();
-    const related = o.records
-      .search(text, { limit: 5 })
-      .filter((h) => h.kind !== "message" || !text.includes(h.text))
-      .map((h) => ({ id: h.id, kind: h.kind, title: h.title, snippet: h.snippet }));
-    const byTag = tags
-      .search(tags.mentioned(text), 1, 5)
-      .filter((h) => h.kind !== "message" && !related.some((r) => `record:${r.id}` === h.key))
-      .map((h) => ({
-        id: h.key.startsWith("record:") ? h.key.slice(7) : h.key,
-        kind: h.kind,
-        title: h.title,
-        snippet: h.text.slice(0, 600),
-      }));
-    return {
-      summary: store.beforeContext(contextBudget).length
-        ? (currentSummary(o.records)?.text ?? null)
-        : null,
-      related: [...related, ...byTag],
-    };
-  };
-  let summarizing = false;
-  const summarizeLater = () => {
-    if (summarizing) return;
-    summarizing = true;
-    maybeSummarize({
-      provider: o.capo,
-      records: o.records,
-      dropped: () => store.beforeContext(contextBudget),
-      range: (a, b) => store.range(a, b),
-      threshold: o.summarizeEvery,
-    })
-      .catch((e) => console.error("summarize failed:", e))
-      .finally(() => {
-        summarizing = false;
-      });
-  };
   const self = () =>
     gatherSelf({
       architecture: o.architecture ?? "",
@@ -310,30 +237,6 @@ export function createApp(store: Store, o: AppOptions) {
     if (a.status === "done" && a.kind === "retry_job") void o.sprites?.wakeIfNeeded(o.jobs);
     return a;
   };
-  let githubIdentity: Status["github"] = {
-    configured: o.github.configured,
-    login: null,
-    scopes: null,
-    error: null,
-  };
-  let identityExpires = 0;
-  let identityPending: Promise<void> | undefined;
-  const refreshIdentity = () => {
-    identityPending ??= (async () => {
-      try {
-        const identity = o.github.identity
-          ? await o.github.identity()
-          : { login: await o.github.login(), scopes: null };
-        githubIdentity = { configured: o.github.configured, ...identity, error: null };
-      } catch (e) {
-        githubIdentity = { ...githubIdentity, error: e instanceof Error ? e.message : String(e) };
-      } finally {
-        identityExpires = Date.now() + 60_000;
-        identityPending = undefined;
-      }
-    })();
-    return identityPending;
-  };
 
   // ?k=TOKEN on any URL sets the cookie, so one link signs a device in.
   app.use("*", async (c, next) => {
@@ -363,638 +266,27 @@ export function createApp(store: Store, o: AppOptions) {
     await next();
   });
 
-  app.get("/api/status", async (c) => {
-    if (Date.now() >= identityExpires || c.req.query("refresh") === "1") await refreshIdentity();
-    const status: Status = {
-      capo: { provider: o.capo.id, model: o.capo.model, tools: o.capo.capabilities.tools },
-      providers: o.providers,
-      repos: o.repos.list(),
-      messages: store.count(),
-      context_tokens: store.contextTokens(),
-      summarized: currentSummary(o.records)?.upTo ?? 0,
-      turn: live && !live.done ? { id: live.id, started_at: live.started_at } : null,
-      records: o.records.count(),
-      github: githubIdentity,
-      build: o.build ? await o.build.status() : null,
-    };
-    return c.json(status);
-  });
-
-  app.get("/api/messages", (c) => {
-    const q = z
-      .object({
-        limit: z.coerce.number().int().min(1).max(500).default(100),
-        before: z.coerce.number().int().optional(),
-      })
-      .safeParse(c.req.query());
-    if (!q.success) return c.json({ error: q.error.message }, 400);
-    return c.json({ messages: store.list(q.data) });
-  });
-
-  app.post("/api/messages/:id/reaction", async (c) => {
-    const id = Number(c.req.param("id"));
-    const body = ReactionRequest.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const m = Number.isInteger(id) ? store.react(id, body.data.reaction) : undefined;
-    return m ? c.json(m) : c.json({ error: `no message ${c.req.param("id")}` }, 404);
-  });
-
-  app.get("/api/repos", async (c) => {
-    const dashboard = await o.dashboard.get(c.req.query("refresh") === "1");
-    tags.flush();
-    return c.json({
-      ...dashboard,
-      repos: dashboard.repos.map((r) => ({
-        ...r,
-        issues: r.issues.map((i) => ({
-          ...i,
-          tags: tags.itemTags(`issue:${r.owner}/${r.name}#${i.number}`),
-        })),
-        pulls: r.pulls.map((p) => ({
-          ...p,
-          tags: tags.itemTags(`pr:${r.owner}/${r.name}#${p.number}`),
-        })),
-      })),
-    });
-  });
-
-  app.get("/api/tags", (c) => {
-    const input = z
-      .object({
-        tags: z.string().max(2400).default(""),
-        expand: z.coerce.number().int().min(0).max(3).default(0),
-        limit: z.coerce.number().int().min(1).max(200).default(100),
-      })
-      .safeParse(c.req.query());
-    if (!input.success) return c.json({ error: input.error.message }, 400);
-    try {
-      const selected = input.data.tags.startsWith("[")
-        ? z.array(z.string().trim().min(1).max(4096)).max(12).parse(JSON.parse(input.data.tags))
-        : input.data.tags
-            .split(",")
-            .map((n) => n.trim())
-            .filter(Boolean);
-      return c.json({
-        tags: tags.list(),
-        selected,
-        neighbors: selected.length === 1 ? tags.neighbors(selected[0] as string) : [],
-        items: tags.search(selected, input.data.expand, input.data.limit),
-        ...tags.status(),
-      });
-    } catch (e) {
-      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
-    }
-  });
-
-  app.get("/api/changes", async (c) => {
-    captureMessages();
-    const snapshot = await o.dashboard.get(c.req.query("refresh") === "1");
-    for (const repo of snapshot.repos)
-      for (const p of repo.pulls)
-        if (p.release)
-          changes.track(`${repo.owner}/${repo.name}`, "pull", String(p.number), "human");
-    const result = await changesCache.get(c.req.query("refresh") === "1");
-    await Promise.allSettled(
-      result.changes
-        .filter((c) => c.state === "merged" && c.release)
-        .map((c) => publications.track(c.repo, c.number as number, c.release)),
-    );
-    return c.json(result);
-  });
-
-  app.get("/api/outputs", async (c) => {
-    try {
-      return c.json({ outputs: await outputs.list(), error: null });
-    } catch (e) {
-      return c.json({ outputs: [], error: e instanceof Error ? e.message : String(e) });
-    }
-  });
-
-  app.get("/api/outputs/download", async (c) => {
-    const path = c.req.query("path") ?? "";
-    const content = await outputs.read(path);
-    if (content === null) return c.json({ error: "not found" }, 404);
-    c.header("Content-Type", "application/octet-stream");
-    c.header(
-      "Content-Disposition",
-      `attachment; filename="output"; filename*=UTF-8''${encodeURIComponent(path.split("/").at(-1) ?? "output").replace(/'/g, "%27")}`,
-    );
-    c.header("X-Content-Type-Options", "nosniff");
-    return c.body(new Uint8Array(content));
-  });
-
-  app.post("/api/uploads", bodyLimit({ maxSize: MAX_IMAGE_BYTES + 64 * 1024 }), async (c) => {
-    try {
-      const form = await c.req.formData();
-      const files = form.getAll("file");
-      if (files.length !== 1 || !(files[0] instanceof File))
-        return c.json({ error: "Choose one file to upload." }, 400);
-      return c.json({ attachment: await uploads.save(files[0]) }, 201);
-    } catch (e) {
-      if (e instanceof UploadError || e instanceof TypeError)
-        return c.json({ error: e.message }, 400);
-      throw e;
-    }
-  });
-
-  app.get("/api/uploads/:id", async (c) => {
-    const file = await uploads.read(c.req.param("id"));
-    if (!file) return c.json({ error: "not found" }, 404);
-    c.header("Content-Type", file.attachment.media_type);
-    c.header("X-Content-Type-Options", "nosniff");
-    const disposition = file.attachment.type === "image" ? "inline" : "attachment";
-    c.header(
-      "Content-Disposition",
-      `${disposition}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(file.attachment.name).replace(/'/g, "%27")}`,
-    );
-    return c.body(new Uint8Array(file.content));
-  });
-
-  // One turn of the conversation. Events: user, text, tool_call, tool_result, assistant, error.
-  // The one turn in progress. It runs on its own: a client that disconnects (a phone that
-  // locks, a tab in the background) only stops listening, and any client can attach again and
-  // receive every event of the turn from the start. Only POST /api/chat/stop cancels it.
-  type Live = {
-    id: string;
-    started_at: number;
-    events: ChatEvent[];
-    listeners: Set<() => void>;
-    done: boolean;
-    abort: AbortController;
-  };
-  let live: Live | null = null;
-
-  const startTurn = (input: z.infer<typeof ChatRequest>, attachments: Attachment[]): Live => {
-    const t: Live = {
-      id: randomUUID(),
-      started_at: Date.now(),
-      events: [],
-      listeners: new Set(),
-      done: false,
-      abort: new AbortController(),
-    };
-    live = t;
-    const emit = (e: ChatEvent) => {
-      t.events.push(e);
-      for (const wake of t.listeners) wake();
-    };
-    // Cards proposed in this turn wait for the person's next message to be confirmed.
-    const proposed = new Set<string>();
-    const tools = [
-      ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
-        proposed.add(id);
-        const a = o.actions.get(id);
-        if (a)
-          emit({
-            type: "proposal",
-            id: a.id,
-            kind: a.kind,
-            summary: a.summary,
-            input: a.input,
-            tags: tagged("action", a).tags,
-          });
-      }),
-      ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
-    ];
-    const maxCalls = nativeCallBudget();
-    const executed: ExecutedCall[] = [];
-    turns.set(t.id, { tools, emit, calls: 0, maxCalls, executed });
-    void (async () => {
-      try {
-        await runCapo(
-          {
-            provider: o.capo,
-            uploads,
-            attachments,
-            tools,
-            bridge: o.selfUrl
-              ? { url: `${o.selfUrl}/api/turns/${t.id}`, token: o.token }
-              : undefined,
-            maxNativeCalls: maxCalls,
-            executed,
-            store,
-            contextBudget,
-            system: async (text) =>
-              capoSystem({
-                repos: o.repos.list(),
-                dashboard: await o.dashboard.get(),
-                tools: o.capo.capabilities.tools,
-                // With the running build, so the capo can say what is deployed.
-                self: o.build ? { ...self(), build: await o.build.status() } : self(),
-                memory: memoryFor(text),
-              }),
-          },
-          input,
-          emit,
-          t.abort.signal,
-        );
-      } catch (e) {
-        if (!t.abort.signal.aborted)
-          emit({ type: "error", error: e instanceof Error ? e.message : String(e) });
-      }
-      turns.delete(t.id);
-      t.done = true;
-      for (const wake of t.listeners) wake();
-      if (live === t) live = null;
+  // Each area registers its own routes; see src/server/routes/.
+  const chat = registerChatRoutes(app, o, {
+    store,
+    tags,
+    uploads,
+    contextBudget,
+    readTools,
+    tagged,
+    confirmAction,
+    self,
+    afterTurn: () => {
       captureMessages();
       indexMessages();
-      if (!o.summarizeEvery || o.summarizeEvery > 0) summarizeLater();
-    })();
-    return t;
-  };
-
-  /** Send a turn's events from the first one, then live ones, until it is done or the client goes. */
-  const follow = (c: Context, t: Live) =>
-    streamSSE(c, async (stream) => {
-      let closed = false;
-      let wake: (() => void) | null = null;
-      const poke = () => wake?.();
-      t.listeners.add(poke);
-      stream.onAbort(() => {
-        closed = true;
-        poke();
-      });
-      // A comment-free ping now and then keeps proxies and phones from calling the stream idle.
-      const ping = setInterval(
-        () => void stream.writeSSE({ event: "ping", data: "" }).catch(() => {}),
-        15_000,
-      );
-      let i = 0;
-      try {
-        while (!closed) {
-          while (i < t.events.length && !closed) {
-            const e = t.events[i++] as ChatEvent;
-            await stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
-          }
-          if (t.done || closed) break;
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-          wake = null;
-        }
-        if (!closed) await stream.writeSSE({ event: "done", data: "" });
-      } catch {
-        // The client went away mid-write; the turn carries on without it.
-      } finally {
-        clearInterval(ping);
-        t.listeners.delete(poke);
-      }
-    });
-
-  app.post("/api/chat", async (c) => {
-    const body = ChatRequest.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    if (body.data.reply_to && !store.get(body.data.reply_to))
-      return c.json({ error: `no message ${body.data.reply_to} to reply to` }, 400);
-    let attachments: Attachment[];
-    try {
-      attachments = await Promise.all(
-        (body.data.attachments ?? []).map((id) => uploads.resolve(id)),
-      );
-    } catch (e) {
-      if (e instanceof UploadError) return c.json({ error: e.message }, 400);
-      throw e;
-    }
-    if (live && !live.done) {
-      return c.json({ error: "A reply is still being written.", turn_id: live.id }, 409);
-    }
-    return follow(c, startTurn(body.data, attachments));
+    },
   });
-
-  // Attach to the turn in progress, from its first event; 204 when there is none.
-  app.get("/api/chat/stream", (c) => (live ? follow(c, live) : c.body(null, 204)));
-
-  app.post("/api/chat/stop", (c) => {
-    const t = live;
-    if (!t || t.done) return c.json({ stopped: false });
-    t.abort.abort();
-    return c.json({ stopped: true, turn_id: t.id });
-  });
-
-  // --- jobs: the queue the capo brokers and workers drain ---
-
-  app.get("/api/jobs", (c) => {
-    const q = z
-      .object({
-        status: z.enum(JOB_STATUSES).optional(),
-        project: z.string().optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(50),
-      })
-      .safeParse(c.req.query());
-    if (!q.success) return c.json({ error: q.error.message }, 400);
-    return c.json({
-      jobs: o.jobs.list(q.data).map((j) => tagged("job", j)),
-      open_attention: o.jobs.openAttention().map((j) => tagged("job", j)),
-      workers: o.jobs.workers(),
-      live: o.jobs.liveWorkers().map((w) => w.id),
-      sprites: o.sprites?.list() ?? [],
-      usage: o.jobs.harnessUsage(monthStart()),
-      harnesses: o.jobs.availableHarnesses(),
-    });
-  });
-
-  app.post("/api/jobs", async (c) => {
-    const body = JobInput.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const job = o.jobs.enqueue(body.data);
-    void o.sprites?.wakeIfNeeded(o.jobs);
-    return c.json(job, 201);
-  });
-
-  app.get("/api/jobs/:id", (c) => {
-    const job = o.jobs.get(c.req.param("id"));
-    if (!job) return c.json({ error: "not found" }, 404);
-    const after = Number(c.req.query("after") ?? 0);
-    return c.json({ job, events: o.jobs.eventsOf(job.id, after) });
-  });
-
-  app.post("/api/jobs/:id/cancel", (c) => {
-    const job = o.jobs.cancel(c.req.param("id"));
-    return job ? c.json(job) : c.json({ error: "not found" }, 404);
-  });
-
-  app.post("/api/jobs/:id/answer", async (c) => {
-    const body = z
-      .object({ item: z.string(), answer: z.string() })
-      .safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const job = o.jobs.answer(c.req.param("id"), body.data.item, body.data.answer);
-    return job ? c.json(job) : c.json({ error: "not found" }, 404);
-  });
-
-  app.post("/api/jobs/:id/events", async (c) => {
-    const body = z
-      .object({ events: z.array(JobEventInput).max(500) })
-      .safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const id = c.req.param("id");
-    if (!o.jobs.get(id)) return c.json({ error: "not found" }, 404);
-    return c.json({ added: o.jobs.addEvents(id, body.data.events) });
-  });
-
-  app.post("/api/jobs/:id/finish", async (c) => {
-    const body = FinishInput.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    try {
-      return c.json(o.jobs.finish(c.req.param("id"), body.data));
-    } catch (e) {
-      return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
-    }
-  });
-
-  // A worker that updated itself records the restart as a finished job, for the Jobs panel.
-  app.post("/api/workers/:id/restart", async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    if (
-      z
-        .object({ request: z.literal(true) })
-        .strict()
-        .safeParse(raw).success
-    ) {
-      try {
-        o.jobs.requestRestart(c.req.param("id"));
-        return c.json({ requested: true }, 202);
-      } catch (e) {
-        return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
-      }
-    }
-    const body = WorkerRestart.safeParse(raw);
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const id = c.req.param("id");
-    const { project, from, to, error } = body.data;
-    const place = o.jobs.workers().find((w) => w.id === id)?.place ?? "local";
-    const short = (s: string) => s.slice(0, 7);
-    const job = o.jobs.record(
-      { project, kind: "restart", input: { from, to }, needs: {} },
-      { id, place },
-      error
-        ? { error: `update from ${short(from)} to ${short(to)} failed: ${error}` }
-        : {
-            result: {
-              done:
-                from === to
-                  ? `Worker ${id} restarting at ${short(to)} by request.`
-                  : `Worker ${id} updated from ${short(from)} to ${short(to)} and restarted.`,
-              next: "",
-              blockers: "",
-              decisions: "",
-              snippet: `${short(from)}..${short(to)}`,
-              attention: [],
-              artifacts: { commits: [to], prs: [], files: [] },
-            },
-          },
-    );
-    return c.json(job, 201);
-  });
-
-  app.get("/api/workers", (c) =>
-    c.json({
-      workers: o.jobs.workerViews(),
-      live: o.jobs.liveWorkers().map((w) => w.id),
-      sprites: o.sprites?.list() ?? [],
-    }),
-  );
-
-  // --- turn tools: what the MCP bridge calls on behalf of claude -p ---
-
-  app.get("/api/turns/:id/tools", (c) => {
-    const t = turns.get(c.req.param("id"));
-    if (!t) return c.json({ error: "no such turn" }, 404);
-    return c.json(t.tools.map((x) => x.spec));
-  });
-
-  app.post("/api/turns/:id/tools/:name", async (c) => {
-    const t = turns.get(c.req.param("id"));
-    if (!t) return c.json({ error: "no such turn" }, 404);
-    const tool = t.tools.find((x) => x.spec.name === c.req.param("name"));
-    if (!tool) return c.json({ error: `no tool ${c.req.param("name")}` }, 404);
-    const body = z
-      .object({ input: z.record(z.string(), z.unknown()).default({}) })
-      .safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    // Reserve the call before it runs, so a call past the budget has no side effects.
-    if (++t.calls > t.maxCalls)
-      return c.json({
-        content: "tool-call budget for this turn is used up; answer with what you have",
-        is_error: true,
-      });
-    // The ledger entry exists before the call runs, so the capo can wait for it and record it
-    // even if the stream has already ended.
-    const entry: ExecutedCall = {
-      name: tool.spec.name,
-      input: body.data.input,
-      content: "",
-      is_error: false,
-    };
-    t.executed.push(entry);
-    entry.pending = (async () => {
-      try {
-        entry.content = limitResult(await tool.run(body.data.input));
-      } catch (e) {
-        entry.content = e instanceof Error ? e.message : String(e);
-        entry.is_error = true;
-      }
-    })();
-    await entry.pending;
-    entry.pending = undefined;
-    const { content, is_error } = entry;
-    return c.json({ content, is_error });
-  });
-
-  // --- actions: writes the capo proposed, waiting for the person ---
-
-  app.get("/api/actions", (c) =>
-    c.json({
-      actions: o.actions.list().map((a) => tagged("action", a)),
-      open: o.actions.open(Date.now() - 24 * 3600_000).map((a) => tagged("action", a)),
-    }),
-  );
-
-  // --- records: notes, research, summaries, reports, messages; one index ---
-
-  app.get("/api/records", (c) => {
-    const q = c.req.query("q") ?? "";
-    const kind = c.req.query("kind") as (typeof RECORD_KINDS)[number] | undefined;
-    const limit = Math.min(Number(c.req.query("limit") ?? 20), 100);
-    const hits = q
-      ? o.records.search(q, { kind, limit })
-      : o.records
-          .list({ kind, limit })
-          .map((r) => ({ ...r, snippet: r.text.slice(0, 160), rank: 0 }));
-    return c.json({ records: hits, total: o.records.count(), summary: currentSummary(o.records) });
-  });
-
-  app.get("/api/records/:id", (c) => {
-    const r = o.records.get(c.req.param("id"));
-    return r ? c.json(r) : c.json({ error: "not found" }, 404);
-  });
-
-  // --- research: one document per question, with revisions ---
-
-  app.get("/api/research", (c) => {
-    const status = ResearchStatus.safeParse(c.req.query("status"));
-    const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 200);
-    return c.json({
-      research: research.list({
-        status: status.success ? status.data : undefined,
-        project: c.req.query("project") || undefined,
-        q: c.req.query("q") || undefined,
-        limit,
-      }),
-    });
-  });
-
-  app.get("/api/research/:name", (c) => {
-    const name = c.req.param("name");
-    const d = research.get(name);
-    return d
-      ? c.json({ ...d, revisions: research.revisions(name) })
-      : c.json({ error: "not found" }, 404);
-  });
-
-  // A self review: a subagent reads what fio is, what failed, and what is open, and suggests issues.
-  app.post("/api/self-review", async (c) => {
-    const d = await o.dashboard.get();
-    const fio = d.repos.find((r) => `${r.owner}/${r.name}`.endsWith("/fio"));
-    const job = o.jobs.enqueue({
-      project: fio ? `${fio.owner}/${fio.name}` : "fio",
-      kind: "subagent",
-      input: {
-        system: SELF_REVIEW_SYSTEM,
-        prompt: selfReviewPrompt(self(), fio?.issues ?? []),
-        profile: profileFor("self_review"),
-      },
-      needs: {},
-    });
-    return c.json(job, 201);
-  });
-
-  app.post("/api/actions/:id/confirm", async (c) => {
-    const before = o.actions.get(c.req.param("id"));
-    if (!before) return c.json({ error: "not found" }, 404);
-    if (before.status !== "proposed") return c.json(before);
-    const a = await confirmAction(before.id);
-    return a ? c.json(a) : c.json({ error: "not found" }, 404);
-  });
-
-  app.post("/api/actions/:id/dismiss", (c) => {
-    const a = o.actions.dismiss(c.req.param("id"));
-    return a ? c.json(a) : c.json({ error: "not found" }, 404);
-  });
-
-  // A failed write proposed again, to confirm once more.
-  app.post("/api/actions/:id/retry", (c) => {
-    const a = o.actions.retry(c.req.param("id"));
-    return a ? c.json(a) : c.json({ error: "not found" }, 404);
-  });
-
-  // --- watch: repo state in, jobs and proposals out ---
-
-  const watchView = () => ({
-    last: o.watch.last
-      ? {
-          at: o.watch.last.at,
-          error: o.watch.last.error,
-          candidates: o.watch.last.candidates.map((c) => ({
-            repo: `${c.repo.owner}/${c.repo.name}`,
-            action: c.action,
-            number: c.number,
-            title: c.title,
-            ...c.decision,
-          })),
-        }
-      : null,
-    work: o.watch.list().map((w) => tagged("work", w)),
-  });
-
-  app.get("/api/watch", (c) => c.json(watchView()));
-
-  // ?dry=1 looks without queuing or proposing anything.
-  app.post("/api/watch", async (c) => {
-    const d = await o.dashboard.get(c.req.query("refresh") === "1");
-    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d);
-    if (c.req.query("dry") === "1") o.watch.preview(d);
-    return c.json({ touched, ...watchView() });
-  });
-
-  app.post("/api/work/:id/approve", async (c) => {
-    const w = await o.watch.approve(c.req.param("id"));
-    return w ? c.json(w) : c.json({ error: "not found" }, 404);
-  });
-
-  app.post("/api/work/:id/dismiss", (c) => {
-    const w = o.watch.dismiss(c.req.param("id"));
-    return w ? c.json(w) : c.json({ error: "not found" }, 404);
-  });
-
-  // A worker asks for work and waits. The open request is also its heartbeat, and later
-  // what keeps a Sprite capo awake.
-  app.post("/api/workers/:id/claim", async (c) => {
-    const body = WorkerClaim.safeParse(await c.req.json().catch(() => ({})));
-    if (!body.success) return c.json({ error: body.error.message }, 400);
-    const id = c.req.param("id");
-    o.jobs.requeueStale(staleMs);
-    const first = o.jobs.claim(id, body.data);
-    if (first) return c.json({ job: first });
-    if (o.jobs.restartRequested(id) !== null) return c.json({ job: null, restart: true });
-    const job = await new Promise<Job | undefined>((resolve) => {
-      const timer = setTimeout(() => {
-        o.jobs.events.off("job", retry);
-        resolve(undefined);
-      }, body.data.wait_ms);
-      const retry = () => {
-        const j = o.jobs.claim(id, body.data);
-        if (j || o.jobs.restartRequested(id) !== null) {
-          clearTimeout(timer);
-          o.jobs.events.off("job", retry);
-          resolve(j);
-        }
-      };
-      o.jobs.events.on("job", retry);
-    });
-    return c.json({ job: job ?? null, restart: o.jobs.restartRequested(id) !== null });
-  });
+  registerConnectorRoutes(app, o, { store, currentTurn: chat.currentTurn });
+  registerRepoRoutes(app, o, { tags, changes, changesCache, publications, captureMessages });
+  registerRecordRoutes(app, o, { research, tags });
+  registerJobRoutes(app, o, { tagged, self, staleMs });
+  registerActionRoutes(app, o, { tagged, confirmAction });
+  registerWatchRoutes(app, o, { tagged });
 
   if (o.distDir) {
     app.use("*", serveStatic({ root: o.distDir }));
