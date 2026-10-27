@@ -460,12 +460,17 @@ back if `/api/status` does not answer within 30 seconds. The app token is copied
 `FIO_SPRITE_WORKERS`, `FIO_SUMMARIZE_EVERY` and `FIO_DEPLOY_SPRITE` pass through to the
 service.
 
-Deploy on merge: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, a merge to fio's repo
-(`FIO_SELF_REPO`, default `joshrotenberg/fio`), from the watch loop or confirmed in the chat,
-queues a `deploy` job. A worker with the `sprite` CLI (declared as the `sprite` credential)
-runs it in a fresh worktree of the default branch: `npm ci`, then `scripts/deploy.sh` with
-the capo's own settings, so the new version keeps them. One queued deploy covers any merges
-that land before it runs. A deploy workflow on push to main waits for Actions minutes.
+Deploy once merges settle: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, each watch
+tick compares the default branch of fio's repo (`FIO_SELF_REPO`, default `joshrotenberg/fio`)
+with the deployed commit. When main is ahead, no merge landed in the last
+`FIO_DEPLOY_SETTLE_MINUTES` (default 10), and no deploy is queued or running, it queues one
+`deploy` job of the default branch. A merge from the watch loop or the chat restarts the window;
+a merge made on GitHub counts by its commit time, so it ships within one window plus one tick.
+A head whose deploy already ran is not queued again until main moves. A worker with the `sprite`
+CLI (declared as the `sprite` credential) runs it in a fresh worktree of the default branch:
+`npm ci`, then `scripts/deploy.sh` with the capo's own settings, so the new version keeps them.
+The job report lists the pull requests it shipped. A deploy workflow on push to main waits for
+Actions minutes.
 
 Open `https://<url>/?k=<token>` once on the phone to sign in, then add it to the home screen.
 For the capo's own model calls on the Sprite, sign `claude` in once: `sprite console -s fio`,

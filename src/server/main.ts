@@ -8,7 +8,7 @@ import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
 import { Store } from "./db.ts";
-import { deployConfig, queueDeploy } from "./deploy.ts";
+import { Deployer, deployConfig } from "./deploy.ts";
 import { DashboardCache, findGitHubToken, GitHubApi } from "./github.ts";
 import { JobStore } from "./jobs.ts";
 import { Lanes } from "./lanes.ts";
@@ -63,8 +63,13 @@ const actions = new ActionStore(store.db);
 const selfRepo = process.env.FIO_SELF_REPO?.trim() || "joshrotenberg/fio";
 const buildInfo = readBuild(root);
 const build = new Deployment(buildInfo, { repo: selfRepo, github });
-// Deploy on merge: a merge to fio's own repo queues a deploy job when FIO_DEPLOY_SPRITE is set.
-const deploy = deployConfig();
+// Deploy once merges settle: with FIO_DEPLOY_SPRITE set, the watch tick queues a deploy when main
+// is ahead of the deployed commit and no merge landed for FIO_DEPLOY_SETTLE_MINUTES.
+const deployer = new Deployer(jobs, deployConfig(), {
+  github,
+  deployed: () => buildInfo.commit,
+  settleMs: Number(process.env.FIO_DEPLOY_SETTLE_MINUTES ?? 10) * 60_000,
+});
 const publications = new Publications(store.db, github, (text) => {
   store.add("assistant", [{ type: "text", text }], { provider: "fio", model: "release" });
 });
@@ -76,8 +81,7 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   void publications
     .track(merged.repo, merged.number, merged.release)
     .catch((e) => console.error("release publication:", e));
-  const job = queueDeploy(jobs, deploy, merged);
-  if (job) console.error(`deploy: queued ${job.id} for ${merged.repo}#${merged.number}`);
+  deployer.merged(merged);
 };
 const lanes = new Lanes(store.db);
 // The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
@@ -172,6 +176,12 @@ if (watchMinutes > 0) {
       }
     } catch (e) {
       console.error("watch failed:", e);
+    }
+    try {
+      const job = await deployer.tick();
+      if (job) console.error(`deploy: queued ${job.id} (${job.input.reason})`);
+    } catch (e) {
+      console.error("deploy check failed:", e);
     }
   };
   setTimeout(tick, 15_000);
