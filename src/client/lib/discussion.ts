@@ -72,7 +72,8 @@ export function proposalContext(work: WatchView["work"][number]): ItemContext {
   return snapshot(`${work.repo}#${work.number}: ${work.title}`, [
     `Repo: ${work.repo}\nKind: ${work.action}\nProposal: ${work.id}\nStatus: ${work.status}`,
     `<${work.url}>`,
-    `Title: ${work.title}\nReason: ${work.reason}`,
+    `Title: ${work.title}\nReason: ${work.context?.waiting ?? work.reason}`,
+    work.context ? JSON.stringify(work.context) : "",
     work.release ? releaseText(work.release) : "",
     work.release_check ?? "",
   ]);

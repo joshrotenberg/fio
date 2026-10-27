@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { Profile } from "../shared/jobs.ts";
+import { StartResearch } from "../shared/research.ts";
 
 /**
  * Writes behind confirmation. A tool proposes an action; nothing happens until the person
@@ -94,6 +95,7 @@ export const ACTION_KINDS = {
   remove_repo: RepoRef,
   cancel_job: CancelJob,
   retry_job: RetryJob,
+  start_research: StartResearch,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;

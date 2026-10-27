@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { JobReport } from "../../shared/jobs.ts";
+import { JobReport, type JobReportInput } from "../../shared/jobs.ts";
 import { hermeticEnv } from "./claude-code.ts";
 import { codexEvent, hermeticCodexHome } from "./codex.ts";
 import type { JobKind, KindContext } from "./types.ts";
@@ -323,7 +323,7 @@ export const PROFILE_PROMPT = [
 ].join(" ");
 
 /** The batch's reports as one job report, the plan first. */
-export function joinReports(b: BatchReport): z.infer<typeof JobReport> {
+export function joinReports(b: BatchReport): JobReportInput {
   const lines = (pick: (r: BatchReport["items"][number]) => string) =>
     b.items
       .map((r) => [r, pick(r).trim()] as const)

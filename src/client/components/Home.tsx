@@ -12,6 +12,7 @@ import {
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
+import { proposalGuidance } from "../../shared/proposals.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import type { TagView } from "../../shared/tags.ts";
 import { answerOptions } from "../lib/answers.ts";
@@ -29,6 +30,7 @@ import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, formatTokens, Repos, relativeTime } from "./Panels.tsx";
 import { PauseBanner } from "./PauseControl.tsx";
+import { ProposalDetails } from "./ProposalDetails.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
@@ -828,9 +830,10 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
               <span className="text-ink/80">{w.title}</span>
             </>
           }
-          detail={`${askReason(w.reason)}${w.error ? `; last attempt: ${errorMessage(w.error)}` : ""}`}
+          detail={`${w.context?.waiting ?? proposalGuidance(w.action, w.rule, w.reason).waiting}${w.error ? `; last attempt: ${errorMessage(w.error)}` : ""}`}
           history={history.map((h) => h.line)}
         >
+          <ProposalDetails work={w} />
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
@@ -840,20 +843,20 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
             </p>
           )}
           <Button
-            primary
+            primary={w.context?.recommendation?.choice === "approve"}
             disabled={
               ui.busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
             }
             onClick={() => void ui.run(w.id, () => api.work(w.id, "approve"))}
           >
-            Go
+            Approve
           </Button>
           <Button
             disabled={ui.busy === w.id}
             end
             onClick={() => void ui.run(w.id, () => api.work(w.id, "dismiss"))}
           >
-            Not now
+            Dismiss
           </Button>
         </Item>
       ),
@@ -1495,15 +1498,6 @@ function Lead({ text, repo }: { text: string; repo: string }) {
 /** "Merge joshrotenberg/adrs#399: ..." as "Merge #399: ...", since the repo chip says which. */
 function shortSummary(summary: string): string {
   return summary.replace(/ [\w.-]+\/[\w.-]+#/, " #");
-}
-
-/** Why a proposal asks, in a few words. */
-export function askReason(reason: string): string {
-  const failed = reason.match(/^(\d+) earlier attempt\(s\) failed$/);
-  if (failed) return `Asking: failed ${failed[1]} time${failed[1] === "1" ? "" : "s"}`;
-  if (/^not labell?ed p1 with a small or medium size$/.test(reason))
-    return "Asking: not p1, or size not S/M";
-  return `Asking: ${reason}`;
 }
 
 function Muted({ children }: { children: ReactNode }) {

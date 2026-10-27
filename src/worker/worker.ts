@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { LocalRunner } from "../server/runner/local.ts";
 import {
   type Job,
@@ -7,6 +9,7 @@ import {
   type WorkerClaim,
   type WorkerDetails,
 } from "../shared/jobs.ts";
+import { RESEARCH_FILE } from "../shared/research.ts";
 import type { JobKind } from "./kinds/types.ts";
 
 export type WorkerConfig = {
@@ -166,6 +169,12 @@ export async function runWorker(
           );
           used.add(repo);
         }
+        // The budget may have run out, or the job been cancelled, while the checkout was prepared.
+        if (signal.aborted) throw new Error("cancelled before the job started");
+        const before =
+          typeof job.input.research === "string"
+            ? await researchFiles(paths)
+            : new Map<string, string>();
         const report = await kind.run(job.input, {
           job,
           signal,
@@ -204,19 +213,26 @@ export async function runWorker(
             return res.json();
           },
         });
+        if (signal.aborted) throw new Error("cancelled");
         const r = JobReport.parse(report);
+        // A research job on an agent harness leaves its write-up in the worktree.
+        const { document: reportedDocument, ...summary } = r;
+        const fileDocument =
+          typeof job.input.research === "string" ? await researchFile(paths, before) : undefined;
+        const document = fileDocument ?? (reportedDocument.trim() ? reportedDocument : undefined);
         const files = new Set<string>();
         // A kept worktree moves between items, so its diff from the start is not this job's.
         for (const repo of kind.keepWorktree ? [] : used) {
           try {
             for (const file of (await deps.checkouts.changedFiles?.(repo, job.id)) ?? [])
-              files.add(file);
+              if (!(document && file === RESEARCH_FILE)) files.add(file);
           } catch (e) {
             log(`changed files for ${job.id}: ${e}`);
           }
         }
         return {
-          ...r,
+          ...summary,
+          ...(document ? { document } : {}),
           attention: r.attention.map((a, i) => ({
             ...a,
             id: `${job.id.slice(0, 8)}-${i + 1}`,
@@ -227,6 +243,16 @@ export async function runWorker(
       },
     });
     o.signal?.addEventListener("abort", handle.cancel);
+    // A research budget's minutes are a hard limit: the job is stopped when they run out.
+    const minutes = Number((job.input.budget as { minutes?: unknown } | undefined)?.minutes);
+    let overtime = false;
+    const limit =
+      minutes > 0
+        ? setTimeout(() => {
+            overtime = true;
+            handle.cancel();
+          }, minutes * 60_000)
+        : undefined;
     let failed = false;
     try {
       const result = await handle.result;
@@ -241,12 +267,17 @@ export async function runWorker(
       clearInterval(timer);
       clearInterval(pulse);
       await flush();
-      const error = e instanceof Error ? e.message : String(e);
+      const error = overtime
+        ? `stopped at its budget of ${minutes} minutes`
+        : e instanceof Error
+          ? e.message
+          : String(e);
       await api(`/api/jobs/${job.id}/finish`, { error }).catch((err) =>
         log(`finish ${job.id}: ${err}`),
       );
       log(`failed ${job.kind} ${job.id}: ${error.split("\n")[0]}`);
     } finally {
+      clearTimeout(limit);
       finished++;
       for (const repo of kind?.keepWorktree ? [] : used) {
         await deps.checkouts
@@ -400,6 +431,26 @@ export async function runWorker(
   if (drainPulse) clearInterval(drainPulse);
   clearInterval(chores);
   return finished;
+}
+
+/** Each worktree's RESEARCH.md as it stands now, for telling this job's output from older text. */
+async function researchFiles(paths: Map<string, string>): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const dir of paths.values())
+    out.set(dir, await readFile(join(dir, RESEARCH_FILE), "utf8").catch(() => ""));
+  return out;
+}
+
+/** The first non-empty write-up among a job's worktrees that this job wrote or changed. */
+async function researchFile(
+  paths: Map<string, string>,
+  before: Map<string, string>,
+): Promise<string | undefined> {
+  for (const dir of paths.values()) {
+    const text = await readFile(join(dir, RESEARCH_FILE), "utf8").catch(() => "");
+    if (text.trim() && text !== before.get(dir)) return text;
+  }
+  return undefined;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

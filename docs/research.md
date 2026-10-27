@@ -4,9 +4,9 @@ Design for joshrotenberg/fio#72: research as a kind of work, with one document p
 that can be read, searched, and revised. This is the first step the issue asks for. It covers
 the document model and revision format, where the Markdown mirror lives, and what a research
 job may do on its own versus with approval, then splits the work into slices of one pull
-request each. Slice 1 (documents) is implemented; the rest is not yet.
+request each. Slices 1 (documents) and 2 (the job) are implemented; the rest is not yet.
 
-## What exists today
+## What existed at the design pass
 
 - `records` (`src/server/records.ts`) has a `research` kind. `write_note` with
   `kind: "research"` adds a record, indexes it for full-text search, and writes
@@ -101,9 +101,24 @@ Result: the standard report, plus an optional `document` field on `JobResult` ho
 revision's Markdown. The field is optional with no default change to other kinds, so existing
 workers stay compatible. A `subagent` job returns it in its JSON. An agent job writes
 `RESEARCH.md` at the worktree root and the worker reads it into `document` before finishing,
-so the write-up never depends on parsing a transcript. When a research job finishes with a
+preferring a new or changed file over the report's `document` field. An unchanged or blank
+file is ignored, and nonblank report text is the fallback. The write-up never depends on
+parsing a transcript. When a research job finishes with a
 `document`, the capo appends the revision; without one, the job report is kept as usual and
 the document is unchanged.
+
+As built (`src/server/agents/research.ts`, `start_research` in `src/server/tools.ts`):
+- The tool takes `name`, `question`, `follow_up`, `mode`, `repo`, `project`, `harness`,
+  `budget`, `sprites`, and `profile`. A name alone runs the document's question again, for a
+  document whose first job failed or whose answer needs checking.
+- A new question creates the document as `open` when the job is queued (on Confirm for a
+  card). A second job on a document while one is queued or running is refused.
+- The default budget is 30 minutes and 500000 tokens. The worker stops a job at its minutes;
+  the tokens are stated in the prompt and not metered, since the agent harnesses do not
+  expose a hard token cap.
+- The subagent asks the model for a report with `document` required. An agent's
+  `RESEARCH.md` is left out of the report's changed files, since its text is in `document`.
+- The job's PRs (`artifacts.prs`) join the document's links with the revision.
 
 ## What a research job may do
 
@@ -114,6 +129,11 @@ the document is unchanged.
 | run commands and checks in its own job worktree        | a budget above the default                    |
 | write a revision and update the mirror                 | any GitHub write: issue, comment, branch, PR  |
 | set status `answered` on a new revision                | promotion into a repo (below)                 |
+
+The restriction on committing, pushing, and opening PRs is an instruction in the research
+prompt, not a permission boundary. Agent harnesses also receive general work-style rules
+about code changes; prototype edits must follow the research prompt's scratch-work rules.
+A job stopped at its minutes limit does not publish a partial revision from `RESEARCH.md`.
 
 Reads stay free, matching the rest of fio. A research job never pushes; a prototype worth
 keeping becomes an issue or an `implement` job through the usual proposals. The confirmation
@@ -170,10 +190,10 @@ Promoting marks nothing superseded; the document links to the PR.
 ## Slices
 
 Each is one pull request, in order:
-1. **Documents** (done). `ResearchStore`, the two tables, statuses, revisions, the mirror,
+1. **Documents** (done, joshrotenberg/fio#114). `ResearchStore`, the two tables, statuses, revisions, the mirror,
    migration of existing `research` records into documents with one revision each, the chat
    tools, the `write_note` change, and the API. Tests with the in-memory database.
-2. **The job.** `start_research`, the `research` profile, the `document` field on
+2. **The job** (done). `start_research`, the `research` profile, the `document` field on
    `JobResult`, `RESEARCH.md` handling in the agent kinds, the revision on finish, proposals
    for `prototype` and budgets, and docs/worker-protocol.md.
 3. **Home.** The Research section, the document view, and the follow-up box.

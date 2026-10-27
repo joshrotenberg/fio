@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { Job } from "../shared/jobs.ts";
+import { type ProposalContext, proposalGuidance } from "../shared/proposals.ts";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
 import type { ActionStore } from "./actions.ts";
@@ -11,6 +13,7 @@ import { LANE_BATCH, type Lanes } from "./lanes.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
+import { proposalContext } from "./proposal-context.ts";
 import { type Retired, sweepStale } from "./stale.ts";
 
 /**
@@ -43,6 +46,7 @@ export type Work = {
   harness: Harness | null;
   release?: Release;
   release_check?: string;
+  context?: ProposalContext;
   verdict: Decision["verdict"];
   rule: string;
   reason: string;
@@ -66,6 +70,7 @@ export type Candidate = {
   harness: Harness | null;
   release?: Release;
   release_check?: string;
+  context?: ProposalContext;
   decision: Decision;
 };
 
@@ -393,6 +398,8 @@ export class Watch {
     this.deps = deps;
     this.db.exec(SCHEMA);
     const cols = this.db.prepare("PRAGMA table_info(work)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "context"))
+      this.db.exec("ALTER TABLE work ADD COLUMN context TEXT");
     if (!cols.some((c) => c.name === "error"))
       this.db.exec("ALTER TABLE work ADD COLUMN error TEXT");
     if (!cols.some((c) => c.name === "release"))
@@ -439,6 +446,69 @@ export class Watch {
       harnesses: this.harnesses(),
       selfRepo: selfRepo(),
     });
+    const recentJobs = new Map<string, Job[]>();
+    for (const c of candidates) {
+      const full = `${c.repo.owner}/${c.repo.name}`;
+      const pull =
+        c.action !== "implement_issue"
+          ? c.repo.pulls.find((p) => p.number === c.number)
+          : undefined;
+      let jobs = recentJobs.get(full);
+      if (!jobs) {
+        jobs = this.jobs.list({ project: full, limit: 50 });
+        recentJobs.set(full, jobs);
+      }
+      c.context = proposalContext(c, {
+        me: this.me,
+        now,
+        pull,
+        issue: !pull ? c.repo.issues.find((i) => i.number === c.number) : undefined,
+        check: pull ? this.checkOf(full, c.number, c.sha) : undefined,
+        review: pull ? this.reviewOf(full, c.number, c.sha) : undefined,
+        reviews: pull ? this.reviewsOf(full, c.number, c.sha) : [],
+        jobs,
+        resident: Boolean(this.deps.lanes?.resident(full, c.action)),
+      });
+    }
+    for (const c of candidates) {
+      if (!c.context || c.action === "implement_issue") continue;
+      const full = `${c.repo.owner}/${c.repo.name}`;
+      c.context.related = [
+        ...candidates
+          .filter(
+            (other) =>
+              other !== c &&
+              `${other.repo.owner}/${other.repo.name}` === full &&
+              (other.number === c.number ||
+                other.release ||
+                (c.release && other.action !== "implement_issue")),
+          )
+          .map((other) => ({
+            ref: `${full}#${other.number}`,
+            title: other.title,
+            url: other.url,
+            reason:
+              other.number === c.number
+                ? `Also waiting to ${other.action.replaceAll("_", " ")}.`
+                : other.release
+                  ? "This release may need regeneration after another PR merges."
+                  : "This PR may change the pending release.",
+          })),
+        ...c.repo.pulls
+          .filter(
+            (p) =>
+              p.number !== c.number &&
+              p.release &&
+              !candidates.some((other) => other.repo === c.repo && other.number === p.number),
+          )
+          .map((p) => ({
+            ref: `${full}#${p.number}`,
+            title: p.title,
+            url: p.url,
+            reason: "This release may need regeneration after another PR merges.",
+          })),
+      ];
+    }
     // A pass for some repos keeps what the last look knew about the others.
     const kept = (this.last?.candidates ?? []).filter(
       (c) => scope && !scope.has(`${c.repo.owner}/${c.repo.name}`),
@@ -611,7 +681,40 @@ export class Watch {
   /** One candidate through the rules: queued, performed, proposed, noted as skipped, or left for later. */
   private async consider(c: Candidate, now: number, limits: Limits): Promise<Work[]> {
     const repo = `${c.repo.owner}/${c.repo.name}`;
-    if (this.open(repo, c.action, c.number)) return [];
+    const existing = this.open(repo, c.action, c.number);
+    if (existing) {
+      if (existing.status === "proposed") {
+        // Refresh the facts, but an act or skip is not a new reason to ask for confirmation.
+        const decision = c.decision.verdict === "ask" ? c.decision : existing;
+        const context = c.context && {
+          ...c.context,
+          waiting: proposalGuidance(c.action, decision.rule, decision.reason).waiting,
+        };
+        this.db
+          .prepare(
+            "UPDATE work SET title = ?, reason = ?, rule = ?, sha = ?, harness = ?, context = ? WHERE id = ?",
+          )
+          .run(
+            c.title,
+            decision.reason,
+            decision.rule,
+            c.sha,
+            c.harness,
+            context ? JSON.stringify(context) : null,
+            existing.id,
+          );
+      }
+      return [];
+    }
+    c.context ??= proposalContext(c, {
+      me: this.me,
+      now,
+      pull: this.pulls.get(`${repo}#${c.number}`)?.pull,
+      check: this.checkOf(repo, c.number, c.sha),
+      review: this.reviewOf(repo, c.number, c.sha),
+      jobs: this.jobs.list({ project: repo, limit: 50 }),
+      resident: Boolean(this.deps.lanes?.resident(repo, c.action)),
+    });
     let decision = c.decision;
     // Mergeability is read fresh before a merge is proposed or run: the dashboard's can be old.
     if (c.action === "merge_pr" && !c.release && decision.verdict !== "skip" && this.deps.github) {
@@ -675,6 +778,7 @@ export class Watch {
       harness: c.harness,
       release: c.release,
       release_check: c.release_check,
+      context: decision.verdict === "ask" ? c.context : undefined,
       verdict: decision.verdict,
       rule: decision.rule,
       reason: decision.reason,
@@ -727,6 +831,7 @@ export class Watch {
     let fix: Work[] = [];
     if (pr && !existing) {
       const pull = { ...pr.pull, mergeable: "conflicting" as const };
+      this.pulls.set(`${merge.repo}#${merge.number}`, { repo: pr.repo, pull });
       fix = await this.consider(
         {
           repo: pr.repo,
@@ -1184,6 +1289,16 @@ export class Watch {
     });
   }
 
+  /** Latest verdict per harness on exactly this head, including disagreements. */
+  private reviewsOf(repo: string, n: number, sha: string): Review[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM reviews WHERE repo = ? AND number = ? AND sha = ? ORDER BY at DESC, rowid DESC",
+      )
+      .all(repo, n, sha) as Review[];
+    return rows.filter((r, i) => rows.findIndex((other) => other.harness === r.harness) === i);
+  }
+
   reviewOf(repo: string, n: number, sha: string): Review | undefined {
     return this.db
       .prepare(
@@ -1226,11 +1341,12 @@ export class Watch {
   }
 
   private open(repo: string, action: Action, n: number): Work | undefined {
-    return this.db
+    const row = this.db
       .prepare(
         "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND status IN ('queued', 'proposed') LIMIT 1",
       )
-      .get(repo, action, n) as Work | undefined;
+      .get(repo, action, n);
+    return row ? workRow(row) : undefined;
   }
 
   /** Active cold jobs and individual lane items, including retries without a work row. */
@@ -1322,8 +1438,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, pass)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, context, pass)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -1344,6 +1460,7 @@ export class Watch {
         w.updated_at,
         w.release ? JSON.stringify(w.release) : null,
         w.release_check ?? null,
+        w.status === "proposed" && w.context ? JSON.stringify(w.context) : null,
         w.pass ?? null,
       );
   }
@@ -1369,6 +1486,20 @@ function workRow(row: Record<string, unknown>): Work {
     ...row,
     release: row.release ? JSON.parse(String(row.release)) : undefined,
     release_check: row.release_check ?? undefined,
+    context:
+      row.status !== "proposed"
+        ? undefined
+        : row.context
+          ? JSON.parse(String(row.context))
+          : {
+              ...proposalGuidance(String(row.action), String(row.rule), String(row.reason)),
+              observed_at: Number(row.updated_at),
+              sha: String(row.sha),
+              summary: "Target facts will refresh on the next watch tick.",
+              facts: [],
+              recommendation: null,
+              related: [],
+            },
     pass: row.pass ?? undefined,
   } as Work;
 }

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import type { JobReport } from "../../shared/jobs.ts";
+import type { JobReportInput } from "../../shared/jobs.ts";
 import { hermeticEnv } from "./claude-code.ts";
 import { type JobKind, tail } from "./types.ts";
 
@@ -18,7 +18,7 @@ export const shell: JobKind = {
     const p = Input.safeParse(input);
     return p.success && p.data.repo ? { repos: [p.data.repo] } : {};
   },
-  async run(raw, ctx): Promise<JobReport> {
+  async run(raw, ctx): Promise<JobReportInput> {
     const input = Input.parse(raw);
     const cwd = input.repo ? ctx.repoPath(input.repo) : process.cwd();
     ctx.emit({ type: "status", text: `running in ${cwd}`, data: { command: input.command } });

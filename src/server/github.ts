@@ -47,22 +47,23 @@ export function findGitHubToken(dataDir: string, env = process.env): string {
 
 const REPO_FIELDS = `
 fragment RepoFields on Repository {
-  nameWithOwner url isPrivate pushedAt
+  nameWithOwner url isPrivate pushedAt squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
   defaultBranchRef { name }
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
-      author { login }
+      number title url isDraft createdAt authorAssociation updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
+      author { login __typename }
       labels(first: 10) { nodes { name } }
-      files(first: 100) { nodes { path } }
+      files(first: 100) { totalCount nodes { path } }
+      closingIssuesReferences(first: 10) { nodes { number } }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
     }
   }
   openIssues: issues(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url updatedAt
-      author { login }
+      number title url createdAt authorAssociation updatedAt
+      author { login __typename }
       labels(first: 10) { nodes { name } }
       closedByPullRequestsReferences(first: 5) { nodes { number state } }
     }
@@ -73,6 +74,9 @@ type RepoNode = {
   nameWithOwner: string;
   url: string;
   isPrivate: boolean;
+  squashMergeAllowed?: boolean;
+  mergeCommitAllowed?: boolean;
+  rebaseMergeAllowed?: boolean;
   pushedAt: string;
   defaultBranchRef: { name: string } | null;
   issues: { totalCount: number };
@@ -83,6 +87,8 @@ type RepoNode = {
       url: string;
       isDraft: boolean;
       updatedAt: string;
+      createdAt?: string;
+      authorAssociation?: string;
       headRefName: string;
       headRefOid: string;
       baseRefOid?: string;
@@ -92,9 +98,10 @@ type RepoNode = {
       additions: number;
       deletions: number;
       body: string | null;
-      author: { login: string } | null;
+      author: { login: string; __typename?: string } | null;
       labels: { nodes: { name: string }[] };
-      files: { nodes: { path: string }[] } | null;
+      files: { nodes: { path: string }[]; totalCount?: number } | null;
+      closingIssuesReferences?: { nodes: { number: number }[] };
       commits: {
         totalCount: number;
         nodes: { commit: { statusCheckRollup: { state: string } | null } }[];
@@ -107,7 +114,9 @@ type RepoNode = {
       title: string;
       url: string;
       updatedAt: string;
-      author: { login: string } | null;
+      createdAt?: string;
+      authorAssociation?: string;
+      author: { login: string; __typename?: string } | null;
       labels: { nodes: { name: string }[] };
       closedByPullRequestsReferences: { nodes: { number: number; state: string }[] };
     }[];
@@ -255,6 +264,19 @@ function toStatus(n: RepoNode): RepoStatus {
     name,
     url: n.url,
     private: n.isPrivate,
+    merge_methods:
+      n.squashMergeAllowed === undefined ||
+      n.mergeCommitAllowed === undefined ||
+      n.rebaseMergeAllowed === undefined
+        ? undefined
+        : MERGE_METHODS.filter(
+            (m) =>
+              ({
+                squash: n.squashMergeAllowed,
+                merge: n.mergeCommitAllowed,
+                rebase: n.rebaseMergeAllowed,
+              })[m],
+          ),
     default_branch: n.defaultBranchRef?.name ?? "main",
     pushed_at: n.pushedAt,
     open_issues: n.issues.totalCount,
@@ -264,6 +286,11 @@ function toStatus(n: RepoNode): RepoStatus {
       url: p.url,
       draft: p.isDraft,
       author: p.author?.login ?? "",
+      author_type: p.author?.__typename,
+      author_association: p.authorAssociation,
+      created_at: p.createdAt,
+      changed_files: p.files?.totalCount,
+      linked_issues: p.closingIssuesReferences?.nodes.map((i) => i.number),
       branch: p.headRefName,
       checks: checkState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
       mergeable: mergeableOf(p.mergeable),
@@ -284,6 +311,9 @@ function toStatus(n: RepoNode): RepoStatus {
       title: i.title,
       url: i.url,
       author: i.author?.login ?? "",
+      author_type: i.author?.__typename,
+      author_association: i.authorAssociation,
+      created_at: i.createdAt,
       labels: i.labels.nodes.map((l) => l.name),
       linked_prs: i.closedByPullRequestsReferences.nodes
         .filter((p) => p.state === "OPEN")
