@@ -63,6 +63,8 @@ export type WatchView = {
     context?: ProposalContext;
     /** Why the last attempt did not land, with GitHub's status and message. */
     error: string | null;
+    /** Which pass recorded it: "timer", "request", "chat", or "after job <id>". */
+    pass?: string;
     updated_at: number;
   }[];
 };

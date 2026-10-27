@@ -8,10 +8,18 @@ import { tagsFor } from "./tags.ts";
  * Everything fio learns, in one table with a full-text index: notes and research it writes,
  * job reports, conversation messages, and summaries of the conversation's earlier part. The
  * capo searches it as a tool and before every turn; notes are also files on disk. A research
- * record is the current revision of a research document, which mirrors itself (research.ts).
+ * record is the current revision of a research document, which mirrors itself (research.ts),
+ * and a profile record is the current text of a repo's profile (repoprofile.ts).
  */
 
-export const RECORD_KINDS = ["note", "research", "summary", "job_report", "message"] as const;
+export const RECORD_KINDS = [
+  "note",
+  "research",
+  "summary",
+  "job_report",
+  "message",
+  "profile",
+] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
 
 export type Record = {
