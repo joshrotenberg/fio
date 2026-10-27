@@ -10,6 +10,7 @@ import { currentSummary, maybeSummarize } from "../agents/summarize.ts";
 import type { AppOptions } from "../app.ts";
 import type { Store } from "../db.ts";
 import { capoSystem } from "../prompts.ts";
+import { mentionedRepos, profileBlock, type RepoProfiles } from "../repoprofile.ts";
 import type { TagStore } from "../tags.ts";
 import { actionTools, limitResult, type Tool, writeTools } from "../tools.ts";
 import { UploadError, type UploadFiles } from "../uploads.ts";
@@ -36,6 +37,7 @@ export function registerChatRoutes(
     | "summarizeEvery"
   >,
   d: {
+    profileOf: RepoProfiles["get"];
     store: Store;
     tags: TagStore;
     uploads: UploadFiles;
@@ -221,6 +223,10 @@ export function registerChatRoutes(
                 // With the running build, so the capo can say what is deployed.
                 self: o.build ? { ...self(), build: await o.build.status() } : self(),
                 memory: memoryFor(text),
+                profiles: mentionedRepos(text, o.repos.list()).flatMap((r) => {
+                  const p = d.profileOf(r);
+                  return p ? [profileBlock(p)] : [];
+                }),
               }),
           },
           input,

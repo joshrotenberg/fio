@@ -6,6 +6,7 @@ import { z } from "zod";
 import { JobResult } from "../shared/jobs.ts";
 import { messageText } from "../shared/schema.ts";
 import type { Action, ActionStore } from "./actions.ts";
+import type { FinishedJob } from "./agents/profile.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
@@ -18,6 +19,7 @@ import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
 import type { RecordStore } from "./records.ts";
+import { RepoProfiles } from "./repoprofile.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { registerActionRoutes } from "./routes/actions.ts";
@@ -37,6 +39,7 @@ import {
   healthTools,
   jobTools,
   pauseTools,
+  profileTools,
   recordTools,
   researchTools,
   tagTools,
@@ -59,8 +62,12 @@ export type AppOptions = {
   repos: RepoList;
   jobs: JobStore;
   watch: Watch;
-  /** Resident lanes and repo profiles (#134); routes answer empty without it. */
+  /** Resident lanes (#134); routes answer empty without it. */
   lanes?: Lanes;
+  /** Repo profiles (#133); built on the store's database when absent. */
+  profiles?: RepoProfiles;
+  /** Seeds missing profiles and learns from job reports; profiles stay as written without it. */
+  learner?: { seed(repo: string): boolean; observe(job: FinishedJob): boolean };
   /** The global pause; without it fio is never paused. */
   pause?: Pause;
   actions: ActionStore;
@@ -112,6 +119,14 @@ export function createApp(store: Store, o: AppOptions) {
     });
   const tags = o.tags ?? new TagStore(store.db);
   o.dashboard.observe((dashboard) => tags.mirror(dashboard));
+  const profiles = o.profiles ?? new RepoProfiles(store.db, o.records);
+  o.dashboard.observe((dashboard) => profiles.observe(dashboard));
+  /** A managed repo's profile; one without a seed is queued for it, so first use starts it. */
+  const profileOf = (repo: string) => {
+    const p = profiles.get(repo);
+    if (!profiles.seeded(repo) && o.repos.list().includes(repo)) o.learner?.seed(repo);
+    return p;
+  };
   const tagged = <T extends { id: string }>(source: string, item: T) => {
     tags.flush();
     return { ...item, tags: tags.itemTags(`${source}:${item.id}`) };
@@ -176,6 +191,7 @@ export function createApp(store: Store, o: AppOptions) {
     ...watchTools(o.watch, o.dashboard),
     ...recordTools(o.records, research),
     ...researchTools(research),
+    ...profileTools(profiles, (repo) => o.learner?.seed(repo) ?? false),
     ...tagTools(tags),
     ...healthTools(health),
     ...(o.pause ? pauseTools(o.pause) : []),
@@ -195,33 +211,26 @@ export function createApp(store: Store, o: AppOptions) {
       );
     }
   };
-  o.jobs.events.on(
-    "finished",
-    (job: {
-      id: string;
-      kind: string;
-      project: string;
-      status: string;
-      result: JobResult | null;
-    }) => {
-      if (job.result) changes.report(job.project, job.result);
-      if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
-      const text = [
-        job.result.done,
-        job.result.decisions && `Decisions: ${job.result.decisions}`,
-        job.result.next && `Next: ${job.result.next}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      o.records.add({
-        kind: "job_report",
-        project: job.project,
-        title: `${job.kind} on ${job.project}`,
-        text,
-        source: `job:${job.id}`,
-      });
-    },
-  );
+  o.jobs.events.on("finished", (job: FinishedJob & { result: JobResult | null }) => {
+    if (job.result) changes.report(job.project, job.result);
+    // What the report names (commands, conventions, gotchas) can join the repo's profile.
+    if (job.status === "done" || job.status === "failed") o.learner?.observe(job);
+    if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
+    const text = [
+      job.result.done,
+      job.result.decisions && `Decisions: ${job.result.decisions}`,
+      job.result.next && `Next: ${job.result.next}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    o.records.add({
+      kind: "job_report",
+      project: job.project,
+      title: `${job.kind} on ${job.project}`,
+      text,
+      source: `job:${job.id}`,
+    });
+  });
   indexMessages();
   const self = () =>
     gatherSelf({
@@ -300,6 +309,7 @@ export function createApp(store: Store, o: AppOptions) {
     tagged,
     confirmAction,
     self,
+    profileOf,
     afterTurn: () => {
       captureMessages();
       indexMessages();
@@ -308,8 +318,8 @@ export function createApp(store: Store, o: AppOptions) {
   registerConnectorRoutes(app, o, { store, currentTurn: chat.currentTurn });
   registerRepoRoutes(app, o, { tags, changes, changesCache, publications, captureMessages });
   registerRecordRoutes(app, o, { research, tags });
-  registerJobRoutes(app, o, { tagged, self, staleMs });
-  registerLaneRoutes(app, o);
+  registerJobRoutes(app, o, { tagged, self, staleMs, profileOf });
+  registerLaneRoutes(app, o, { profiles, profileOf });
   registerPauseRoutes(app, o);
   registerActionRoutes(app, o, { tagged, confirmAction });
   registerWatchRoutes(app, o, { tagged });

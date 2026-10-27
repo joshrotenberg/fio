@@ -12,6 +12,7 @@ import {
 import type { AppOptions } from "../app.ts";
 import { monthStart } from "../harness.ts";
 import { profileFor } from "../profiles.ts";
+import { profileBlock, type RepoProfiles } from "../repoprofile.ts";
 import { SELF_REVIEW_SYSTEM, selfReviewPrompt } from "../selfreview.ts";
 import type { SelfView, Tagged } from "./shared.ts";
 
@@ -19,9 +20,24 @@ import type { SelfView, Tagged } from "./shared.ts";
 export function registerJobRoutes(
   app: Hono,
   o: Pick<AppOptions, "jobs" | "sprites" | "dashboard">,
-  d: { tagged: Tagged; self: SelfView; staleMs: number },
+  d: { tagged: Tagged; self: SelfView; staleMs: number; profileOf: RepoProfiles["get"] },
 ) {
-  const { tagged, self, staleMs } = d;
+  const { tagged, self, staleMs, profileOf } = d;
+  /**
+   * An agent job's prompt with its repo's profile ahead of the task, so the worker puts it after
+   * the work-style rules. Added at claim, so a retry reads the profile as it is then.
+   */
+  const withProfile = (job: Job): Job => {
+    const { repo, prompt } = job.input as { repo?: unknown; prompt?: unknown };
+    if (!(job.kind === "claude-code" || job.kind === "codex")) return job;
+    if (typeof repo !== "string" || typeof prompt !== "string") return job;
+    const p = profileOf(repo);
+    if (!p) return job;
+    o.jobs.addEvents(job.id, [
+      { type: "status", text: `repo profile revision ${p.revision} included`, data: {} },
+    ]);
+    return { ...job, input: { ...job.input, prompt: `${profileBlock(p)}\n\n${prompt}` } };
+  };
 
   app.get("/api/jobs", (c) => {
     const q = z
@@ -172,7 +188,7 @@ export function registerJobRoutes(
     const id = c.req.param("id");
     o.jobs.requeueStale(staleMs);
     const first = o.jobs.claim(id, body.data);
-    if (first) return c.json({ job: first });
+    if (first) return c.json({ job: withProfile(first) });
     if (o.jobs.restartRequested(id) !== null) return c.json({ job: null, restart: true });
     const job = await new Promise<Job | undefined>((resolve) => {
       const timer = setTimeout(() => {
@@ -189,6 +205,9 @@ export function registerJobRoutes(
       };
       o.jobs.events.on("job", retry);
     });
-    return c.json({ job: job ?? null, restart: o.jobs.restartRequested(id) !== null });
+    return c.json({
+      job: job ? withProfile(job) : null,
+      restart: o.jobs.restartRequested(id) !== null,
+    });
   });
 }

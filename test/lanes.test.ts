@@ -37,8 +37,8 @@ const setup = () => {
   return { db, jobs, lanes, w };
 };
 
-describe("lane setting and profile", () => {
-  it("defaults to cold, keeps the time a repo turned resident, and keeps profile revisions", () => {
+describe("lane setting", () => {
+  it("defaults to cold and keeps the time a repo turned resident", () => {
     const { lanes } = setup();
     expect(lanes.mode("josh/snodo")).toBe("cold");
     expect(lanes.resident("josh/snodo", "implement_issue")).toBe(false);
@@ -51,10 +51,6 @@ describe("lane setting and profile", () => {
     });
     expect(lanes.resident("josh/snodo", "implement_issue")).toBe(true);
     expect(lanes.resident("josh/snodo", "review_pr")).toBe(false);
-    lanes.setProfile("josh/snodo", "## Commands\nmix test", "lane roll 1", 10);
-    lanes.setProfile("josh/snodo", "## Commands\nmix test --cover", "hand", 20);
-    expect(lanes.profile("josh/snodo")?.text).toContain("--cover");
-    expect(lanes.revisions("josh/snodo").map((r) => r.source)).toEqual(["hand", "lane roll 1"]);
   });
 });
 
@@ -114,10 +110,15 @@ describe("lane mailbox", () => {
     expect(jobs.claim("mac", { ...mac, running: 1 })?.id).toBe(next?.id);
   });
 
-  it("leaves a cold repo's work as one cold job per tick", async () => {
+  it("leaves a cold repo's work as cold jobs, one per issue", async () => {
     const { jobs, w } = setup();
     await w.tick(dash([repo("snodo", { pulls: [], issues: [issue(50), issue(51)] })]), 1000);
-    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).toEqual(["claude-code"]);
+    expect(
+      jobs
+        .list({ status: "queued" })
+        .map((j) => j.kind)
+        .sort(),
+    ).toEqual(["claude-code", "codex"]);
   });
 });
 
