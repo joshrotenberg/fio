@@ -50,6 +50,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   vi.spyOn(api, "tags").mockImplementation(async (selected = []) => view(selected));
+  vi.spyOn(api, "research").mockResolvedValue({ research: [] });
 });
 afterEach(async () => {
   await act(async () => root.unmount());

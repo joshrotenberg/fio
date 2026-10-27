@@ -322,7 +322,16 @@ document as it was. A write-up or a read within the default budget (30 minutes, 
 starts at once; a prototype or a bigger budget proposes a card and is queued on Confirm. The
 worker stops a job at its budget's minutes; the token figure is given to the agent as a limit,
 not metered. A research job never pushes, and `sprites: true` is refused until throwaway
-Sprites exist. The Home view and promotion are not built yet.
+Sprites exist.
+
+Home has a Research section (and a Research filter): open questions first, then answered
+ones, with a search box over the question and current text; superseded documents only show
+up in a search. A document opens to its current revision, its links, and its revisions, any
+of which can be read. Its follow-up box starts a write-up, or a read in one of the repos,
+through `POST /api/research/:name/follow-up`; an empty box runs the question again. A
+prototype or a bigger budget is refused there with the reason and asked for in the chat
+instead. `GET /api/research/:name` includes the queued or running job on the document, and
+the follow-up box gives way to it while it runs. Promotion is not built yet.
 
 Tags share one vocabulary across records, conversation messages, jobs, watch work and proposals,
 pending actions, and mirrored GitHub issues and PRs. Existing rows are indexed on startup once;

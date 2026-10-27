@@ -17,7 +17,7 @@ import {
   WorkerClaim,
   WorkerRestart,
 } from "../shared/jobs.ts";
-import { ResearchStatus } from "../shared/research.ts";
+import { ResearchStatus, StartResearch } from "../shared/research.ts";
 import {
   type ChatEvent,
   ChatRequest,
@@ -29,7 +29,12 @@ import { RepoSettings, SETTING_KEYS, type SettingKey } from "../shared/settings.
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import type { FinishedJob } from "./agents/profile.ts";
-import { addResearchRevision } from "./agents/research.ts";
+import {
+  activeResearchJob,
+  addResearchRevision,
+  needsConfirmation,
+  startResearch,
+} from "./agents/research.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
@@ -1090,9 +1095,40 @@ export function createApp(store: Store, o: AppOptions) {
   app.get("/api/research/:name", (c) => {
     const name = c.req.param("name");
     const d = research.get(name);
+    const job = d ? activeResearchJob(o.jobs, name) : undefined;
     return d
-      ? c.json({ ...d, revisions: research.revisions(name) })
+      ? c.json({
+          ...d,
+          revisions: research.revisions(name),
+          job: job ? { id: job.id, status: job.status, mode: job.input.mode ?? null } : null,
+        })
       : c.json({ error: "not found" }, 404);
+  });
+
+  // A follow-up from the document view, or its question run again when the text is empty.
+  // It starts what start_research starts at once; anything that needs the person's
+  // confirmation (a prototype, a bigger budget) is refused with the reason, for the chat.
+  app.post("/api/research/:name/follow-up", async (c) => {
+    const name = c.req.param("name");
+    if (!research.get(name)) return c.json({ error: "not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = StartResearch.safeParse({
+      name,
+      follow_up:
+        typeof body.follow_up === "string" && body.follow_up.trim() ? body.follow_up : undefined,
+      mode: body.mode,
+      repo: body.repo || undefined,
+    });
+    if (!parsed.success)
+      return c.json({ error: parsed.error.issues.map((i) => i.message).join("; ") }, 400);
+    const why = needsConfirmation(parsed.data);
+    if (why) return c.json({ error: `${why}; ask for it in the chat` }, 409);
+    try {
+      const { job } = startResearch({ research, jobs: o.jobs }, parsed.data);
+      return c.json({ job: job.id, kind: job.kind, status: job.status });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
+    }
   });
 
   // A self review: a subagent reads what fio is, what failed, and what is open, and suggests issues.
