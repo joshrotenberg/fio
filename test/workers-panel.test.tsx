@@ -119,6 +119,7 @@ async function render() {
           messages: 0,
           providers: [],
           context_tokens: 0,
+          context_budget: 60_000,
         })}
         dashboard={dashboard}
         changes={null}

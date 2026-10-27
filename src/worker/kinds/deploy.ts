@@ -11,8 +11,10 @@ const Input = z.object({
   /** The merge that asked for the deploy; the checkout must contain it. */
   sha: z.string().default(""),
   reason: z.string().default(""),
-  /** The merged pull request, recorded in the build so the capo can say where it came from. */
+  /** The newest merged pull request, recorded in the build so the capo can say where it came from. */
   pr: z.number().int().positive().optional(),
+  /** Every pull request the deploy ships, for the report. */
+  prs: z.array(z.number().int().positive()).default([]),
   /** The capo's own settings, so the new version keeps them. */
   env: z.record(z.string(), z.string()).default({}),
 });
@@ -84,8 +86,11 @@ export function deployKind(deps: { exec?: Exec } = {}): JobKind {
       const head = (await step("git", ["rev-parse", "HEAD"]))[0]?.trim() ?? "";
       await step("npm", ["ci", "--no-audit", "--no-fund"]);
       const lines = await step("scripts/deploy.sh", [input.sprite]);
+      const shipped = input.prs.length
+        ? ` Shipped ${input.prs.map((n) => `${input.repo}#${n}`).join(", ")}.`
+        : "";
       return {
-        done: `Deployed ${input.repo} at ${head.slice(0, 7)} to the Sprite ${input.sprite}${input.reason ? ` (${input.reason})` : ""}.`,
+        done: `Deployed ${input.repo} at ${head.slice(0, 7)} to the Sprite ${input.sprite}${input.reason ? ` (${input.reason})` : ""}.${shipped}`,
         next: "",
         blockers: "",
         decisions: "",

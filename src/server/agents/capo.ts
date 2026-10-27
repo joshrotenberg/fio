@@ -85,12 +85,19 @@ export async function runCapo(
       partial = t;
     });
   } catch (e) {
+    const cause = e instanceof Error ? e.message : String(e);
     const note = signal?.aborted
       ? "(stopped before the reply finished)"
-      : `(the turn failed: ${e instanceof Error ? e.message : String(e)})`;
+      : `(the turn failed: ${cause})`;
     const failed = store.add(
       "assistant",
-      [{ type: "text", text: partial ? `${partial}\n\n${note}` : note }],
+      [
+        {
+          type: "text",
+          text: partial ? `${partial}\n\n${note}` : note,
+          ...(!signal?.aborted ? { turn_error: cause } : {}),
+        },
+      ],
       {
         provider: provider.id,
         model: provider.model,
