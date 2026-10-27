@@ -604,6 +604,24 @@ describe("merge gate", () => {
     });
   });
 
+  it("keeps the same merge proposal while dashboard mergeability is unknown", async () => {
+    const { github, w } = setup();
+    const pub = (mergeable: "mergeable" | "unknown" = "mergeable") =>
+      dash([repo("fio", { private: false, pulls: [pull(7, { mergeable })] })]);
+    github.setRest("/repos/josh/fio/pulls/7", livePull("sha7"));
+    const [p] = await w.tick(pub(), 1000);
+    expect(p).toMatchObject({ action: "merge_pr", status: "proposed", rule: "public-repo" });
+
+    expect(await w.tick(pub("unknown"), 2000)).toEqual([]);
+    expect(await w.tick(pub(), 3000)).toEqual([]);
+    // The same card at the same head; its context is refreshed each pass (#137).
+    expect(w.list().map((x) => [x.id, x.status, x.rule, x.sha])).toEqual([
+      [p?.id, "proposed", "public-repo", p?.sha],
+    ]);
+    expect(w.proposals().map((w) => w.id)).toEqual([p?.id]);
+    expect(merges(github)).toEqual([]);
+  });
+
   it("retires a merge proposal when the head moves, and keeps an unknown answer on the card", async () => {
     const db = new DatabaseSync(":memory:");
     const github = new FakeGitHub([]);

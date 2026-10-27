@@ -13,6 +13,7 @@ import type {
   Reaction,
   Status,
 } from "../../shared/schema.ts";
+import type { RepoSettingsView, SettingChange, SettingKey } from "../../shared/settings.ts";
 import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
@@ -67,6 +68,8 @@ export type WatchView = {
     pass?: string;
     updated_at: number;
   }[];
+  /** Recent changes to repo settings, newest first. */
+  settings_changes?: SettingChange[];
 };
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
@@ -172,6 +175,11 @@ export const api = {
     }>(`/api/actions/${id}/${what}`, { method: "POST" }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
+  repoSettings: (repo: string) => req<RepoSettingsView>(`/api/repos/${repo}/settings`),
+  setRepoSetting: (repo: string, key: SettingKey, value: string | number | null) =>
+    req<RepoSettingsView>(`/api/repos/${repo}/settings`, json("PUT", { key, value })),
+  resetRepoSettings: (repo: string) =>
+    req<RepoSettingsView>(`/api/repos/${repo}/settings`, { method: "DELETE" }),
   pause: (o: { hours?: number; reason?: string } = {}) =>
     req<PauseInfo>("/api/pause", {
       method: "POST",
