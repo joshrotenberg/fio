@@ -54,6 +54,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
   attempt, a moved head retires the merge proposal, and the GitHub status and message of a
   failed attempt show on the Watch card and in `list_work`.
+- Stale Needs you items retire on their own. Every watch tick, and a dashboard read at most
+  once a minute, looks up the issues and PRs behind open job questions, writes waiting for
+  confirmation, and failed writes in one GraphQL query. A question whose target closed gets
+  the answer `(closed)` or `(closed: merged)`; a waiting merge, mark ready, or close on a
+  closed target is dismissed, while a comment or label stays; a failed write is dismissed.
+  The server log names what each sweep retired, and the health line shows "N retired".
 - The dashboard's actions from the chat: confirm or dismiss a pending card by id ("yes, file
   it"; a card is never confirmed in the reply that proposed it), answer a job's attention item,
   cancel or retry a job (both behind a card; a retry may move to the other harness or another
@@ -406,6 +412,19 @@ ready, then merging. Ready and merge are direct GitHub calls by the capo, re-che
 the last look and recorded as actions, not agent jobs. fio records check results and review
 verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
+approves a proposal. Conflicts start with a `plain_merge` job, no model: it merges the
+default branch into the PR's branch with rerere on in the worker's base clones (worktrees
+share the recorded resolutions) and the `union` driver where `.gitattributes` names it (fio
+names `README.md` and `docs/*.md`), runs the repo's check, and pushes when it passes, which
+also records that check for the new head. The push is leased on the head the job started
+from, so a branch that moved meanwhile (even to an ancestor of the merge) is left alone and
+the work is planned again. Watch picks a plain merge only when a live worker that runs
+`plain_merge` also declares the repo and the `gh` credential. A merge that still conflicts, a failing check, or
+a failed job hands the work to an agent with what the merge found; each head gets one plain
+merge. When the new head is a merge on top of the reviewed head and the PR's own changes
+against the default branch match before and after (from GitHub's compare API, hunk line
+numbers aside), the approval carries to the new head and the watch log records the carry
+instead of queuing `review_pr`. Jobs run with a hermetic context:
 approves a proposal. A job that finishes, done or failed, starts a pass for its repo 30
 seconds later on a fresh dashboard, so a PR takes its next step without waiting for the
 timer; finishes inside those 30 seconds share one pass, and passes run one after another. A
@@ -418,7 +437,24 @@ labels. Issues without an area label use the target and repo limits. Approving a
 whose target has an active job, or whose area is held, keeps it proposed with the reason
 (`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
 pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
-and In flight. Jobs run with a hermetic context:
+and In flight.
+
+Each repo has rules, stored in the `repo_settings` table and changed from the gear beside the
+repo in the Repos section (or `GET`/`PUT`/`DELETE /api/repos/:owner/:name/settings`, or
+`set_repo_setting` from the chat behind a card). Each step (implement, check, review, address
+review, fix checks, resolve conflicts, mark ready, merge) is act, ask, or off. A private repo
+acts on all of them by default, implementing only p1 issues sized small or medium unattended;
+a public repo asks on implement, address, fix, conflicts, and merge. Merge `auto` (the
+private default) turns on GitHub auto-merge when the repo allows it and its base branch
+requires status checks, and otherwise merges directly once checked and approved; fio's own
+repo always merges directly so the deploy follows. The merge method (the repo's allowed one,
+squash first), branch deletion, the harness for agent work, and the large diff threshold (800
+lines) are settings too. Contributor work, changes to CI, secrets, deploy or install files,
+changes to fio's own rules, a step that failed before, and releases ask whatever the settings
+say. A change applies on the next tick, which re-decides proposals it turns into acts or
+skips, and is logged in the Watch panel and as a record.
+
+Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 
@@ -550,3 +586,22 @@ the release. Superseded release proposals become stale. After a merge made by fi
 that publication is pending, then checks for GitHub releases each minute and notes the
 published versions and tags with links when they appear. Pending publication checks survive
 a restart.
+
+## Dependency pull requests
+
+The watch loop recognizes Dependabot and Renovate by author (`dependabot`, `dependabot[bot]`,
+`renovate`, or `renovate[bot]`) or a `dependabot/` or `renovate/` branch. These PRs are never
+release-bearing and skip agent review and repair work. Repository CI supplies the check
+result; without CI, fio runs the repository's checks against the head as usual. Failing
+checks stay on the dependency card with a checks link. Conflicts request a bot rebase once
+per head: `@dependabot rebase`, or Renovate's rebase checkbox on the current PR body.
+
+Passing, mergeable updates on private repos merge directly using an allowed method. Public
+updates share one card per repo with per-PR Merge and Merge all controls. Merge all enables
+GitHub auto-merge when the repo allows it, otherwise it merges each PR directly. Confirmation
+covers only the displayed proposals and rechecks their heads, checks, and mergeability.
+Major version changes detected from titles, Dependabot package update lines, or Renovate
+tables, and explicitly marked major updates, always ask separately. Updates without parsed
+version details also ask separately and display the PR title on the card. Workflow and
+deployment script changes still ask under the reach rule; upstream release notes do not
+trigger that rule.

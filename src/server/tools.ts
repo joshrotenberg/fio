@@ -7,6 +7,7 @@ export { pauseTools } from "./tools/pause.ts";
 export { profileTools } from "./tools/profiles.ts";
 export { recordTools } from "./tools/records.ts";
 export { researchTools, startResearchTool } from "./tools/research.ts";
+export { settingsTools } from "./tools/settings.ts";
 export { limitResult, type Tool, tool } from "./tools/shared.ts";
 export { tagTools } from "./tools/tags.ts";
 export { watchTools } from "./tools/watch.ts";

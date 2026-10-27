@@ -96,9 +96,11 @@ Decided with the author on 2026-10-23; the rules are a starting point and will c
   The watch loop turns state into work: an open issue gets implemented, an open PR gets
   reviewed, failing checks get fixed, conflicts get resolved, a ready PR gets merged.
   `decide` returns act, ask, or skip with a reason, erring toward ask: contributor issues and
-  PRs, release-bearing changes, blocked items, public repos, changes touching CI, secrets or
-  deploy, large diffs, repeated failures, and issues that are not marked p1 with a small or
-  medium size all ask first; epics, research, and explorations are skipped. Asks are yes or
+  PRs, release-bearing changes, blocked items, changes touching CI, secrets or deploy, large
+  diffs, and repeated failures ask first; epics, research, and explorations are skipped.
+  Per-repo settings (since 2026-10-24) set each step to act, ask, or off: by default a
+  private repo implements only p1 issues sized small or medium unattended, and a public repo
+  asks on everything but checks, reviews, and marking ready. Asks are yes or
   no buttons in the Watch panel, capped per tick so a backlog does not flood it.
   In fio's own repo (`FIO_SELF_REPO`, default joshrotenberg/fio), a merge that changes how fio
   decides or ships itself always asks: the decide rules, profiles, prompts, the watch loop,

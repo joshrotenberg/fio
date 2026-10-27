@@ -1,5 +1,6 @@
 import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
+import type { Dependency } from "../../shared/dependencies.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { ProposalContext } from "../../shared/proposals.ts";
@@ -13,6 +14,7 @@ import type {
   Reaction,
   Status,
 } from "../../shared/schema.ts";
+import type { RepoSettingsView, SettingChange, SettingKey } from "../../shared/settings.ts";
 import type { TagView } from "../../shared/tags.ts";
 
 export class AuthError extends Error {}
@@ -32,6 +34,11 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export type WatchView = {
+  /** The last stale sweep of Needs you: items retired because their target closed or merged. */
+  sweep?: {
+    at: number;
+    retired: { kind: "attention" | "write"; id: string; target: string; outcome: string }[];
+  } | null;
   last: {
     at: number;
     error: string | null;
@@ -58,6 +65,7 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    dependency?: Dependency;
     release?: Release;
     release_check?: string;
     context?: ProposalContext;
@@ -67,6 +75,8 @@ export type WatchView = {
     pass?: string;
     updated_at: number;
   }[];
+  /** Recent changes to repo settings, newest first. */
+  settings_changes?: SettingChange[];
 };
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
@@ -170,8 +180,18 @@ export const api = {
       result: Record<string, unknown> | null;
       error: string | null;
     }>(`/api/actions/${id}/${what}`, { method: "POST" }),
+  mergeDependencies: (ids: string[]) =>
+    req<{ work: WatchView["work"] }>("/api/work/dependencies/approve", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
+  repoSettings: (repo: string) => req<RepoSettingsView>(`/api/repos/${repo}/settings`),
+  setRepoSetting: (repo: string, key: SettingKey, value: string | number | null) =>
+    req<RepoSettingsView>(`/api/repos/${repo}/settings`, json("PUT", { key, value })),
+  resetRepoSettings: (repo: string) =>
+    req<RepoSettingsView>(`/api/repos/${repo}/settings`, { method: "DELETE" }),
   pause: (o: { hours?: number; reason?: string } = {}) =>
     req<PauseInfo>("/api/pause", {
       method: "POST",

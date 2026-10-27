@@ -45,7 +45,7 @@ export function checkCommand(repo: string): string | null {
   return null;
 }
 
-async function sh(
+export async function sh(
   cmd: string,
   cwd: string,
   ctx: KindContext,

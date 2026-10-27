@@ -1,3 +1,4 @@
+import { RepoSettings } from "../../shared/settings.ts";
 import {
   type ActionKind,
   type ActionStore,
@@ -10,11 +11,14 @@ import {
   RepoRef,
   RetryJob,
   SetLabels,
+  SetRepoSetting,
 } from "../actions.ts";
 import type { GitHub } from "../github.ts";
 import type { JobStore } from "../jobs.ts";
 import { classify, type PullRow } from "../mergeable.ts";
 import type { RepoList } from "../repos.ts";
+import type { RepoSettingsStore } from "../settings.ts";
+import { settingChoices } from "./settings.ts";
 
 import { type Tool, tool } from "./shared.ts";
 
@@ -30,6 +34,7 @@ export function writeTools(
   repos: RepoList,
   jobs: JobStore,
   onProposal: (id: string) => void,
+  settings?: RepoSettingsStore,
 ): Tool[] {
   const AWAIT =
     "Nothing happens until the person confirms the card in the chat. Say in your text what you proposed and why.";
@@ -144,6 +149,33 @@ export function writeTools(
         return propose("remove_repo", { repo: name }, `Remove ${name} from the repos fio manages`);
       },
     ),
+    ...(settings
+      ? [
+          tool(
+            "set_repo_setting",
+            `Propose changing one of a repo's rules (see get_repo_settings for the keys and choices), or resetting it to the default with null. The next watch tick applies it. ${AWAIT}`,
+            SetRepoSetting.pick({ repo: true, key: true, value: true }),
+            async (input) => {
+              const name = repos.list().find((r) => r.toLowerCase() === input.repo.toLowerCase());
+              if (!name)
+                throw new Error(`${input.repo} is not in the list: ${repos.list().join(", ")}`);
+              if (input.value !== null) {
+                const ok = RepoSettings.shape[input.key].safeParse(input.value);
+                if (!ok.success)
+                  throw new Error(`invalid ${input.key}: ${settingChoices(input.key)}`);
+              }
+              const r = await gh.rest<{ private?: boolean }>(`/repos/${name}`);
+              const isPrivate = r.private === true;
+              const before = settings.resolved(name, isPrivate)[input.key];
+              return propose(
+                "set_repo_setting",
+                { repo: name, key: input.key, value: input.value, private: isPrivate },
+                `Set ${name} ${input.key} from ${before} to ${input.value ?? "the default"}`,
+              );
+            },
+          ),
+        ]
+      : []),
     tool(
       "cancel_job",
       `Propose stopping a queued or running job, by id or a unique prefix. ${AWAIT}`,
