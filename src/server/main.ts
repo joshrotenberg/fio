@@ -5,7 +5,7 @@ import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
 import { ProfileLearner } from "./agents/profile.ts";
 import { TopicTagger } from "./agents/tag.ts";
-import { createApp } from "./app.ts";
+import { contextBudgetFrom, createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
 import { Store } from "./db.ts";
 import { Deployer, deployConfig } from "./deploy.ts";
@@ -158,6 +158,7 @@ const app = createApp(store, {
   uploadsDir: join(dataDir, "uploads"),
   sprites,
   summarizeEvery: Number(process.env.FIO_SUMMARIZE_EVERY ?? 20),
+  contextBudget: contextBudgetFrom(),
   architecture,
   afterMerge,
   build,

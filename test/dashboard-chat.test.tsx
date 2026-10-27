@@ -106,7 +106,8 @@ beforeEach(() => {
             github: { configured: true, login: "josh", scopes: ["repo"] },
             repos: ["josh/fio"],
             messages: 0,
-            context_tokens: 0,
+            context_tokens: 44_500,
+            context_budget: 60_000,
           }),
         );
       if (path === "/api/outputs")
@@ -205,6 +206,7 @@ describe("dashboard discussions", () => {
     expect(text).toContain("codex failed, just now: failed command");
     // The health line counts the failed write with the failed job, as the cards do.
     expect(text).toContain("2 failed today");
+    expect(text).toContain("context 45k of 60k");
     expect(
       Array.from(container.querySelectorAll("main button")).filter((b) => b.textContent === "Done"),
     ).toHaveLength(4);

@@ -43,6 +43,7 @@ export function EnvironmentPanels({ status }: { status: Status | null }) {
             rows={[
               ["Messages", String(status.messages)],
               ["Tokens", `about ${formatTokens(status.context_tokens)}`],
+              ["Budget", `${formatTokens(status.context_budget)} per turn`],
               [
                 "Summarized",
                 status.summarized ? `up to message ${status.summarized}` : "nothing yet",
@@ -515,7 +516,7 @@ function Muted({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted">{children}</p>;
 }
 
-function formatTokens(n: number): string {
+export function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 }
 
