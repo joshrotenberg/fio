@@ -60,6 +60,9 @@ let container: HTMLDivElement;
 let posts: { url: string; body: unknown }[];
 let refuse: string | null;
 let job: ResearchView["job"];
+let listUrls: string[];
+/** Search requests held until the test resolves them, by query, to answer out of order. */
+let held: Map<string, () => void> | null;
 const flush = () => act(async () => new Promise((r) => setTimeout(r, 300)));
 const click = async (el: Element | null | undefined) => {
   if (!el) throw new Error("missing target");
@@ -81,6 +84,8 @@ beforeEach(() => {
   posts = [];
   refuse = null;
   job = null;
+  listUrls = [];
+  held = null;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -95,8 +100,18 @@ beforeEach(() => {
       }
       if (url.startsWith("/api/research/otp")) return Response.json(view(job));
       if (url.startsWith("/api/research?")) {
-        const q = new URL(url, "http://x").searchParams.get("q");
-        return Response.json({ research: q ? list.filter((d) => d.question.includes(q)) : list });
+        listUrls.push(url);
+        const params = new URL(url, "http://x").searchParams;
+        const q = params.get("q");
+        const project = params.get("project");
+        const rows = list.filter(
+          (d) => (!q || d.question.includes(q)) && (!project || d.project === project),
+        );
+        if (q && held) {
+          const wait = held;
+          await new Promise<void>((resolve) => wait.set(q, resolve));
+        }
+        return Response.json({ research: rows });
       }
       return Response.json({});
     }),
@@ -108,14 +123,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(o: { jobs?: JobsView; shown?: (p: string) => boolean } = {}) {
+async function render(o: { jobs?: JobsView; project?: string } = {}) {
   await act(async () =>
     root.render(
-      <Research
-        jobs={o.jobs ?? null}
-        repos={["josh/fio", "josh/campo"]}
-        shown={o.shown ?? (() => true)}
-      />,
+      <Research jobs={o.jobs ?? null} repos={["josh/fio", "josh/campo"]} project={o.project} />,
     ),
   );
   await flush();
@@ -138,7 +149,7 @@ describe("research on home", () => {
 
   it("applies the repo filter to the project and shows a running job", async () => {
     await render({
-      shown: (p) => p === "josh/fio",
+      project: "josh/fio",
       jobs: {
         ...jobs,
         jobs: [{ ...baseJob, id: "j1", status: "running", input: { research: "otp" } }],
@@ -189,5 +200,29 @@ describe("research on home", () => {
     await flush();
     expect(posts[0]?.body).toEqual({ follow_up: "", mode: "read", repo: "josh/fio" });
     expect(container.textContent).toContain("job 12345678 is already running on otp");
+  });
+
+  it("asks the server for the filtered repo, so its limit applies after the filter", async () => {
+    await render({ project: "josh/campo" });
+    expect(listUrls.at(-1)).toContain("&project=josh%2Fcampo");
+    expect(container.textContent).toContain("Is campo fast?");
+    expect(container.textContent).not.toContain("OTP on Sprites?");
+  });
+
+  it("keeps the newest search's results when an older search answers last", async () => {
+    await render();
+    held = new Map();
+    const search = container.querySelector('input[aria-label="Search research"]');
+    await type(search, "OTP");
+    await flush();
+    await type(search, "Old");
+    await flush();
+    expect([...held.keys()]).toEqual(["OTP", "Old"]);
+    await act(async () => held?.get("Old")?.());
+    await flush();
+    await act(async () => held?.get("OTP")?.());
+    await flush();
+    expect(container.textContent).toContain("Old question");
+    expect(container.textContent).not.toContain("OTP on Sprites?");
   });
 });

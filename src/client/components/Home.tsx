@@ -251,7 +251,11 @@ export function Home({
               />
             )}
             {(filter.kind === "all" || filter.kind === "research") && (
-              <Research jobs={jobs} repos={repos} shown={shown} />
+              <Research
+                jobs={jobs}
+                repos={repos}
+                project={filter.repo === "all" ? undefined : filter.repo}
+              />
             )}
             {filter.kind === "all" && (
               <Details>

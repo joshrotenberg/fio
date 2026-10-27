@@ -178,9 +178,9 @@ export const api = {
     req<{ records: RecordHit[]; total: number }>(
       `/api/records?limit=20${q ? `&q=${encodeURIComponent(q)}` : ""}${kind ? `&kind=${kind}` : ""}`,
     ),
-  research: (o: { q?: string; status?: ResearchStatus } = {}) =>
+  research: (o: { q?: string; status?: ResearchStatus; project?: string } = {}) =>
     req<{ research: ResearchDocument[] }>(
-      `/api/research?limit=50${o.q ? `&q=${encodeURIComponent(o.q)}` : ""}${o.status ? `&status=${o.status}` : ""}`,
+      `/api/research?limit=50${o.q ? `&q=${encodeURIComponent(o.q)}` : ""}${o.status ? `&status=${o.status}` : ""}${o.project ? `&project=${encodeURIComponent(o.project)}` : ""}`,
     ),
   researchDocument: (name: string) =>
     req<ResearchView>(`/api/research/${encodeURIComponent(name)}`),

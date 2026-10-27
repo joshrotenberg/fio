@@ -118,3 +118,20 @@ describe("research follow-ups from the document view", () => {
     expect((await (await app.request("/api/research/otp")).json()).job).toBeNull();
   });
 });
+
+describe("research list by project", () => {
+  it("finds a repo's document beyond the global first page", async () => {
+    const { app, research } = build();
+    const t = Date.now();
+    for (let i = 0; i < 50; i++)
+      research.create({ name: `fio-q-${i}`, question: `Question ${i}?`, project: "josh/fio" }, t);
+    research.write(
+      { name: "campo-sync", question: "Sync?", project: "josh/campo", text: "## Answer\n\nYes." },
+      t - 60_000,
+    );
+    const names = async (url: string) =>
+      ((await (await app.request(url)).json()).research as { name: string }[]).map((d) => d.name);
+    expect(await names("/api/research?limit=50")).not.toContain("campo-sync");
+    expect(await names("/api/research?limit=50&project=josh%2Fcampo")).toEqual(["campo-sync"]);
+  });
+});

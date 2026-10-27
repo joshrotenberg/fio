@@ -1,5 +1,5 @@
 import { Archive, Check, CircleDot, Search } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResearchDocument, ResearchMode, ResearchStatus } from "../../shared/research.ts";
 import { AuthError, api, type JobsView, type ResearchView } from "../lib/api.ts";
 import { Button, Muted, RepoTag, Section } from "./Home.tsx";
@@ -14,32 +14,35 @@ import { RefMarkdown, Refs } from "./Refs.tsx";
 export function Research({
   jobs,
   repos,
-  shown,
+  project,
 }: {
   jobs: JobsView | null;
   /** Repos a read follow-up can run in. */
   repos: string[];
-  /** The repo filter, applied to each document's project. */
-  shown: (project: string) => boolean;
+  /** The repo filter, applied by the server before its limit; every project when absent. */
+  project?: string;
 }) {
   const [q, setQ] = useState("");
   const [docs, setDocs] = useState<ResearchDocument[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const load = useCallback(
-    () =>
-      api
-        .research({ q: q.trim() || undefined })
-        .then((r) => {
-          setDocs(r.research);
-          setError(null);
-        })
-        .catch((e) => {
-          if (e instanceof AuthError) throw e;
-          setError(e instanceof Error ? e.message : String(e));
-        }),
-    [q],
-  );
+  // Each load takes a generation; a response from an older one (a search since edited) is dropped.
+  const generation = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++generation.current;
+    return api
+      .research({ q: q.trim() || undefined, project })
+      .then((r) => {
+        if (mine !== generation.current) return;
+        setDocs(r.research);
+        setError(null);
+      })
+      .catch((e) => {
+        if (e instanceof AuthError) throw e;
+        if (mine !== generation.current) return;
+        setError(e instanceof Error ? e.message : String(e));
+      });
+  }, [q, project]);
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 250 : 0);
     const timer = setInterval(() => void load(), 30_000);
@@ -54,9 +57,7 @@ export function Research({
       .map((j) => [String(j.input.research), j.status]),
   );
   // Superseded documents only come up in a search.
-  const rows = (docs ?? []).filter(
-    (d) => shown(d.project) && (q.trim() !== "" || d.status !== "superseded"),
-  );
+  const rows = (docs ?? []).filter((d) => q.trim() !== "" || d.status !== "superseded");
   const counts = (["open", "answered", "superseded"] as const)
     .map((status) => [status, rows.filter((d) => d.status === status).length] as const)
     .filter(([status, n]) => n > 0 || status !== "superseded")
