@@ -1,5 +1,6 @@
 import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
+import type { Dependency } from "../../shared/dependencies.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
 import type { ProposalContext } from "../../shared/proposals.ts";
@@ -64,6 +65,7 @@ export type WatchView = {
     reason: string;
     status: string;
     job_id: string | null;
+    dependency?: Dependency;
     release?: Release;
     release_check?: string;
     context?: ProposalContext;
@@ -178,6 +180,11 @@ export const api = {
       result: Record<string, unknown> | null;
       error: string | null;
     }>(`/api/actions/${id}/${what}`, { method: "POST" }),
+  mergeDependencies: (ids: string[]) =>
+    req<{ work: WatchView["work"] }>("/api/work/dependencies/approve", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
   repoSettings: (repo: string) => req<RepoSettingsView>(`/api/repos/${repo}/settings`),

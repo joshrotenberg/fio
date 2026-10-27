@@ -223,7 +223,8 @@ describe("proposal decision snapshots", () => {
           pulls: [
             pull(7, {
               title: "chore(deps): bump dependencies",
-              author: "dependabot[bot]",
+              // A bot that is not a dependency bot, so the PR keeps the review path (#138).
+              author: "github-actions[bot]",
               author_type: "Bot",
               body: "Built by fio (claude-code)",
               files: ["package.json"],
@@ -236,7 +237,7 @@ describe("proposal decision snapshots", () => {
     );
     const work = watch.proposals()[0];
     expect(work?.action).toBe("review_pr");
-    expect(work?.context?.summary).toContain("Dependency bump by dependabot[bot] (bot)");
+    expect(work?.context?.summary).toContain("Dependency bump by github-actions[bot] (bot)");
     expect(work?.context?.facts.join("\n")).toContain("fio review on this head: not recorded");
     expect(work?.context?.approve).toContain("codex");
     expect(work?.context?.recommendation).toBeNull();

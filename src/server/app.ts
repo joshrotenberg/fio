@@ -1166,6 +1166,18 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json({ touched, ...watchView() });
   });
 
+  app.post("/api/work/dependencies/approve", async (c) => {
+    const body = z
+      .object({ ids: z.array(z.string().min(1)).min(1).max(100) })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "expected dependency proposal ids" }, 400);
+    try {
+      return c.json({ work: await o.watch.approveDependencies(body.data.ids) });
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
   // --- per-repo rules: read and changed from the settings page, saved at once ---
 
   const repoName = (c: Context) => {

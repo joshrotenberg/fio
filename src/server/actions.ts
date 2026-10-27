@@ -106,6 +106,7 @@ export const ACTION_KINDS = {
   remove_repo: RepoRef,
   cancel_job: CancelJob,
   retry_job: RetryJob,
+  rebase_dependency: PullRef,
   set_repo_setting: SetRepoSetting,
   start_research: StartResearch,
   ready_pr: PullRef,

@@ -28,6 +28,7 @@ import {
 } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
+import { DependencyUpdates, dependencyGroups } from "./DependencyUpdates.tsx";
 import { ActivityPanels, EnvironmentPanels, formatTokens, Repos, relativeTime } from "./Panels.tsx";
 import { PauseBanner } from "./PauseControl.tsx";
 import { ProposalDetails } from "./ProposalDetails.tsx";
@@ -807,7 +808,31 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
   const target = (repo: string, n: unknown, fallback: string) =>
     n === undefined || n === null || n === "" ? fallback : `${repo}#${String(n)}`;
   const all: Need[] = [];
-  for (const w of (watch?.work ?? []).filter((x) => x.status === "proposed")) {
+  const groups = dependencyGroups(watch?.work ?? []);
+  const grouped = new Set(groups.flatMap((g) => g.work.map((w) => w.id)));
+  for (const group of groups)
+    all.push({
+      key: group.key,
+      target: group.key,
+      repo: group.repo,
+      at: Math.max(...group.work.map((w) => w.updated_at)),
+      kind: "proposals",
+      rank: 0,
+      render: (_history, ui) => (
+        <DependencyUpdates
+          group={group}
+          busy={ui.busy === group.key}
+          error={ui.errors[group.key]}
+          onMerge={(id) => void ui.run(group.key, () => api.work(id, "approve"))}
+          onMergeAll={() =>
+            void ui.run(group.key, () => api.mergeDependencies(group.ready.map((w) => w.id)))
+          }
+        />
+      ),
+    });
+  for (const w of (watch?.work ?? []).filter(
+    (x) => x.status === "proposed" && !grouped.has(x.id),
+  )) {
     all.push({
       key: w.id,
       target: target(w.repo, w.number, w.id),
@@ -849,7 +874,7 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
             }
             onClick={() => void ui.run(w.id, () => api.work(w.id, "approve"))}
           >
-            Approve
+            {w.dependency && w.action === "merge_pr" ? "Merge" : "Approve"}
           </Button>
           <Button
             disabled={ui.busy === w.id}

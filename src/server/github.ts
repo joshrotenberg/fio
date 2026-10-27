@@ -53,6 +53,7 @@ fragment RepoFields on Repository {
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
       number title url isDraft createdAt authorAssociation updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
+      autoMergeRequest { enabledAt }
       author { login __typename }
       labels(first: 10) { nodes { name } }
       files(first: 100) { totalCount nodes { path } }
@@ -86,6 +87,7 @@ type RepoNode = {
       title: string;
       url: string;
       isDraft: boolean;
+      autoMergeRequest?: { enabledAt: string } | null;
       updatedAt: string;
       createdAt?: string;
       authorAssociation?: string;
@@ -285,6 +287,7 @@ function toStatus(n: RepoNode): RepoStatus {
       title: p.title,
       url: p.url,
       draft: p.isDraft,
+      auto_merge: Boolean(p.autoMergeRequest),
       author: p.author?.login ?? "",
       author_type: p.author?.__typename,
       author_association: p.authorAssociation,

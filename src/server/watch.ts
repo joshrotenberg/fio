@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { type Dependency, dependencyOf } from "../shared/dependencies.ts";
 import type { Job } from "../shared/jobs.ts";
 import { canRun } from "../shared/jobs.ts";
 import { mergedHead, mergeOutcome } from "../shared/merge.ts";
@@ -55,6 +56,7 @@ export type Work = {
   sha: string;
   /** The harness this work wants, when the lifecycle fixes it (a review by the other one). */
   harness: Harness | null;
+  dependency?: Dependency;
   release?: Release;
   release_check?: string;
   context?: ProposalContext;
@@ -79,6 +81,7 @@ export type Candidate = {
   url: string;
   sha: string;
   harness: Harness | null;
+  dependency?: Dependency;
   release?: Release;
   release_check?: string;
   context?: ProposalContext;
@@ -88,6 +91,8 @@ export type Candidate = {
 /** How close an action is to done; lower goes first when acts compete for a repo's slots. */
 const STAGE: Record<Action, number> = {
   merge_pr: 0,
+  rebase_dependency: 1,
+  dependency_status: 2,
   ready_pr: 0,
   resolve_conflicts: 1,
   fix_checks: 1,
@@ -242,7 +247,7 @@ export function plan(
       ...extra,
     });
     const releaseKey = (p: RepoStatus["pulls"][number]) => {
-      if (p.kind === "pull") return null;
+      if (dependencyOf(p, o.me) || p.kind === "pull") return null;
       const tool = p.release?.tool ?? releaseTool(p);
       if (!tool) return null;
       const r = p.release ?? parseRelease(p, tool);
@@ -264,12 +269,15 @@ export function plan(
         )
       )
         continue;
-      const tool = original.kind === "pull" ? null : releaseTool(original);
-      const pull = original.release
-        ? original
-        : tool
-          ? { ...original, kind: "release" as const, release: parseRelease(original, tool) }
-          : original;
+      const dependency = dependencyOf(original, o.me);
+      const tool = dependency || original.kind === "pull" ? null : releaseTool(original);
+      const pull = dependency
+        ? { ...original, kind: "pull" as const, release: undefined }
+        : original.release
+          ? original
+          : tool
+            ? { ...original, kind: "release" as const, release: parseRelease(original, tool) }
+            : original;
       const release = pull.release
         ? {
             ...pull.release,
@@ -300,6 +308,7 @@ export function plan(
           url: pull.url,
           sha: pull.head_sha,
           harness,
+          dependency,
           release,
           release_check: releaseCheck?.summary,
           decision: decide(action, ctx({ pull }, action, pull.number)),
@@ -318,6 +327,25 @@ export function plan(
         continue;
       }
       const own = pull.checks === "none" ? o.checkOf(full, pull.number, pull.head_sha) : undefined;
+      if (dependency) {
+        if (pull.mergeable === "conflicting") add("rebase_dependency");
+        else if (
+          pull.checks === "failure" ||
+          own?.result === "fail" ||
+          pull.checks === "pending" ||
+          pull.commits === 0
+        )
+          add("dependency_status");
+        else if (pull.checks === "none" && !own) add("check_pr");
+        else if (pull.auto_merge) continue;
+        else if (pull.draft) add("ready_pr");
+        else add("merge_pr");
+        if (own?.result === "fail") {
+          const candidate = out[out.length - 1];
+          if (candidate) candidate.decision.reason = "repository checks failed";
+        }
+        continue;
+      }
       if (pull.mergeable === "conflicting") add("resolve_conflicts");
       else if (pull.checks === "failure" || own?.result === "fail") add("fix_checks");
       else if (pull.checks === "pending" || pull.commits === 0) continue;
@@ -370,7 +398,7 @@ export type WatchDeps = {
   paused?: () => boolean;
 };
 
-const DIRECT: Action[] = ["ready_pr", "merge_pr"];
+const DIRECT: Action[] = ["ready_pr", "merge_pr", "rebase_dependency"];
 
 /** Per-pass counts: cold acts open and implement_issue proposals made, by repo, and who is passing. */
 type Limits = { acts: Map<string, number>; proposed: Map<string, number>; pass: string };
@@ -422,6 +450,8 @@ export class Watch {
       this.db.exec("ALTER TABLE work ADD COLUMN release TEXT");
     if (!cols.some((c) => c.name === "release_check"))
       this.db.exec("ALTER TABLE work ADD COLUMN release_check TEXT");
+    if (!cols.some((c) => c.name === "dependency"))
+      this.db.exec("ALTER TABLE work ADD COLUMN dependency TEXT");
     if (!cols.some((c) => c.name === "pass")) this.db.exec("ALTER TABLE work ADD COLUMN pass TEXT");
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS release_checks (repo TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL, base TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, job_id TEXT NOT NULL, at INTEGER NOT NULL)`,
@@ -671,6 +701,26 @@ export class Watch {
         .run(now, w.id);
       touched.push(this.get(w.id) ?? w);
     }
+    // Status rows describe the current head only; changed states leave the dependency card.
+    for (const row of d.error
+      ? []
+      : this.db
+          .prepare("SELECT * FROM work WHERE dependency IS NOT NULL AND status = 'skipped'")
+          .all()) {
+      const w = workRow(row);
+      if (scope && !scope.has(w.repo)) continue;
+      if (
+        !candidates.some(
+          (c) =>
+            `${c.repo.owner}/${c.repo.name}` === w.repo &&
+            c.number === w.number &&
+            c.action === w.action &&
+            c.sha === w.sha &&
+            c.decision.reason === w.reason,
+        )
+      )
+        this.retire(w.id, "dependency state changed", now);
+    }
     const limits = newLimits(by);
     for (const c of finishFirst(candidates)) touched.push(...(await this.consider(c, now, limits)));
     if (!d.error) await this.sweep(now);
@@ -737,6 +787,15 @@ export class Watch {
       }
       return [];
     }
+    if (
+      c.action === "rebase_dependency" &&
+      this.db
+        .prepare(
+          "SELECT id FROM work WHERE repo = ? AND number = ? AND action = 'rebase_dependency' AND sha = ? AND status IN ('queued', 'proposed', 'done', 'failed') LIMIT 1",
+        )
+        .get(repo, c.number, c.sha)
+    )
+      return [];
     c.context ??= proposalContext(c, {
       me: this.me,
       now,
@@ -818,6 +877,7 @@ export class Watch {
       url: c.url,
       sha: c.sha,
       harness: c.harness,
+      dependency: c.dependency,
       release: c.release,
       release_check: c.release_check,
       context: decision.verdict === "ask" ? c.context : undefined,
@@ -834,7 +894,15 @@ export class Watch {
     };
     if (
       w.status === "skipped" &&
-      this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0
+      (c.dependency
+        ? Boolean(
+            this.db
+              .prepare(
+                "SELECT id FROM work WHERE repo = ? AND action = ? AND number = ? AND sha = ? AND reason = ? AND status = 'skipped' AND updated_at >= ?",
+              )
+              .get(repo, c.action, c.number, c.sha, c.decision.reason, now - SKIP_HOLD_MS),
+          )
+        : this.count(repo, c.action, c.number, "skipped", now - SKIP_HOLD_MS) > 0)
     )
       return [];
     if (w.status === "queued" && DIRECT.includes(w.action)) {
@@ -1040,7 +1108,8 @@ export class Watch {
     limits: Limits,
   ): Promise<Work[]> {
     const pr = this.pulls.get(`${merge.repo}#${merge.number}`);
-    const existing = this.open(merge.repo, "resolve_conflicts", merge.number);
+    const action = pr && dependencyOf(pr.pull, this.me) ? "rebase_dependency" : "resolve_conflicts";
+    const existing = this.open(merge.repo, action, merge.number);
     let fix: Work[] = [];
     if (pr && !existing) {
       const pull = { ...pr.pull, mergeable: "conflicting" as const };
@@ -1048,13 +1117,14 @@ export class Watch {
       fix = await this.consider(
         {
           repo: pr.repo,
-          action: "resolve_conflicts",
+          action,
+          dependency: dependencyOf(pull, this.me),
           number: merge.number,
           title: pull.title,
           url: pull.url,
           sha: pull.head_sha,
           harness: null,
-          decision: decide("resolve_conflicts", {
+          decision: decide(action, {
             me: this.me,
             repo: pr.repo,
             pull,
@@ -1068,8 +1138,8 @@ export class Watch {
         limits,
       );
     }
-    const routed = fix.find((f) => f.action === "resolve_conflicts") ?? existing;
-    const note = `${reason}, ${routed ? `resolve_conflicts ${routed.status}` : "resolve_conflicts not queued yet"}`;
+    const routed = fix.find((f) => f.action === action) ?? existing;
+    const note = `${reason}, ${routed ? `${action} ${routed.status}` : `${action} not queued yet`}`;
     if (merge.id) return [this.retire(merge.id, note, now), ...fix];
     // A merge that was only a candidate is noted once, when its fix is recorded; until then
     // the next tick tries again.
@@ -1109,7 +1179,12 @@ export class Watch {
    * method, recorded as an action with its result. A merge's error is kept on the row; a
    * conflict or a moved head retires it instead of counting as a failed attempt.
    */
-  private async perform(w: Work, limits?: Limits, confirmed = false): Promise<Work[]> {
+  private async perform(
+    w: Work,
+    limits?: Limits,
+    confirmed = false,
+    autoMerge = false,
+  ): Promise<Work[]> {
     const gh = this.deps.github;
     const actions = this.deps.actions;
     const finish = (status: WorkStatus, error: string | null = null) =>
@@ -1129,13 +1204,81 @@ export class Watch {
       return [];
     }
     const a = actions.propose(
-      w.action as "ready_pr" | "merge_pr",
+      w.action as "ready_pr" | "merge_pr" | "rebase_dependency",
       { repo: w.repo, number: w.number, sha: w.sha },
-      `${w.action === "merge_pr" ? "Merge" : "Mark ready"} ${w.repo}#${w.number}: ${w.title}`,
+      `${w.action === "merge_pr" ? "Merge" : w.action === "rebase_dependency" ? "Request rebase" : "Mark ready"} ${w.repo}#${w.number}: ${w.title}`,
     );
     const done = await actions.confirm(a.id, async () => {
       if (!pr || pr.pull.head_sha !== w.sha)
         throw new Error("the pull request moved since the last look");
+      if (w.action === "rebase_dependency") {
+        const fresh = await gh.rest<{ head: { sha: string }; body: string }>(
+          `/repos/${w.repo}/pulls/${w.number}`,
+        );
+        if (fresh.head.sha !== w.sha) throw new Error("head branch was modified");
+        if (w.dependency?.bot === "dependabot")
+          await gh.post(`/repos/${w.repo}/issues/${w.number}/comments`, {
+            body: "@dependabot rebase",
+          });
+        else {
+          const body = fresh.body.replace(/^(\s*[-*] \[) (\].*\brebase\b.*)$/im, "$1x$2");
+          if (body === fresh.body && !/^\s*[-*] \[x\].*\brebase\b/im.test(body))
+            throw new Error("Renovate rebase checkbox was not found");
+          if (body !== fresh.body)
+            await gh.request("PATCH", `/repos/${w.repo}/pulls/${w.number}`, { body });
+        }
+        return { rebased: true };
+      }
+      if (w.dependency && w.action === "merge_pr") {
+        const latest = await gh.dashboard([w.repo]);
+        const repo = latest.find((r) => `${r.owner}/${r.name}` === w.repo);
+        const fresh = repo?.pulls.find((p) => p.number === w.number);
+        if (!fresh || fresh.head_sha !== w.sha) throw new Error("head branch was modified");
+        if (
+          !dependencyOf(fresh, this.me) ||
+          fresh.draft ||
+          fresh.commits === 0 ||
+          fresh.mergeable !== "mergeable" ||
+          fresh.review === "changes_requested" ||
+          !(
+            fresh.checks === "success" ||
+            (fresh.checks === "none" && this.checkOf(w.repo, w.number, w.sha)?.result === "pass")
+          )
+        )
+          throw new Error("dependency checks are not passing or PR is not mergeable");
+        const decision = decide("merge_pr", {
+          me: this.me,
+          repo: repo as RepoStatus,
+          pull: fresh,
+          active_jobs: 0,
+          failed_attempts: 0,
+          self_repo: selfRepo(),
+        });
+        if (
+          decision.verdict === "skip" ||
+          (!confirmed && decision.verdict !== "act") ||
+          (autoMerge && decision.rule !== "public-repo") ||
+          JSON.stringify(dependencyOf(fresh, this.me)) !== JSON.stringify(w.dependency)
+        )
+          throw new Error("dependency update requires a current confirmation");
+        const gate = await mergeGate(gh, w.repo, w.number, w.sha);
+        if (gate.kind !== "ok")
+          throw new Error(
+            gate.kind === "moved"
+              ? "head branch was modified"
+              : gate.kind === "conflict"
+                ? "GitHub 405 for dependency merge: merge conflicts"
+                : gate.reason,
+          );
+        if (autoMerge && confirmed) {
+          const settings = await gh.rest<{ allow_auto_merge?: boolean }>(`/repos/${w.repo}`);
+          if (settings.allow_auto_merge) {
+            const method = await pickMergeMethod(gh, w.repo);
+            await enableAutoMerge(gh, { repo: w.repo, number: w.number, sha: w.sha, method });
+            return { auto_merge: true, method };
+          }
+        }
+      }
       if (w.release) {
         if (w.action === "merge_pr" && !confirmed)
           throw new Error("release merges require confirmation");
@@ -1184,7 +1327,7 @@ export class Watch {
         );
         return { ready: true };
       }
-      if (!w.release) {
+      if (!w.release && !w.dependency) {
         const review = this.reviewOf(w.repo, w.number, w.sha);
         if (review?.verdict !== "approve") throw new Error("no approving review of this head");
       }
@@ -1311,7 +1454,17 @@ export class Watch {
       .run(w.repo, w.number, w.sha, w.release?.base_sha ?? "", result, done, jobId, Date.now());
   }
 
-  async approve(id: string): Promise<Work | undefined> {
+  private approving = new Map<string, Promise<Work | undefined>>();
+
+  approve(id: string, autoMerge = false): Promise<Work | undefined> {
+    const pending = this.approving.get(id);
+    if (pending) return pending;
+    const result = this.approveOne(id, autoMerge).finally(() => this.approving.delete(id));
+    this.approving.set(id, result);
+    return result;
+  }
+
+  private async approveOne(id: string, autoMerge: boolean): Promise<Work | undefined> {
     const w = this.get(id);
     if (w?.status !== "proposed") return w;
     if (w.release && this.last) {
@@ -1364,7 +1517,7 @@ export class Watch {
       this.db
         .prepare("UPDATE work SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?")
         .run(Date.now(), id);
-      await this.perform(w, newLimits(), true);
+      await this.perform(w, newLimits(), true, autoMerge);
       return this.get(id);
     }
     const job = this.dispatch(w, Boolean(this.deps.lanes?.resident(w.repo, w.action)));
@@ -1374,6 +1527,31 @@ export class Watch {
       )
       .run(job.id, Date.now(), id);
     return this.get(id);
+  }
+
+  /** Only the displayed proposal ids are authorized; later updates are not swept in. */
+  async approveDependencies(ids: string[]): Promise<Work[]> {
+    const work = ids.map((id) => this.get(id));
+    if (
+      !work.length ||
+      work.some(
+        (w) =>
+          w?.status !== "proposed" ||
+          w.action !== "merge_pr" ||
+          !w.dependency ||
+          w.dependency.major ||
+          !w.dependency.versions.length ||
+          w.rule !== "public-repo" ||
+          w.repo !== work[0]?.repo,
+      )
+    )
+      throw new Error("expected dependency merge proposals from one repository");
+    const results: Work[] = [];
+    for (const id of ids) {
+      const result = await this.approve(id, true);
+      if (result) results.push(result);
+    }
+    return results;
   }
 
   dismiss(id: string): Work | undefined {
@@ -1696,8 +1874,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, context, pass)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, dependency, context, pass)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -1718,6 +1896,7 @@ export class Watch {
         w.updated_at,
         w.release ? JSON.stringify(w.release) : null,
         w.release_check ?? null,
+        w.dependency ? JSON.stringify(w.dependency) : null,
         w.status === "proposed" && w.context ? JSON.stringify(w.context) : null,
         w.pass ?? null,
       );
@@ -1742,6 +1921,7 @@ export class Watch {
 function workRow(row: Record<string, unknown>): Work {
   return {
     ...row,
+    dependency: row.dependency ? JSON.parse(String(row.dependency)) : undefined,
     release: row.release ? JSON.parse(String(row.release)) : undefined,
     release_check: row.release_check ?? undefined,
     context:
