@@ -20,6 +20,7 @@ import { RecordStore } from "./records.ts";
 import { RepoProfiles } from "./repoprofile.ts";
 import { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
+import { RepoSettingsStore } from "./settings.ts";
 import { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import { Watch } from "./watch.ts";
@@ -84,6 +85,8 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
   deployer.merged(merged);
 };
 const lanes = new Lanes(store.db);
+const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
+const settings = new RepoSettingsStore(store.db, { records });
 // The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
 // A finished job also starts a pass for its repo on a fresh dashboard, 30 seconds later.
 const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
@@ -91,11 +94,11 @@ const watch = new Watch(store.db, jobs, me, {
   github,
   actions,
   afterMerge,
+  settings,
   lanes,
   refresh: watchMinutes > 0 ? () => dashboard.get(true) : undefined,
   paused: () => pause.paused(),
 });
-const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 const research = new ResearchStore(store.db, records, {
   dir: join(dataDir, "outputs", "research"),
 });
@@ -144,6 +147,7 @@ const app = createApp(store, {
   github,
   dashboard,
   repos,
+  settings,
   jobs,
   watch,
   lanes,

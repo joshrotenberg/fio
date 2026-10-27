@@ -45,7 +45,8 @@ export function DependencyUpdates({
   return (
     <div className="rounded-lg border border-brand/40 p-2 text-xs">
       <p className="font-semibold">
-        {group.repo.split("/")[1]}: {group.ready.length} dependency updates ready
+        {group.repo.split("/")[1]}: {group.work.length} dependency update
+        {group.work.length === 1 ? "" : "s"}, {group.ready.length} ready
       </p>
       <ul className="my-2 space-y-2">
         {group.work.map((w) => (
@@ -56,6 +57,7 @@ export function DependencyUpdates({
             {w.dependency?.versions.length
               ? w.dependency.versions.map((v) => `${v.package}: ${v.from} to ${v.to}`).join(", ")
               : w.title}
+            {w.dependency && <span className="text-muted"> by {w.dependency.bot}</span>}
             {group.ready.includes(w) ? (
               <button
                 type="button"

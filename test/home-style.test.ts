@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askReason, repoColors } from "../src/client/components/Home.tsx";
+import { repoColors } from "../src/client/components/Home.tsx";
 
 /** WCAG contrast of an `hsl(h s% l%)` color over a card, with the chip tint mixed in at alpha. */
 function contrastOf(hsl: string, card: number[], alpha: number): number {
@@ -32,16 +32,5 @@ describe("repo tag colors", () => {
     expect(contrastOf(c["--tag"], [0xf7, 0xf7, 0xf5], 0.12)).toBeGreaterThanOrEqual(4.5);
     expect(contrastOf(c["--tag-dark"], [0x1c, 0x1d, 0x21], 0.16)).toBeGreaterThanOrEqual(4.5);
     expect(contrastOf(c["--tag-dark"], [0x11, 0x12, 0x14], 0.16)).toBeGreaterThanOrEqual(4.5);
-  });
-});
-
-describe("askReason", () => {
-  it("says why a proposal asks in a few words", () => {
-    expect(askReason("3 earlier attempt(s) failed")).toBe("Asking: failed 3 times");
-    expect(askReason("1 earlier attempt(s) failed")).toBe("Asking: failed 1 time");
-    expect(askReason("not labelled p1 with a small or medium size")).toBe(
-      "Asking: not p1, or size not S/M",
-    );
-    expect(askReason("public repo")).toBe("Asking: public repo");
   });
 });

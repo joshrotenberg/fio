@@ -71,3 +71,32 @@ screen("filter-repo", async (page) => {
   await page.getByRole("button", { name: "parole", exact: true }).click();
   await shot(page, "filter-repo");
 });
+
+// The decision and its evidence remain readable and actionable in each viewport.
+screen("proposal-details", async (page) => {
+  await page.getByRole("button", { name: /^Proposals\s*\d*$/ }).click();
+  const details = page.getByText("Decision details", { exact: true }).first();
+  const card = details.locator("xpath=ancestor::div[contains(@class, 'rounded-xl')]");
+  await expect(card.getByText(/Approve queues a job/)).toBeVisible();
+  await expect(card.getByText("Dismiss hides this proposal for a week.")).toBeVisible();
+  await details.click();
+  await expect(card.getByText(/Author: josh/)).toBeVisible();
+  await expect(card.getByText(/Linked PRs:/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await shot(page, "proposal-details");
+
+  const requests: string[] = [];
+  await page.route("**/api/work/*/*", async (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ status: 200, json: {} });
+  });
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect.poll(() => requests.length).toBe(1);
+  await expect(card.getByRole("button", { name: "Dismiss", exact: true })).toBeEnabled();
+  await card.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[0]).toMatch(/\/api\/work\/work-[^/]+\/approve$/);
+  expect(requests[1]).toBe(requests[0]?.replace(/approve$/, "dismiss"));
+});

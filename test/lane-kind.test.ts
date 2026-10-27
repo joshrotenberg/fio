@@ -27,6 +27,7 @@ const report = (number: number, action = "implement_issue") => ({
   blockers: "",
   decisions: "",
   snippet: "",
+  document: "",
   attention: [],
 });
 

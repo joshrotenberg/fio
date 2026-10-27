@@ -47,23 +47,24 @@ export function findGitHubToken(dataDir: string, env = process.env): string {
 
 const REPO_FIELDS = `
 fragment RepoFields on Repository {
-  nameWithOwner url isPrivate pushedAt
+  nameWithOwner url isPrivate pushedAt squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
   defaultBranchRef { name }
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN, first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
+      number title url isDraft createdAt authorAssociation updatedAt headRefName headRefOid baseRefOid baseRefName mergeable reviewDecision additions deletions body
       autoMergeRequest { enabledAt }
-      author { login }
+      author { login __typename }
       labels(first: 10) { nodes { name } }
-      files(first: 100) { nodes { path } }
+      files(first: 100) { totalCount nodes { path } }
+      closingIssuesReferences(first: 10) { nodes { number } }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
     }
   }
   openIssues: issues(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
     nodes {
-      number title url updatedAt
-      author { login }
+      number title url createdAt authorAssociation updatedAt
+      author { login __typename }
       labels(first: 10) { nodes { name } }
       closedByPullRequestsReferences(first: 5) { nodes { number state } }
     }
@@ -74,6 +75,9 @@ type RepoNode = {
   nameWithOwner: string;
   url: string;
   isPrivate: boolean;
+  squashMergeAllowed?: boolean;
+  mergeCommitAllowed?: boolean;
+  rebaseMergeAllowed?: boolean;
   pushedAt: string;
   defaultBranchRef: { name: string } | null;
   issues: { totalCount: number };
@@ -85,6 +89,8 @@ type RepoNode = {
       isDraft: boolean;
       autoMergeRequest?: { enabledAt: string } | null;
       updatedAt: string;
+      createdAt?: string;
+      authorAssociation?: string;
       headRefName: string;
       headRefOid: string;
       baseRefOid?: string;
@@ -94,9 +100,10 @@ type RepoNode = {
       additions: number;
       deletions: number;
       body: string | null;
-      author: { login: string } | null;
+      author: { login: string; __typename?: string } | null;
       labels: { nodes: { name: string }[] };
-      files: { nodes: { path: string }[] } | null;
+      files: { nodes: { path: string }[]; totalCount?: number } | null;
+      closingIssuesReferences?: { nodes: { number: number }[] };
       commits: {
         totalCount: number;
         nodes: { commit: { statusCheckRollup: { state: string } | null } }[];
@@ -109,7 +116,9 @@ type RepoNode = {
       title: string;
       url: string;
       updatedAt: string;
-      author: { login: string } | null;
+      createdAt?: string;
+      authorAssociation?: string;
+      author: { login: string; __typename?: string } | null;
       labels: { nodes: { name: string }[] };
       closedByPullRequestsReferences: { nodes: { number: number; state: string }[] };
     }[];
@@ -257,6 +266,19 @@ function toStatus(n: RepoNode): RepoStatus {
     name,
     url: n.url,
     private: n.isPrivate,
+    merge_methods:
+      n.squashMergeAllowed === undefined ||
+      n.mergeCommitAllowed === undefined ||
+      n.rebaseMergeAllowed === undefined
+        ? undefined
+        : MERGE_METHODS.filter(
+            (m) =>
+              ({
+                squash: n.squashMergeAllowed,
+                merge: n.mergeCommitAllowed,
+                rebase: n.rebaseMergeAllowed,
+              })[m],
+          ),
     default_branch: n.defaultBranchRef?.name ?? "main",
     pushed_at: n.pushedAt,
     open_issues: n.issues.totalCount,
@@ -267,6 +289,11 @@ function toStatus(n: RepoNode): RepoStatus {
       draft: p.isDraft,
       auto_merge: Boolean(p.autoMergeRequest),
       author: p.author?.login ?? "",
+      author_type: p.author?.__typename,
+      author_association: p.authorAssociation,
+      created_at: p.createdAt,
+      changed_files: p.files?.totalCount,
+      linked_issues: p.closingIssuesReferences?.nodes.map((i) => i.number),
       branch: p.headRefName,
       checks: checkState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
       mergeable: mergeableOf(p.mergeable),
@@ -287,6 +314,9 @@ function toStatus(n: RepoNode): RepoStatus {
       title: i.title,
       url: i.url,
       author: i.author?.login ?? "",
+      author_type: i.author?.__typename,
+      author_association: i.authorAssociation,
+      created_at: i.createdAt,
       labels: i.labels.nodes.map((l) => l.name),
       linked_prs: i.closedByPullRequestsReferences.nodes
         .filter((p) => p.state === "OPEN")
@@ -429,10 +459,7 @@ export async function mergePull(
   gh: GitHub,
   p: { repo: string; number: number; sha?: string; prefer?: MergeMethod },
 ): Promise<{ merged: boolean; sha: string; method: MergeMethod }> {
-  const allowed = await allowedMergeMethods(gh, p.repo);
-  const prefer = p.prefer ?? "squash";
-  const method = allowed.includes(prefer) ? prefer : allowed[0];
-  if (!method) throw new GitHubError(`${p.repo} allows no merge method fio can use`);
+  const method = await pickMergeMethod(gh, p.repo, p.prefer);
   const merged = await gh.request<{ merged: boolean; sha: string }>(
     "PUT",
     `/repos/${p.repo}/pulls/${p.number}/merge`,
@@ -441,25 +468,66 @@ export async function mergePull(
   return { merged: merged.merged, sha: merged.sha, method };
 }
 
-/** Enable auto-merge against the confirmed head with a method the repository permits. */
+/** The preferred method when the repo allows it, else the first one it does allow. */
+export async function pickMergeMethod(
+  gh: GitHub,
+  repo: string,
+  prefer: MergeMethod = "squash",
+): Promise<MergeMethod> {
+  const allowed = await allowedMergeMethods(gh, repo);
+  const method = allowed.includes(prefer) ? prefer : allowed[0];
+  if (!method) throw new GitHubError(`${repo} allows no merge method fio can use`);
+  return method;
+}
+
+/**
+ * Whether GitHub can merge a PR into this branch on its own: the repo allows auto-merge and
+ * the branch requires status checks, by branch protection or a ruleset. A read that fails
+ * counts as no, so fio merges directly instead.
+ */
+export async function autoMergeAvailable(
+  gh: GitHub,
+  repo: string,
+  branch: string,
+): Promise<boolean> {
+  const r = await gh
+    .rest<{ allow_auto_merge?: boolean }>(`/repos/${repo}`)
+    .catch(() => ({}) as { allow_auto_merge?: boolean });
+  if (r.allow_auto_merge !== true) return false;
+  const ref = branch.split("/").map(encodeURIComponent).join("/");
+  const b = await gh
+    .rest<{
+      protection?: { required_status_checks?: { contexts?: string[]; checks?: unknown[] } };
+    }>(`/repos/${repo}/branches/${ref}`)
+    .catch(() => ({}) as { protection?: undefined });
+  const required = b.protection?.required_status_checks;
+  if ((required?.contexts?.length ?? 0) + (required?.checks?.length ?? 0) > 0) return true;
+  const rules = await gh
+    .rest<{ type: string }[]>(`/repos/${repo}/rules/branches/${ref}`)
+    .catch(() => [] as { type: string }[]);
+  return Array.isArray(rules) && rules.some((rule) => rule.type === "required_status_checks");
+}
+
+/**
+ * Turn on GitHub auto-merge for a PR, pinned to its head. GitHub refuses when the PR can
+ * already merge ("clean status"); `autoMergeRefusedAsClean` tells that apart, so the caller
+ * merges directly instead.
+ */
 export async function enableAutoMerge(
   gh: GitHub,
-  p: { repo: string; number: number; sha: string },
-) {
-  const method = (await allowedMergeMethods(gh, p.repo))[0];
-  if (!method) throw new GitHubError(`${p.repo} allows no merge method fio can use`);
+  p: { repo: string; number: number; sha: string; method: MergeMethod },
+): Promise<void> {
   const [owner, name] = p.repo.split("/");
-  const found = await gh.graphql<{
-    repository: { pullRequest: { id: string; headRefOid: string } };
-  }>(
-    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id headRefOid } } }",
+  const found = await gh.graphql<{ repository: { pullRequest: { id: string } } }>(
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
     { owner, name, number: p.number },
   );
-  if (found.repository.pullRequest.headRefOid !== p.sha)
-    throw new Error("head branch was modified");
   await gh.graphql(
-    "mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) { pullRequest { number } } }",
-    { id: found.repository.pullRequest.id, sha: p.sha, method: method.toUpperCase() },
+    "mutation($id: ID!, $method: PullRequestMergeMethod!, $sha: GitObjectID) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $sha }) { pullRequest { number } } }",
+    { id: found.repository.pullRequest.id, method: p.method.toUpperCase(), sha: p.sha },
   );
-  return { auto_merge: true, method };
+}
+
+export function autoMergeRefusedAsClean(e: unknown): boolean {
+  return e instanceof Error && /clean status|unstable status/i.test(e.message);
 }

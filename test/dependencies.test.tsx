@@ -74,7 +74,7 @@ it("groups ordinary updates and failing checks, keeping majors and workflows sep
       />,
     ),
   ]) {
-    expect(html.match(/fio: 2 dependency updates ready/g)).toHaveLength(1);
+    expect(html.match(/fio: \d+ dependency updates?, 2 ready/g)).toHaveLength(1);
     expect(html.match(/Merge all/g)).toHaveLength(1);
     expect(html).toContain("hono: 4.1.0 to 4.2.0");
     expect(html).toContain("https://github.com/josh/fio/pull/3/checks");
@@ -124,11 +124,17 @@ it("parses major transitions and explicit Renovate major titles", () => {
   expect(
     dependencyOf(
       pull(1, {
+        author: "josh",
         branch: "renovate/foo",
         title: "chore(deps): update dependency foo to v4 (major)",
       }),
+      "josh",
     )?.major,
   ).toBe(true);
+  // A branch name alone, on someone else's PR, is not a dependency update.
+  expect(
+    dependencyOf(pull(1, { author: "stranger", branch: "renovate/foo", title: "update foo" })),
+  ).toBeUndefined();
 });
 
 it("reads Renovate table versions when its title omits the old version", () => {

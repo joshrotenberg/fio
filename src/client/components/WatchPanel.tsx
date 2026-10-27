@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { proposalGuidance } from "../../shared/proposals.ts";
 import { api, type WatchView } from "../lib/api.ts";
 import { DependencyUpdates, dependencyGroups } from "./DependencyUpdates.tsx";
 import { relativeTime } from "./Panels.tsx";
+import { ProposalDetails } from "./ProposalDetails.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips } from "./Tags.tsx";
 
@@ -73,7 +75,10 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             {w.title}
           </p>
           <TagChips tags={w.tags} />
-          <p className="text-muted">asks because: {w.reason}</p>
+          <p className="text-muted">
+            {w.context?.waiting ?? proposalGuidance(w.action, w.rule, w.reason).waiting}
+          </p>
+          <ProposalDetails work={w} />
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
@@ -85,9 +90,9 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
                 busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
               }
               onClick={() => void act(w.id, "approve")}
-              className="rounded-full bg-accent px-2 py-0.5 text-white disabled:opacity-50"
+              className={`rounded-full px-2 py-0.5 disabled:opacity-50 ${w.context?.recommendation?.choice === "approve" ? "bg-accent text-white" : "border border-line bg-card"}`}
             >
-              {w.dependency && w.action === "merge_pr" ? "Merge" : "go"}
+              {w.dependency && w.action === "merge_pr" ? "Merge" : "Approve"}
             </button>
             <button
               type="button"
@@ -95,9 +100,21 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
               onClick={() => void act(w.id, "dismiss")}
               className="rounded-full border border-line bg-card px-2 py-0.5 disabled:opacity-50"
             >
-              not now
+              Dismiss
             </button>
           </div>
+        </div>
+      ))}
+      {(view.settings_changes ?? []).slice(0, 5).map((s) => (
+        <div key={`${s.repo}|${s.key}|${s.at}`} className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-muted">setting</span>
+          <span className="truncate" title={`${relativeTime(s.at)}, from the ${s.by}`}>
+            {s.repo.split("/")[1]}{" "}
+            {s.key === "reset"
+              ? `reset to defaults (${s.from ?? ""})`
+              : `${s.key}: ${s.from} to ${s.to}`}
+          </span>
+          <span className="ml-auto shrink-0 text-muted">{s.by}</span>
         </div>
       ))}
       {rest.map((w) => (

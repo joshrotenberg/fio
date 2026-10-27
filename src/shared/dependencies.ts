@@ -5,20 +5,33 @@ export type Dependency = {
   versions: { package: string; from: string; to: string }[];
 };
 
-export function dependencyBot(p: { author?: string; branch: string }): Dependency["bot"] | null {
-  for (const bot of ["dependabot", "renovate"] as const)
-    if (p.author === bot || p.author === `${bot}[bot]` || p.branch.startsWith(`${bot}/`))
-      return bot;
+/**
+ * The bot behind a PR. The author decides: a branch name is whatever whoever pushed it chose,
+ * so a `dependabot/` or `renovate/` branch counts only when the PR is also the person's own
+ * (`me`), which covers a self-hosted Renovate running under their token. A contributor's PR
+ * on such a branch is a contributor's PR.
+ */
+export function dependencyBot(
+  p: { author?: string; branch: string },
+  me?: string,
+): Dependency["bot"] | null {
+  for (const bot of ["dependabot", "renovate"] as const) {
+    if (p.author === bot || p.author === `${bot}[bot]` || p.author === `app/${bot}`) return bot;
+    if (me && p.author === me && p.branch.startsWith(`${bot}/`)) return bot;
+  }
   return null;
 }
 
-export function dependencyOf(p: {
-  author: string;
-  branch: string;
-  title: string;
-  body?: string;
-}): Dependency | undefined {
-  const bot = dependencyBot(p);
+export function dependencyOf(
+  p: {
+    author: string;
+    branch: string;
+    title: string;
+    body?: string;
+  },
+  me?: string,
+): Dependency | undefined {
+  const bot = dependencyBot(p, me);
   if (!bot) return undefined;
   const versions: Dependency["versions"] = [];
   const match =

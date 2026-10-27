@@ -169,7 +169,7 @@ describe("dashboard discussions", () => {
     await click(container.querySelector('main button[aria-label="Chat about this"]'));
     await flush();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Chat unavailable");
-    expect(container.querySelector("details summary")?.textContent).toBe(
+    expect(container.querySelector('[aria-label="Chat"] details summary')?.textContent).toBe(
       requests[0]?.context?.title,
     );
     await click(
@@ -241,7 +241,7 @@ describe("dashboard discussions", () => {
       "Which approach?",
     ])
       expect(contexts).toContain(text);
-    expect(container.querySelectorAll("details summary")).toHaveLength(12);
+    expect(container.querySelectorAll('[aria-label="Chat"] details summary')).toHaveLength(12);
     expect(
       container.querySelector('details a[href="https://github.com/josh/fio/pull/7"]'),
     ).not.toBeNull();

@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { JobStore } from "../src/server/jobs.ts";
 import { Lanes, tokenCounts } from "../src/server/lanes.ts";
+import { RepoSettingsStore } from "../src/server/settings.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
@@ -33,8 +34,9 @@ const setup = () => {
   const db = new DatabaseSync(":memory:");
   const jobs = new JobStore(db);
   const lanes = new Lanes(db);
-  const w = new Watch(db, jobs, "josh", { lanes });
-  return { db, jobs, lanes, w };
+  const settings = new RepoSettingsStore(db);
+  const w = new Watch(db, jobs, "josh", { lanes, settings });
+  return { db, jobs, lanes, settings, w };
 };
 
 describe("lane setting", () => {
@@ -55,6 +57,37 @@ describe("lane setting", () => {
 });
 
 describe("lane mailbox", () => {
+  it("applies per-repo settings before routing work to a resident lane", async () => {
+    const { jobs, lanes, settings, w } = setup();
+    lanes.set("josh/snodo", "resident");
+    const state = dash([
+      repo("snodo", { private: false, pulls: [], issues: [issue(50), issue(51)] }),
+    ]);
+    await w.tick(state, 1000);
+    expect(jobs.list({ status: "queued" })).toHaveLength(0);
+    expect(w.proposals()).toHaveLength(2);
+
+    settings.set("josh/snodo", "implement", "act", { private: false, by: "page" });
+    await w.tick(state, 2000);
+    expect(w.proposals()).toHaveLength(0);
+    const queued = jobs.list({ status: "queued" });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.kind).toBe("lane");
+    expect(((queued[0]?.input.items ?? []) as { number: number }[]).map((i) => i.number)).toEqual([
+      50, 51,
+    ]);
+
+    settings.set("josh/snodo", "implement", "off", { private: false, by: "page" });
+    const touched = await w.tick(
+      dash([repo("snodo", { private: false, pulls: [], issues: [issue(52)] })]),
+      3000,
+    );
+    expect(touched).toContainEqual(
+      expect.objectContaining({ number: 52, status: "skipped", rule: "setting-off" }),
+    );
+    expect(jobs.queuedLane("josh/snodo")?.input.items).toHaveLength(2);
+  });
+
   it("batches building work for a resident repo while checks and reviews stay cold", async () => {
     const { jobs, lanes, w } = setup();
     lanes.set("josh/snodo", "resident");

@@ -1,17 +1,32 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { type Dependency, dependencyOf } from "../shared/dependencies.ts";
+import type { Job } from "../shared/jobs.ts";
+import { canRun } from "../shared/jobs.ts";
+import { mergedHead, mergeOutcome } from "../shared/merge.ts";
+import { type ProposalContext, proposalGuidance } from "../shared/proposals.ts";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
+import { type RepoOverrides, type RepoSettings, resolveSettings } from "../shared/settings.ts";
 import type { ActionStore } from "./actions.ts";
 import { type Action, type Decision, decide } from "./decide.ts";
-import { enableAutoMerge, type GitHub, mergePull } from "./github.ts";
+import {
+  autoMergeAvailable,
+  autoMergeRefusedAsClean,
+  enableAutoMerge,
+  type GitHub,
+  mergePull,
+  pickMergeMethod,
+} from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart, otherHarness } from "./harness.ts";
 import type { JobStore } from "./jobs.ts";
 import { LANE_BATCH, type Lanes } from "./lanes.ts";
 import { type Gate, githubError, isConflict, isMoved, mergeGate } from "./mergeable.ts";
 import { profileFor } from "./profiles.ts";
 import { workPrompt } from "./prompts.ts";
+import { proposalContext } from "./proposal-context.ts";
+import type { RepoSettingsStore } from "./settings.ts";
+import { type Retired, sweepStale } from "./stale.ts";
 
 /**
  * The watch loop: repo state in, jobs or proposals out. Each candidate piece of work is
@@ -44,6 +59,7 @@ export type Work = {
   dependency?: Dependency;
   release?: Release;
   release_check?: string;
+  context?: ProposalContext;
   verdict: Decision["verdict"];
   rule: string;
   reason: string;
@@ -68,6 +84,7 @@ export type Candidate = {
   dependency?: Dependency;
   release?: Release;
   release_check?: string;
+  context?: ProposalContext;
   decision: Decision;
 };
 
@@ -209,6 +226,8 @@ export function plan(
     harnesses: Harness[];
     /** fio's own repo, owner/name; merges there that change its rules ask. */
     selfRepo?: string;
+    /** A repo's stored rule overrides; none means its defaults. */
+    settingsOf?: (repo: string) => RepoOverrides;
   },
 ): Candidate[] {
   const out: Candidate[] = [];
@@ -224,10 +243,11 @@ export function plan(
       active_jobs: o.activeJobs(full),
       failed_attempts: o.failedAttempts(full, action, n),
       self_repo: o.selfRepo,
+      settings: o.settingsOf?.(full),
       ...extra,
     });
     const releaseKey = (p: RepoStatus["pulls"][number]) => {
-      if (dependencyOf(p) || p.kind === "pull") return null;
+      if (dependencyOf(p, o.me) || p.kind === "pull") return null;
       const tool = p.release?.tool ?? releaseTool(p);
       if (!tool) return null;
       const r = p.release ?? parseRelease(p, tool);
@@ -249,7 +269,7 @@ export function plan(
         )
       )
         continue;
-      const dependency = dependencyOf(original);
+      const dependency = dependencyOf(original, o.me);
       const tool = dependency || original.kind === "pull" ? null : releaseTool(original);
       const pull = dependency
         ? { ...original, kind: "pull" as const, release: undefined }
@@ -364,6 +384,8 @@ export type WatchDeps = {
   actions?: ActionStore;
   /** Called after a direct merge lands, so a merge to fio itself can queue a deploy. */
   afterMerge?: (merged: { repo: string; number: number; sha: string; release?: Release }) => void;
+  /** Per-repo rules; without it every repo uses the defaults for its visibility. */
+  settings?: RepoSettingsStore;
   /** Repos whose building work goes to a resident lane (#134); all cold without it. */
   lanes?: Lanes;
   /** A fresh dashboard for the pass a finished job starts; without it only the timer passes. */
@@ -389,6 +411,9 @@ const repoActs = () => {
 
 const selfRepo = () => process.env.FIO_SELF_REPO || "joshrotenberg/fio";
 
+/** Dashboard reads ask for a stale sweep; at most one runs a minute. */
+const SWEEP_EVERY_MS = 60_000;
+
 const AGAIN = "; a merge is proposed again on the new head after checks and review";
 const moved = (from: string, to: string) =>
   `head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)}${AGAIN}`;
@@ -401,6 +426,9 @@ export class Watch {
   /** Pull requests by repo and number, from the last look, for the direct steps. */
   private pulls = new Map<string, { repo: RepoStatus; pull: PullSummary }>();
   last: { at: number; candidates: Candidate[]; error: string | null } | null = null;
+  /** The last stale sweep: when it ran and what it retired. */
+  lastSweep: { at: number; retired: Retired[] } | null = null;
+  private sweeping: Promise<Retired[]> | null = null;
   /** Repos whose jobs finished, with those job ids, waiting for their follow-up pass. */
   private followUps = new Map<string, string[]>();
   private followTimer: ReturnType<typeof setTimeout> | null = null;
@@ -414,6 +442,8 @@ export class Watch {
     this.deps = deps;
     this.db.exec(SCHEMA);
     const cols = this.db.prepare("PRAGMA table_info(work)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "context"))
+      this.db.exec("ALTER TABLE work ADD COLUMN context TEXT");
     if (!cols.some((c) => c.name === "error"))
       this.db.exec("ALTER TABLE work ADD COLUMN error TEXT");
     if (!cols.some((c) => c.name === "release"))
@@ -431,10 +461,15 @@ export class Watch {
       (job: {
         id: string;
         status: string;
+        kind?: string;
         harness: string | null;
         project?: string;
         result: { done: string } | null;
       }) => {
+        if (job.kind === "plain_merge" && this.mergeFinished(job)) {
+          if (job.project) this.followUp(job.project, job.id);
+          return;
+        }
         this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
         if (job.project) this.followUp(job.project, job.id);
         if (job.status === "done" && job.result) {
@@ -461,7 +496,71 @@ export class Watch {
       releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
       harnesses: this.harnesses(),
       selfRepo: selfRepo(),
+      settingsOf: (repo) => this.overridesOf(repo),
     });
+    const recentJobs = new Map<string, Job[]>();
+    for (const c of candidates) {
+      const full = `${c.repo.owner}/${c.repo.name}`;
+      const pull =
+        c.action !== "implement_issue"
+          ? c.repo.pulls.find((p) => p.number === c.number)
+          : undefined;
+      let jobs = recentJobs.get(full);
+      if (!jobs) {
+        jobs = this.jobs.list({ project: full, limit: 50 });
+        recentJobs.set(full, jobs);
+      }
+      c.context = proposalContext(c, {
+        me: this.me,
+        now,
+        pull,
+        issue: !pull ? c.repo.issues.find((i) => i.number === c.number) : undefined,
+        check: pull ? this.checkOf(full, c.number, c.sha) : undefined,
+        review: pull ? this.reviewOf(full, c.number, c.sha) : undefined,
+        reviews: pull ? this.reviewsOf(full, c.number, c.sha) : [],
+        jobs,
+        resident: Boolean(this.deps.lanes?.resident(full, c.action)),
+      });
+    }
+    for (const c of candidates) {
+      if (!c.context || c.action === "implement_issue") continue;
+      const full = `${c.repo.owner}/${c.repo.name}`;
+      c.context.related = [
+        ...candidates
+          .filter(
+            (other) =>
+              other !== c &&
+              `${other.repo.owner}/${other.repo.name}` === full &&
+              (other.number === c.number ||
+                other.release ||
+                (c.release && other.action !== "implement_issue")),
+          )
+          .map((other) => ({
+            ref: `${full}#${other.number}`,
+            title: other.title,
+            url: other.url,
+            reason:
+              other.number === c.number
+                ? `Also waiting to ${other.action.replaceAll("_", " ")}.`
+                : other.release
+                  ? "This release may need regeneration after another PR merges."
+                  : "This PR may change the pending release.",
+          })),
+        ...c.repo.pulls
+          .filter(
+            (p) =>
+              p.number !== c.number &&
+              p.release &&
+              !candidates.some((other) => other.repo === c.repo && other.number === p.number),
+          )
+          .map((p) => ({
+            ref: `${full}#${p.number}`,
+            title: p.title,
+            url: p.url,
+            reason: "This release may need regeneration after another PR merges.",
+          })),
+      ];
+    }
     // A pass for some repos keeps what the last look knew about the others.
     const kept = (this.last?.candidates ?? []).filter(
       (c) => scope && !scope.has(`${c.repo.owner}/${c.repo.name}`),
@@ -548,7 +647,7 @@ export class Watch {
     const touched: Work[] = [];
     // Proposals whose candidate left the plan (issue closed, PR merged or gone) are over.
     const live = new Map(
-      candidates.map((c) => [`${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`, c.sha]),
+      candidates.map((c) => [`${c.repo.owner}/${c.repo.name}|${c.action}|${c.number}`, c]),
     );
     // A failed snapshot has no candidates because it has no data, not because the work is over.
     // The dashboard lists only the most recent open items, so an item missing from it may
@@ -561,7 +660,7 @@ export class Watch {
     );
     const proposals = this.proposals().filter((w) => !scope || scope.has(w.repo));
     for (const w of d.error ? [] : proposals) {
-      const sha = live.get(`${w.repo}|${w.action}|${w.number}`);
+      const sha = live.get(`${w.repo}|${w.action}|${w.number}`)?.sha;
       if (sha !== undefined) {
         if (w.release) {
           // A release card is pinned to the head and contents it was decided on.
@@ -578,8 +677,17 @@ export class Watch {
             continue;
         } else {
           // A merge is pinned to the head it was decided on; a new head is planned afresh.
-          if (w.action !== "merge_pr" || !w.sha || sha === w.sha) continue;
-          touched.push(this.retire(w.id, moved(w.sha, sha), now));
+          if (w.action === "merge_pr" && w.sha && sha !== w.sha) {
+            touched.push(this.retire(w.id, moved(w.sha, sha), now));
+            continue;
+          }
+          // Re-decide when settings turn a proposal into an act or switch it off.
+          // Transient skips, such as unknown mergeability, keep the existing card.
+          const decided = live.get(`${w.repo}|${w.action}|${w.number}`)?.decision;
+          if (decided && (decided.verdict === "act" || decided.rule === "setting-off"))
+            touched.push(
+              this.retire(w.id, `re-decided: ${decided.verdict}, ${decided.reason}`, now),
+            );
           continue;
         }
       } else if (
@@ -615,13 +723,70 @@ export class Watch {
     }
     const limits = newLimits(by);
     for (const c of finishFirst(candidates)) touched.push(...(await this.consider(c, now, limits)));
+    if (!d.error) await this.sweep(now);
     return touched;
+  }
+
+  /**
+   * Retire Needs you items whose issue or PR has closed or merged (see stale.ts). Runs at the
+   * end of every pass; one in flight is joined. A failed sweep keeps every item.
+   */
+  sweep(now = Date.now()): Promise<Retired[]> {
+    const gh = this.deps.github;
+    if (!gh) return Promise.resolve([]);
+    this.sweeping ??= sweepStale({ github: gh, jobs: this.jobs, actions: this.deps.actions }, now)
+      .catch((e: unknown) => {
+        console.error("stale sweep failed:", e);
+        return [] as Retired[];
+      })
+      .then((retired) => {
+        this.lastSweep = { at: now, retired };
+        if (retired.length)
+          console.error(
+            `watch: retired ${retired.map((r) => `${r.kind} ${r.target} ${r.outcome}`).join("; ")}`,
+          );
+        return retired;
+      })
+      .finally(() => {
+        this.sweeping = null;
+      });
+    return this.sweeping;
+  }
+
+  /** A sweep when the last one is more than a minute old, for a dashboard read; not awaited. */
+  sweepSoon(now = Date.now()): void {
+    if (this.sweeping || (this.lastSweep && now - this.lastSweep.at < SWEEP_EVERY_MS)) return;
+    void this.sweep(now);
   }
 
   /** One candidate through the rules: queued, performed, proposed, noted as skipped, or left for later. */
   private async consider(c: Candidate, now: number, limits: Limits): Promise<Work[]> {
     const repo = `${c.repo.owner}/${c.repo.name}`;
-    if (this.open(repo, c.action, c.number)) return [];
+    const existing = this.open(repo, c.action, c.number);
+    if (existing) {
+      if (existing.status === "proposed") {
+        // Refresh the facts, but an act or skip is not a new reason to ask for confirmation.
+        const decision = c.decision.verdict === "ask" ? c.decision : existing;
+        const context = c.context && {
+          ...c.context,
+          waiting: proposalGuidance(c.action, decision.rule, decision.reason).waiting,
+        };
+        this.db
+          .prepare(
+            "UPDATE work SET title = ?, reason = ?, rule = ?, sha = ?, harness = ?, context = ? WHERE id = ?",
+          )
+          .run(
+            c.title,
+            decision.reason,
+            decision.rule,
+            c.sha,
+            c.harness,
+            context ? JSON.stringify(context) : null,
+            existing.id,
+          );
+      }
+      return [];
+    }
     if (
       c.action === "rebase_dependency" &&
       this.db
@@ -631,6 +796,15 @@ export class Watch {
         .get(repo, c.number, c.sha)
     )
       return [];
+    c.context ??= proposalContext(c, {
+      me: this.me,
+      now,
+      pull: this.pulls.get(`${repo}#${c.number}`)?.pull,
+      check: this.checkOf(repo, c.number, c.sha),
+      review: this.reviewOf(repo, c.number, c.sha),
+      jobs: this.jobs.list({ project: repo, limit: 50 }),
+      resident: Boolean(this.deps.lanes?.resident(repo, c.action)),
+    });
     let decision = c.decision;
     // Mergeability is read fresh before a merge is proposed or run: the dashboard's can be old.
     if (c.action === "merge_pr" && !c.release && decision.verdict !== "skip" && this.deps.github) {
@@ -647,6 +821,17 @@ export class Watch {
       if (gate.kind === "refused")
         decision = { verdict: "skip", rule: "mergeable", reason: gate.reason };
     }
+    // An auto-merge already turned on for this head: GitHub finishes it.
+    if (
+      c.action === "merge_pr" &&
+      decision.verdict === "act" &&
+      this.db
+        .prepare(
+          "SELECT 1 FROM work WHERE repo = ? AND action = 'merge_pr' AND number = ? AND sha = ? AND status = 'done' LIMIT 1",
+        )
+        .get(repo, c.number, c.sha)
+    )
+      return [];
     const lane = decision.verdict === "act" && Boolean(this.deps.lanes?.resident(repo, c.action));
     if (lane && !this.laneRoom(repo)) return [];
     // One act at a time per target, whatever the action, lane or cold.
@@ -695,6 +880,7 @@ export class Watch {
       dependency: c.dependency,
       release: c.release,
       release_check: c.release_check,
+      context: decision.verdict === "ask" ? c.context : undefined,
       verdict: decision.verdict,
       rule: decision.rule,
       reason: decision.reason,
@@ -724,9 +910,180 @@ export class Watch {
       const more = await this.perform(w, limits);
       return [this.get(w.id) ?? w, ...more];
     }
-    if (w.status === "queued") w.job_id = (lane ? this.enqueueLane(w) : this.enqueue(w)).id;
+    if (c.action === "review_pr" && w.status !== "skipped") {
+      const carried = await this.carryReview(w, c.repo.default_branch, now);
+      if (carried) return [carried];
+    }
+    if (w.status === "queued") w.job_id = this.dispatch(w, lane, c.repo.default_branch).id;
     this.insert(w);
     return [w];
+  }
+
+  /**
+   * The job for a piece of work. Conflicts go to a plain merge first (no model) when a live
+   * worker could claim one for this repo and none was tried on this head; the rest go to the
+   * lane or a cold job.
+   */
+  private dispatch(w: Work, lane: boolean, base?: string) {
+    const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    const branch = pr?.pull.branch;
+    const defaultBranch = base ?? pr?.repo.default_branch;
+    const needs = { repos: [w.repo], credentials: ["gh"] };
+    if (
+      w.action === "resolve_conflicts" &&
+      branch &&
+      defaultBranch &&
+      !this.jobs.tried("plain_merge", w.repo, w.number, w.sha) &&
+      this.jobs.liveWorkers().some((x) => x.kinds.includes("plain_merge") && canRun(x, needs))
+    )
+      return this.jobs.enqueue({
+        project: w.repo,
+        kind: "plain_merge",
+        input: {
+          repo: w.repo,
+          branch,
+          sha: w.sha,
+          base: defaultBranch,
+          pass: w.pass ?? "",
+          action: w.action,
+          number: w.number,
+        },
+        needs,
+      });
+    return lane ? this.enqueueLane(w) : this.enqueue(w);
+  }
+
+  /**
+   * A plain merge is over. Pushed: the work is done, and the check it ran counts for the new
+   * head. Moved: the work is retired and planned again on the new head. Anything else (a
+   * conflict, a failing check, a failed job) hands the same work to an agent, told what the
+   * merge found. Returns whether it handled the work row.
+   */
+  private mergeFinished(job: {
+    id: string;
+    status: string;
+    result: { done: string } | null;
+  }): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM work WHERE job_id = ? AND action = 'resolve_conflicts' AND status = 'queued'",
+      )
+      .get(job.id);
+    if (!row) return false;
+    const w = workRow(row);
+    const done = job.status === "done" ? (job.result?.done ?? "") : "";
+    const outcome = mergeOutcome(done);
+    const head = mergedHead(done);
+    if (outcome === "pushed" && head) {
+      this.db
+        .prepare(
+          "INSERT INTO checks (repo, number, sha, result, job_id, at) VALUES (?, ?, ?, 'pass', ?, ?)",
+        )
+        .run(w.repo, w.number, head, job.id, Date.now());
+      return false;
+    }
+    if (outcome === "moved") {
+      this.retire(w.id, "the branch moved during the plain merge; planned again on the new head");
+      return true;
+    }
+    const found =
+      outcome === "conflict" || outcome === "fail"
+        ? done.split("\n").slice(1).join("\n").trim()
+        : "The plain merge job did not finish.";
+    const note = `fio tried a plain \`git merge\` of the default branch first, with no model. ${found}`;
+    const lane = Boolean(this.deps.lanes?.resident(w.repo, w.action));
+    const agent = lane ? this.enqueueLane({ ...w, note }) : this.enqueue({ ...w, note });
+    this.db
+      .prepare("UPDATE work SET job_id = ?, error = ?, updated_at = ? WHERE id = ?")
+      .run(agent.id, `plain merge: ${outcome ?? "failed"}; handed to an agent`, Date.now(), w.id);
+    return true;
+  }
+
+  /**
+   * Keep the review when the PR's own changes did not move: the last review approved, the new
+   * head is a merge whose first parent is the reviewed head, and the per-file changes against
+   * the default branch match before and after, file status, names, modes and types included.
+   * The approval is recorded for the new head, and the carry is a work row in the watch log. Any
+   * doubt (a failed read, a patch GitHub leaves out, a truncated tree) means a new review.
+   */
+  private async carryReview(w: Work, base: string, now: number): Promise<Work | undefined> {
+    const gh = this.deps.github;
+    const last = this.reviewsFor(w.repo, w.number)[0];
+    if (!gh || !w.sha || last?.verdict !== "approve" || last.sha === w.sha) return undefined;
+    const key = `${w.repo}#${w.number}@${w.sha}`;
+    if (this.noCarry.has(key)) return undefined;
+    // A failed read is not remembered: the next pass compares again.
+    const same = await this.ownChangesSame(gh, w.repo, last.sha, w.sha, base).catch(
+      () => undefined,
+    );
+    if (same === false) this.noCarry.add(key);
+    if (!same) return undefined;
+    this.db
+      .prepare(
+        "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(w.repo, w.number, w.sha, last.harness, last.verdict, last.job_id, now);
+    const carried: Work = {
+      ...w,
+      verdict: "act",
+      rule: "carried",
+      reason: `merge of ${base} only; the PR's own changes match ${last.sha.slice(0, 7)}, so its approval carries`,
+      status: "done",
+      job_id: last.job_id,
+    };
+    this.insert(carried);
+    return carried;
+  }
+
+  /** Heads whose own changes were compared and differed, so the compare is not repeated. */
+  private noCarry = new Set<string>();
+
+  private async ownChangesSame(
+    gh: GitHub,
+    repo: string,
+    from: string,
+    to: string,
+    base: string,
+  ): Promise<boolean> {
+    const commit = await gh.rest<{ parents?: { sha: string }[] }>(`/repos/${repo}/commits/${to}`);
+    if (commit.parents?.length !== 2 || commit.parents[0]?.sha !== from) return false;
+    type File = { filename: string; status?: string; previous_filename?: string; patch?: string };
+    const own = async (head: string) => {
+      const c = await gh.rest<{ files?: File[] }>(
+        `/repos/${repo}/compare/${encodeURIComponent(base)}...${head}`,
+      );
+      const files = c.files ?? [];
+      // GitHub lists at most 300 files and leaves out large or binary patches.
+      if (files.length >= 300 || files.some((f) => f.patch === undefined)) return undefined;
+      return {
+        names: files.map((f) => f.filename),
+        key: JSON.stringify(
+          files
+            .map((f) => [
+              f.filename,
+              f.status ?? "",
+              f.previous_filename ?? "",
+              (f.patch ?? "").replace(/^@@ [^@]* @@/gm, "@@"),
+            ])
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        ),
+      };
+    };
+    const [before, after] = await Promise.all([own(from), own(to)]);
+    if (!before || !after || before.key !== after.key) return false;
+    // A patch does not show a file's mode or type: a merge that drops an executable bit or turns
+    // a file into a symlink keeps the same patch. Compare them from the trees of both heads.
+    const modes = async (sha: string) => {
+      const t = await gh.rest<{
+        truncated?: boolean;
+        tree?: { path: string; mode: string; type: string }[];
+      }>(`/repos/${repo}/git/trees/${sha}`, { recursive: 1 });
+      if (t.truncated || !t.tree) return undefined;
+      return new Map(t.tree.map((e) => [e.path, `${e.type} ${e.mode}`]));
+    };
+    const [fromModes, toModes] = await Promise.all([modes(from), modes(to)]);
+    if (!fromModes || !toModes) return false;
+    return after.names.every((name) => fromModes.get(name) === toModes.get(name));
   }
 
   /** The live mergeability of a PR; a failed read waits for the next tick rather than failing. */
@@ -751,16 +1108,17 @@ export class Watch {
     limits: Limits,
   ): Promise<Work[]> {
     const pr = this.pulls.get(`${merge.repo}#${merge.number}`);
-    const action = pr && dependencyOf(pr.pull) ? "rebase_dependency" : "resolve_conflicts";
+    const action = pr && dependencyOf(pr.pull, this.me) ? "rebase_dependency" : "resolve_conflicts";
     const existing = this.open(merge.repo, action, merge.number);
     let fix: Work[] = [];
     if (pr && !existing) {
       const pull = { ...pr.pull, mergeable: "conflicting" as const };
+      this.pulls.set(`${merge.repo}#${merge.number}`, { repo: pr.repo, pull });
       fix = await this.consider(
         {
           repo: pr.repo,
           action,
-          dependency: dependencyOf(pull),
+          dependency: dependencyOf(pull, this.me),
           number: merge.number,
           title: pull.title,
           url: pull.url,
@@ -773,6 +1131,7 @@ export class Watch {
             active_jobs: this.activeJobs(merge.repo),
             failed_attempts: this.count(merge.repo, "resolve_conflicts", merge.number, "failed"),
             self_repo: selfRepo(),
+            settings: this.overridesOf(merge.repo),
           }),
         },
         now,
@@ -876,7 +1235,7 @@ export class Watch {
         const fresh = repo?.pulls.find((p) => p.number === w.number);
         if (!fresh || fresh.head_sha !== w.sha) throw new Error("head branch was modified");
         if (
-          !dependencyOf(fresh) ||
+          !dependencyOf(fresh, this.me) ||
           fresh.draft ||
           fresh.commits === 0 ||
           fresh.mergeable !== "mergeable" ||
@@ -899,7 +1258,7 @@ export class Watch {
           decision.verdict === "skip" ||
           (!confirmed && decision.verdict !== "act") ||
           (autoMerge && decision.rule !== "public-repo") ||
-          JSON.stringify(dependencyOf(fresh)) !== JSON.stringify(w.dependency)
+          JSON.stringify(dependencyOf(fresh, this.me)) !== JSON.stringify(w.dependency)
         )
           throw new Error("dependency update requires a current confirmation");
         const gate = await mergeGate(gh, w.repo, w.number, w.sha);
@@ -913,7 +1272,11 @@ export class Watch {
           );
         if (autoMerge && confirmed) {
           const settings = await gh.rest<{ allow_auto_merge?: boolean }>(`/repos/${w.repo}`);
-          if (settings.allow_auto_merge) return enableAutoMerge(gh, w);
+          if (settings.allow_auto_merge) {
+            const method = await pickMergeMethod(gh, w.repo);
+            await enableAutoMerge(gh, { repo: w.repo, number: w.number, sha: w.sha, method });
+            return { auto_merge: true, method };
+          }
         }
       }
       if (w.release) {
@@ -930,6 +1293,7 @@ export class Watch {
             checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
             releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
             harnesses: this.harnesses(),
+            settingsOf: (repo) => this.overridesOf(repo),
           },
         );
         const candidate = candidates.find((c) => c.number === w.number && c.action === w.action);
@@ -967,10 +1331,32 @@ export class Watch {
         const review = this.reviewOf(w.repo, w.number, w.sha);
         if (review?.verdict !== "approve") throw new Error("no approving review of this head");
       }
-      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha });
-      await gh
-        .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
-        .catch(() => {});
+      const settings = this.settingsOf(w.repo, pr.repo.private);
+      const prefer = settings.merge_method === "auto" ? undefined : settings.merge_method;
+      // Auto: GitHub merges once its required checks pass. Not in fio's own repo, whose deploy
+      // follows a merge fio sees land, and not for a release, which is merged on confirmation.
+      if (
+        settings.merge === "auto" &&
+        !w.release &&
+        w.repo !== selfRepo() &&
+        (await autoMergeAvailable(gh, w.repo, pr.pull.base_branch || pr.repo.default_branch).catch(
+          () => false,
+        ))
+      ) {
+        const method = await pickMergeMethod(gh, w.repo, prefer);
+        try {
+          await enableAutoMerge(gh, { repo: w.repo, number: w.number, sha: w.sha, method });
+          return { merged: false, auto_merge: true, method };
+        } catch (e) {
+          // GitHub refuses auto-merge on a PR that can merge now; merge it directly.
+          if (!autoMergeRefusedAsClean(e)) throw e;
+        }
+      }
+      const merged = await mergePull(gh, { repo: w.repo, number: w.number, sha: w.sha, prefer });
+      if (settings.delete_branch === "on")
+        await gh
+          .request("DELETE", `/repos/${w.repo}/git/refs/heads/${pr.pull.branch}`)
+          .catch(() => {});
       return { merged: merged.merged, sha: merged.sha, method: merged.method };
     });
     if (done?.status === "done") {
@@ -1134,7 +1520,7 @@ export class Watch {
       await this.perform(w, newLimits(), true, autoMerge);
       return this.get(id);
     }
-    const job = this.deps.lanes?.resident(w.repo, w.action) ? this.enqueueLane(w) : this.enqueue(w);
+    const job = this.dispatch(w, Boolean(this.deps.lanes?.resident(w.repo, w.action)));
     this.db
       .prepare(
         "UPDATE work SET status = 'queued', job_id = ?, error = NULL, updated_at = ? WHERE id = ?",
@@ -1236,7 +1622,7 @@ export class Watch {
   }
 
   /** The lane item for a piece of work: what the lane's session needs to do it. */
-  private laneItem(w: Work) {
+  private laneItem(w: Work & { note?: string }) {
     return {
       work_id: w.id,
       areas: this.areasFor(w.repo, w.number),
@@ -1255,7 +1641,7 @@ export class Watch {
    * Put a piece of work in the repo's lane mailbox: the waiting lane job when it has room,
    * else a new lane job. The worker's lane drains one job at a time per repo.
    */
-  private enqueueLane(w: Work) {
+  private enqueueLane(w: Work & { note?: string }) {
     const item = this.laneItem(w);
     const queued = this.jobs.queuedLane(w.repo);
     if (queued && ((queued.input.items as unknown[]) ?? []).length < LANE_BATCH) {
@@ -1276,7 +1662,7 @@ export class Watch {
     return live.length ? live : [...HARNESSES];
   }
 
-  private enqueue(w: Work) {
+  private enqueue(w: Work & { note?: string }) {
     if (w.action === "check_pr") {
       const pr = this.pulls.get(`${w.repo}#${w.number}`);
       return this.jobs.enqueue({
@@ -1293,11 +1679,14 @@ export class Watch {
         needs: { repos: [w.repo] },
       });
     }
+    // The lifecycle's choice (a review by the other harness) comes first, then the repo's.
+    const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    const setting = this.settingsOf(w.repo, pr?.repo.private ?? this.privateOf(w.repo)).harness;
     const harness =
       chooseHarness(
         this.harnesses(),
         this.jobs.harnessUsage(monthStart()),
-        w.harness ?? undefined,
+        w.harness ?? (setting === "round-robin" ? undefined : setting),
       ) ?? "claude-code";
     return this.jobs.enqueue({
       project: w.repo,
@@ -1316,6 +1705,34 @@ export class Watch {
       },
       needs: { repos: [w.repo], credentials: ["gh", harness === "codex" ? "codex" : "claude"] },
     });
+  }
+
+  private overridesOf(repo: string): RepoOverrides {
+    return this.deps.settings?.overrides(repo) ?? {};
+  }
+
+  private settingsOf(repo: string, isPrivate: boolean): RepoSettings {
+    return resolveSettings(this.overridesOf(repo), isPrivate);
+  }
+
+  /** From the last look; a repo not in it counts as public, whose defaults ask more. */
+  private privateOf(repo: string): boolean {
+    for (const { repo: r } of this.pulls.values())
+      if (`${r.owner}/${r.name}` === repo) return r.private;
+    return (
+      this.last?.candidates.find((c) => `${c.repo.owner}/${c.repo.name}` === repo)?.repo.private ??
+      false
+    );
+  }
+
+  /** Latest verdict per harness on exactly this head, including disagreements. */
+  private reviewsOf(repo: string, n: number, sha: string): Review[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM reviews WHERE repo = ? AND number = ? AND sha = ? ORDER BY at DESC, rowid DESC",
+      )
+      .all(repo, n, sha) as Review[];
+    return rows.filter((r, i) => rows.findIndex((other) => other.harness === r.harness) === i);
   }
 
   reviewOf(repo: string, n: number, sha: string): Review | undefined {
@@ -1360,11 +1777,12 @@ export class Watch {
   }
 
   private open(repo: string, action: Action, n: number): Work | undefined {
-    return this.db
+    const row = this.db
       .prepare(
         "SELECT * FROM work WHERE repo = ? AND action = ? AND number = ? AND status IN ('queued', 'proposed') LIMIT 1",
       )
-      .get(repo, action, n) as Work | undefined;
+      .get(repo, action, n);
+    return row ? workRow(row) : undefined;
   }
 
   /** Active cold jobs and individual lane items, including retries without a work row. */
@@ -1456,8 +1874,8 @@ export class Watch {
   private insert(w: Work) {
     this.db
       .prepare(
-        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, dependency, pass)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work (id, repo, action, number, title, url, sha, harness, verdict, rule, reason, status, job_id, error, created_at, updated_at, release, release_check, dependency, context, pass)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         w.id,
@@ -1479,6 +1897,7 @@ export class Watch {
         w.release ? JSON.stringify(w.release) : null,
         w.release_check ?? null,
         w.dependency ? JSON.stringify(w.dependency) : null,
+        w.status === "proposed" && w.context ? JSON.stringify(w.context) : null,
         w.pass ?? null,
       );
   }
@@ -1505,6 +1924,20 @@ function workRow(row: Record<string, unknown>): Work {
     dependency: row.dependency ? JSON.parse(String(row.dependency)) : undefined,
     release: row.release ? JSON.parse(String(row.release)) : undefined,
     release_check: row.release_check ?? undefined,
+    context:
+      row.status !== "proposed"
+        ? undefined
+        : row.context
+          ? JSON.parse(String(row.context))
+          : {
+              ...proposalGuidance(String(row.action), String(row.rule), String(row.reason)),
+              observed_at: Number(row.updated_at),
+              sha: String(row.sha),
+              summary: "Target facts will refresh on the next watch tick.",
+              facts: [],
+              recommendation: null,
+              related: [],
+            },
     pass: row.pass ?? undefined,
   } as Work;
 }

@@ -25,9 +25,11 @@ import {
   ReactionRequest,
   type Status,
 } from "../shared/schema.ts";
+import { RepoSettings, SETTING_KEYS, type SettingKey } from "../shared/settings.ts";
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
 import type { FinishedJob } from "./agents/profile.ts";
+import { addResearchRevision } from "./agents/research.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
@@ -49,6 +51,7 @@ import { mentionedRepos, profileBlock, RepoProfiles } from "./repoprofile.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
+import { RepoSettingsStore } from "./settings.ts";
 import type { Sprites } from "./sprites.ts";
 import { TagStore } from "./tags.ts";
 import {
@@ -61,6 +64,8 @@ import {
   profileTools,
   recordTools,
   researchTools,
+  settingsTools,
+  startResearchTool,
   type Tool,
   tagTools,
   watchTools,
@@ -81,6 +86,8 @@ export type AppOptions = {
   dashboard: DashboardCache;
   /** The repos fio manages; the dashboard reads the same list. */
   repos: RepoList;
+  /** Per-repo rules; the watch loop reads the same store. Built on the store's db when absent. */
+  settings?: RepoSettingsStore;
   jobs: JobStore;
   watch: Watch;
   /** Resident lanes (#134); routes answer empty without it. */
@@ -227,10 +234,22 @@ export function createApp(store: Store, o: AppOptions) {
       queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
     }),
   ];
+  const settings = o.settings ?? new RepoSettingsStore(store.db, { records: o.records });
+  /** From the last dashboard, else GitHub; unknown counts as public, whose defaults ask more. */
+  const privateOf = async (repo: string): Promise<boolean> => {
+    const d = await o.dashboard.get().catch(() => null);
+    const r = d?.repos.find((x) => `${x.owner}/${x.name}`.toLowerCase() === repo.toLowerCase());
+    if (r) return r.private;
+    return o.github
+      .rest<{ private?: boolean }>(`/repos/${repo}`)
+      .then((x) => x.private === true)
+      .catch(() => false);
+  };
   const readTools = [
     ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
     ...watchTools(o.watch, o.dashboard),
+    ...settingsTools(settings, privateOf),
     ...recordTools(o.records, research),
     ...researchTools(research),
     ...profileTools(profiles, (repo) => o.learner?.seed(repo) ?? false),
@@ -253,26 +272,35 @@ export function createApp(store: Store, o: AppOptions) {
       );
     }
   };
-  o.jobs.events.on("finished", (job: FinishedJob & { result: JobResult | null }) => {
-    if (job.result) changes.report(job.project, job.result);
-    // What the report names (commands, conventions, gotchas) can join the repo's profile.
-    if (job.status === "done" || job.status === "failed") o.learner?.observe(job);
-    if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
-    const text = [
-      job.result.done,
-      job.result.decisions && `Decisions: ${job.result.decisions}`,
-      job.result.next && `Next: ${job.result.next}`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    o.records.add({
-      kind: "job_report",
-      project: job.project,
-      title: `${job.kind} on ${job.project}`,
-      text,
-      source: `job:${job.id}`,
-    });
-  });
+  o.jobs.events.on(
+    "finished",
+    (job: Pick<Job, "id" | "kind" | "project" | "status" | "input" | "result">) => {
+      if (job.result) changes.report(job.project, job.result);
+      // A research job's write-up is its document's next revision.
+      try {
+        addResearchRevision(research, job);
+      } catch (e) {
+        console.error(`research revision for job ${job.id} failed:`, e);
+      }
+      // What the report names (commands, conventions, gotchas) can join the repo's profile.
+      if (job.status === "done" || job.status === "failed") o.learner?.observe(job);
+      if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
+      const text = [
+        job.result.done,
+        job.result.decisions && `Decisions: ${job.result.decisions}`,
+        job.result.next && `Next: ${job.result.next}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      o.records.add({
+        kind: "job_report",
+        project: job.project,
+        title: `${job.kind} on ${job.project}`,
+        text,
+        source: `job:${job.id}`,
+      });
+    },
+  );
   indexMessages();
   const memoryFor = (text: string) => {
     tags.flush();
@@ -328,7 +356,7 @@ export function createApp(store: Store, o: AppOptions) {
    */
   const confirmAction = async (id: string, note = true): Promise<Action | undefined> => {
     const a = await o.actions.confirm(id, (action) =>
-      performWrite(o.github, action, o.repos, o.jobs),
+      performWrite(o.github, action, o.repos, o.jobs, research, settings),
     );
     if (!a) return undefined;
     // The conversation records what happened, so every device sees it.
@@ -618,21 +646,23 @@ export function createApp(store: Store, o: AppOptions) {
     };
     // Cards proposed in this turn wait for the person's next message to be confirmed.
     const proposed = new Set<string>();
+    const onProposal = (id: string) => {
+      proposed.add(id);
+      const a = o.actions.get(id);
+      if (a)
+        emit({
+          type: "proposal",
+          id: a.id,
+          kind: a.kind,
+          summary: a.summary,
+          input: a.input,
+          tags: tagged("action", a).tags,
+        });
+    };
     const tools = [
       ...readTools,
-      ...writeTools(o.actions, o.github, o.repos, o.jobs, (id) => {
-        proposed.add(id);
-        const a = o.actions.get(id);
-        if (a)
-          emit({
-            type: "proposal",
-            id: a.id,
-            kind: a.kind,
-            summary: a.summary,
-            input: a.input,
-            tags: tagged("action", a).tags,
-          });
-      }),
+      ...writeTools(o.actions, o.github, o.repos, o.jobs, onProposal, settings),
+      startResearchTool(research, o.jobs, o.actions, onProposal),
       ...actionTools(o.actions, (id) => confirmAction(id, false), proposed),
     ];
     const maxCalls = nativeCallBudget();
@@ -1118,9 +1148,15 @@ export function createApp(store: Store, o: AppOptions) {
         }
       : null,
     work: o.watch.list().map((w) => tagged("work", w)),
+    sweep: o.watch.lastSweep,
+    settings_changes: settings.changes(10),
   });
 
-  app.get("/api/watch", (c) => c.json(watchView()));
+  // The dashboard polls this; a read also sweeps stale Needs you items, at most once a minute.
+  app.get("/api/watch", (c) => {
+    o.watch.sweepSoon();
+    return c.json(watchView());
+  });
 
   // ?dry=1 looks without queuing or proposing anything.
   app.post("/api/watch", async (c) => {
@@ -1140,6 +1176,45 @@ export function createApp(store: Store, o: AppOptions) {
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
     }
+  });
+
+  // --- per-repo rules: read and changed from the settings page, saved at once ---
+
+  const repoName = (c: Context) => {
+    const full = `${c.req.param("owner")}/${c.req.param("name")}`;
+    return o.repos.list().find((r) => r.toLowerCase() === full.toLowerCase());
+  };
+
+  app.get("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    return c.json(settings.view(repo, await privateOf(repo)));
+  });
+
+  // {key, value}; a null value resets that key to the default.
+  app.put("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    const body = z
+      .object({
+        key: z.enum(SETTING_KEYS as [SettingKey, ...SettingKey[]]),
+        value: z.union([z.string(), z.number(), z.null()]),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const { key, value } = body.data;
+    if (value !== null && !RepoSettings.shape[key].safeParse(value).success)
+      return c.json({ error: `invalid value for ${key}` }, 400);
+    const isPrivate = await privateOf(repo);
+    settings.set(repo, key, value as never, { private: isPrivate, by: "page" });
+    return c.json(settings.view(repo, isPrivate));
+  });
+
+  app.delete("/api/repos/:owner/:name/settings", async (c) => {
+    const repo = repoName(c);
+    if (!repo) return c.json({ error: "not a repo fio manages" }, 404);
+    settings.reset(repo, "page");
+    return c.json(settings.view(repo, await privateOf(repo)));
   });
 
   app.post("/api/work/:id/approve", async (c) => {
