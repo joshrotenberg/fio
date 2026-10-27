@@ -4,7 +4,7 @@ import { Release } from "./releases.ts";
 
 /** One piece of a message: text, an attachment reference, or tool activity. */
 export const Part = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("text"), text: z.string(), turn_error: z.string().optional() }),
   Attachment,
   z.object({
     type: z.literal("tool_call"),
@@ -105,10 +105,15 @@ export const PullSummary = z.object({
   url: z.string(),
   draft: z.boolean(),
   author: z.string(),
+  author_type: z.string().optional(),
+  author_association: z.string().optional(),
+  created_at: z.string().optional(),
   branch: z.string(),
   checks: z.enum(CHECK_STATES),
   mergeable: z.enum(MERGEABLE),
   review: z.enum(REVIEW),
+  changed_files: z.number().int().optional(),
+  linked_issues: z.array(z.number().int()).optional(),
   additions: z.number().int(),
   deletions: z.number().int(),
   labels: z.array(z.string()),
@@ -127,6 +132,9 @@ export const IssueSummary = z.object({
   title: z.string(),
   url: z.string(),
   author: z.string(),
+  author_type: z.string().optional(),
+  author_association: z.string().optional(),
+  created_at: z.string().optional(),
   labels: z.array(z.string()),
   /** Open PRs that say they close this issue. */
   linked_prs: z.array(z.number().int()),
@@ -140,6 +148,7 @@ export const RepoStatus = z.object({
   name: z.string(),
   url: z.string(),
   private: z.boolean(),
+  merge_methods: z.array(z.enum(["squash", "merge", "rebase"])).optional(),
   default_branch: z.string(),
   pushed_at: z.string(),
   open_issues: z.number().int(),
@@ -209,6 +218,8 @@ export const Status = z.object({
   repos: z.array(z.string()),
   messages: z.number().int(),
   context_tokens: z.number().int(),
+  /** Estimated tokens of conversation the capo sees each turn (FIO_CONTEXT_BUDGET). */
+  context_budget: z.number().int().default(60_000),
   /** Messages covered by the running summary (0 when none yet). */
   summarized: z.number().int().default(0),
   /** The chat turn in progress, if any; a client can attach to it with GET /api/chat/stream. */

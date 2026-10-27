@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   FileText,
@@ -33,6 +34,7 @@ import {
   type Part,
 } from "../../shared/schema.ts";
 import { api, attachChat, Dropped, stopChat, streamChat, TurnRunning } from "../lib/api.ts";
+import { chatRows } from "../lib/chat-rows.ts";
 import { DISCUSS_PROMPT } from "../lib/discussion.ts";
 import { RefMarkdown, Refs } from "./Refs.tsx";
 import { TagChips } from "./Tags.tsx";
@@ -231,12 +233,13 @@ export function Chat({
       reply_to: replyTo?.id,
       ...(attachments.length ? { attachments: attachments.map((a) => a.id) } : {}),
     },
+    preserveDraft = false,
   ) => {
     const { text } = request;
     if ((!text && !request.attachments?.length) || busyRef.current || uploadingRef.current)
       return false;
     busyRef.current = true;
-    if (!request.context) {
+    if (!request.context && !preserveDraft) {
       setInput("");
       setReplyTo(null);
       setAttachments([]);
@@ -250,7 +253,7 @@ export function Chat({
     let retry = false;
     let accepted = false;
     const restore = () => {
-      if (request.context || accepted) return;
+      if (request.context || accepted || preserveDraft) return;
       setInput(text);
       setReplyTo(replyTo);
       setAttachments(attachments);
@@ -374,6 +377,7 @@ export function Chat({
     }
   };
 
+  const rows = chatRows(messages);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -383,15 +387,39 @@ export function Chat({
               This is the whole conversation. Ask about your repos to start.
             </p>
           )}
-          {messages.map((m, i) => (
-            <MessageView
-              key={m.id}
-              message={m}
-              previous={messages[i - 1]}
-              quoted={m.reply_to ? messages.find((x) => x.id === m.reply_to) : undefined}
-              onReply={reply}
-              onReact={react}
-            />
+          {rows.map(({ message: m, failure }, i) => (
+            <div key={m.id} className="flex flex-col gap-2">
+              <MessageView
+                message={m}
+                previous={rows[i - 1]?.message}
+                quoted={m.reply_to ? messages.find((x) => x.id === m.reply_to) : undefined}
+                onReply={reply}
+                onReact={react}
+              />
+              {failure && (
+                <div
+                  role="alert"
+                  id={`failure-${m.id}`}
+                  className="flex items-center gap-2 px-1 py-1 text-xs text-bad"
+                >
+                  <AlertCircle size={16} className="shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate" title={failure.cause}>
+                    {failure.cause === "spawn E2BIG"
+                      ? "Message too large for the provider process (spawn E2BIG)"
+                      : failure.cause || "Turn failed"}
+                  </span>
+                  {failure.count > 1 && <span className="shrink-0">{failure.count} attempts</span>}
+                  <button
+                    type="button"
+                    disabled={busy || uploading || !failure.request}
+                    onClick={() => failure.request && void send(failure.request, true)}
+                    className="shrink-0 rounded border border-bad px-2 py-1 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
           ))}
           {activity.map((a) => (
             <ActivityLine key={a.id} name={a.name} input={a.input} done={a.done} error={a.error} />
@@ -825,7 +853,7 @@ function ActivityLine({
 
 /** The text a proposal would publish (issue, PR, or comment body), clipped for a card. */
 export function proposalBody(input: Record<string, unknown>): string {
-  const text = input.body ?? input.comment;
+  const text = input.body ?? input.comment ?? input.follow_up ?? input.question;
   return typeof text === "string" ? text.slice(0, 600) : "";
 }
 

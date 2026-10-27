@@ -79,6 +79,9 @@ describe("GitHubApi.dashboard", () => {
       nameWithOwner: `josh/${name}`,
       url: `https://github.com/josh/${name}`,
       isPrivate: true,
+      squashMergeAllowed: false,
+      mergeCommitAllowed: true,
+      rebaseMergeAllowed: true,
       pushedAt: "2026-10-23T10:00:00Z",
       defaultBranchRef: { name: "main" },
       issues: { totalCount: 2 },
@@ -89,6 +92,10 @@ describe("GitHubApi.dashboard", () => {
             title: "fix: x",
             url: "u",
             isDraft: false,
+            createdAt: "2026-10-20T10:00:00Z",
+            authorAssociation: "OWNER",
+            files: { totalCount: 105, nodes: [{ path: "src/app.ts" }] },
+            closingIssuesReferences: { nodes: [{ number: 3 }] },
             updatedAt: "2026-10-23T11:00:00Z",
             headRefName: "fix/x",
             headRefOid: "abc123",
@@ -97,7 +104,7 @@ describe("GitHubApi.dashboard", () => {
             additions: 5,
             deletions: 1,
             body: null,
-            author: { login: "josh" },
+            author: { login: "josh", __typename: "User" },
             labels: { nodes: [{ name: "p1" }] },
             commits: {
               totalCount: 4,
@@ -113,7 +120,9 @@ describe("GitHubApi.dashboard", () => {
             title: "feat: y",
             url: "u3",
             updatedAt: "2026-10-23T09:00:00Z",
-            author: { login: "someone" },
+            author: { login: "someone", __typename: "Bot" },
+            authorAssociation: "CONTRIBUTOR",
+            createdAt: "2026-10-19T10:00:00Z",
             labels: { nodes: [] },
             closedByPullRequestsReferences: {
               nodes: [
@@ -142,9 +151,22 @@ describe("GitHubApi.dashboard", () => {
     expect(repos[0]?.pulls[0]).toMatchObject({
       mergeable: "conflicting",
       review: "approved",
+      created_at: "2026-10-20T10:00:00Z",
+      author_type: "User",
+      author_association: "OWNER",
+      changed_files: 105,
+      linked_issues: [3],
       labels: ["p1"],
     });
-    expect(repos[0]?.issues[0]).toMatchObject({ number: 3, author: "someone", linked_prs: [7] });
+    expect(repos[0]?.merge_methods).toEqual(["merge", "rebase"]);
+    expect(repos[0]?.issues[0]).toMatchObject({
+      number: 3,
+      author: "someone",
+      linked_prs: [7],
+      author_type: "Bot",
+      author_association: "CONTRIBUTOR",
+      created_at: "2026-10-19T10:00:00Z",
+    });
     expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer tok" });
   });
 });

@@ -58,4 +58,24 @@ describe("recommended in the schemas", () => {
       properties: { attention: { items: { required: expect.arrayContaining(["recommended"]) } } },
     });
   });
+
+  it("lists every property as required, at every object level", () => {
+    const missing: string[] = [];
+    const walk = (node: unknown, path: string) => {
+      if (Array.isArray(node)) {
+        for (const [i, n] of node.entries()) walk(n, `${path}[${i}]`);
+      } else if (node && typeof node === "object") {
+        const o = node as Record<string, unknown>;
+        if (o.properties && typeof o.properties === "object") {
+          const required = (o.required as string[] | undefined) ?? [];
+          for (const key of Object.keys(o.properties)) {
+            if (!required.includes(key)) missing.push(`${path}.${key}`);
+          }
+        }
+        for (const [k, v] of Object.entries(o)) walk(v, `${path}.${k}`);
+      }
+    };
+    walk(z.toJSONSchema(JobReport, { target: "draft-7" }), "$");
+    expect(missing).toEqual([]);
+  });
 });

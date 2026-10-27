@@ -105,6 +105,7 @@ describe("connector and output facts", () => {
       repos: [],
       messages: 0,
       context_tokens: 0,
+      context_budget: 60_000,
       github: { configured: true, login: "josh", scopes: ["repo"] },
     });
     const html = renderToStaticMarkup(<ConnectorsPanel status={status} />);

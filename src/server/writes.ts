@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { StartResearch } from "../shared/research.ts";
 import type {
   Action,
   CancelJob,
@@ -12,22 +13,25 @@ import type {
   SetLabels,
   SetRepoSetting,
 } from "./actions.ts";
+import { startResearch } from "./agents/research.ts";
 import { type GitHub, mergePull } from "./github.ts";
 import type { JobStore } from "./jobs.ts";
 import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
+import type { ResearchStore } from "./research.ts";
 import { type RepoSettingsStore, settingChangeLine } from "./settings.ts";
 
 /**
  * The writes behind a confirmed action, one per kind proposed from the chat. Only the confirm
  * path calls this, after ActionStore has recorded the confirmation. The repo list and
- * settings kinds change fio's own tables, and the job kinds the queue, not GitHub.
+ * settings kinds change fio's own tables, and the job and research kinds the queue, not GitHub.
  */
 export async function performWrite(
   gh: GitHub,
   a: Action,
   repos?: RepoList,
   jobs?: JobStore,
+  research?: ResearchStore,
   settings?: RepoSettingsStore,
 ): Promise<Record<string, unknown>> {
   switch (a.kind) {
@@ -153,6 +157,18 @@ export async function performWrite(
       const n = jobs.retry(j.id, { harness: i.harness, profile: i.profile });
       return { id: n.id, retry_of: j.id, status: n.status, kind: n.kind, project: n.project };
     }
+    case "start_research": {
+      const i = a.input as StartResearch;
+      if (!jobs || !research) throw new Error("no job queue or research store");
+      const { job, document } = startResearch({ research, jobs }, i);
+      return {
+        id: job.id,
+        research: document.name,
+        mode: i.mode,
+        kind: job.kind,
+        project: job.project,
+      };
+    }
     default:
       throw new Error(`${a.kind} is not confirmed from the chat`);
   }
@@ -185,6 +201,8 @@ export function writeNote(a: Action): string {
       return `Cancelled job ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.kind ?? "")} on ${String(a.result?.project ?? "")})`;
     case "retry_job":
       return `Retried job ${String(a.result?.retry_of ?? "").slice(0, 8)} as ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.kind ?? "")} on ${String(a.result?.project ?? "")})`;
+    case "start_research":
+      return `Started research job ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.mode ?? "")} on ${String(a.result?.kind ?? "")}) for ${String(a.result?.research ?? "")}`;
     default:
       return `${a.summary}: done`;
   }

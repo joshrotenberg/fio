@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { Profile } from "../shared/jobs.ts";
+import { StartResearch } from "../shared/research.ts";
 import { SETTING_KEYS, type SettingKey } from "../shared/settings.ts";
 
 /**
@@ -106,6 +107,7 @@ export const ACTION_KINDS = {
   cancel_job: CancelJob,
   retry_job: RetryJob,
   set_repo_setting: SetRepoSetting,
+  start_research: StartResearch,
   ready_pr: PullRef,
   merge_pr: PullRef,
 } as const;

@@ -64,9 +64,38 @@ switch (args[0]) {
 }
 `,
   );
+  const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const commit = () =>
+    execFileSync(git, ["-C", root, "commit", "--allow-empty", "-m", "test"], { env: gitEnv });
+  execFileSync(git, ["init", "-b", "main", root]);
+  commit();
+  executable(
+    "git",
+    `#!${process.execPath}
+const {execFileSync} = require('node:child_process');
+const args = process.argv.slice(2);
+const git = ${JSON.stringify(git)};
+if (args[0] === 'clone') {
+  args[3] = ${JSON.stringify(root)};
+  execFileSync(git, args, {stdio: 'inherit'});
+  execFileSync(git, ['-C', args[4], 'remote', 'set-url', 'origin', 'https://github.com/joshrotenberg/fio.git']);
+} else if (args[2] === 'fetch') {
+  execFileSync(git, ['-C', args[1], 'fetch', ${JSON.stringify(root)}, 'main:refs/remotes/origin/main'], {stdio: 'inherit'});
+} else execFileSync(git, args, {stdio: 'inherit'});
+`,
+  );
+  executable("npm", '#!/bin/sh\npwd >> "$FAKE_NPM"\n');
   const env = {
     HOME: home,
     PATH: `${bin}:${process.env.PATH}`,
+    FAKE_NPM: join(dir, "npm-calls"),
     FAKE_STATE: join(dir, "loaded"),
     FAKE_CALLS: join(dir, "calls"),
   };
@@ -88,7 +117,8 @@ switch (args[0]) {
           .split("\n")
           .map((line) => JSON.parse(line))
       : [];
-  return { dir, root, home, script, env, plist, run, config, calls };
+  const worker = join(home, "Library/Application Support/fio/worker");
+  return { dir, root, home, worker, script, env, plist, run, config, calls, commit, git };
 }
 
 describe.skipIf(process.platform !== "darwin")("Mac worker LaunchAgent", () => {
@@ -109,8 +139,8 @@ describe.skipIf(process.platform !== "darwin")("Mac worker LaunchAgent", () => {
     expect(installed.stdout + installed.stderr).not.toContain(token);
     expect(f.config()).toEqual({
       Label: label,
-      ProgramArguments: [process.execPath, join(f.root, "src/worker/main.ts")],
-      WorkingDirectory: f.root,
+      ProgramArguments: [process.execPath, join(f.worker, "src/worker/main.ts")],
+      WorkingDirectory: f.worker,
       EnvironmentVariables: {
         HOME: f.home,
         PATH: f.env.PATH,
@@ -140,6 +170,28 @@ describe.skipIf(process.platform !== "darwin")("Mac worker LaunchAgent", () => {
         .slice(-4)
         .map((c) => c[0]),
     ).toEqual(["print", "bootout", "enable", "bootstrap"]);
+  });
+
+  it("isolates development branches, fast-forwards on reinstall, and honors an override", () => {
+    const f = setup();
+    const worker = join(f.home, "custom worker");
+    const options = { FIO_WORKER_HOME: worker };
+    expect(f.run("install", options).status).toBe(0);
+    const head = (root: string) =>
+      execFileSync(f.git, ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const before = head(worker);
+    f.commit();
+    expect(f.run("install", options).status).toBe(0);
+    expect(head(worker)).toBe(head(f.root));
+    expect(head(worker)).not.toBe(before);
+    execFileSync(f.git, ["-C", f.root, "checkout", "-b", "feat/development"]);
+    f.commit();
+    expect(head(worker)).not.toBe(head(f.root));
+    expect(f.config().WorkingDirectory).toBe(worker);
+    expect(readFileSync(f.env.FAKE_NPM, "utf8").trim().split("\n")).toEqual([worker, worker]);
+    writeFileSync(join(worker, "untracked"), "preserve");
+    expect(f.run("install", options).status).not.toBe(0);
+    expect(readFileSync(join(worker, "untracked"), "utf8")).toBe("preserve");
   });
 
   it("uses local defaults and falls back to the data token", () => {
@@ -175,6 +227,7 @@ describe.skipIf(process.platform !== "darwin")("Mac worker LaunchAgent", () => {
     expect(f.run("status", extra).status).toBe(1);
     expect(readFileSync(log, "utf8")).toBe("keep these logs");
     expect(existsSync(workerData)).toBe(true);
+    expect(existsSync(join(f.worker, ".git"))).toBe(true);
   });
 
   it("keeps a loaded agent intact when replacement validation or bootout fails", () => {

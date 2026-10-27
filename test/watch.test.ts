@@ -614,7 +614,10 @@ describe("merge gate", () => {
 
     expect(await w.tick(pub("unknown"), 2000)).toEqual([]);
     expect(await w.tick(pub(), 3000)).toEqual([]);
-    expect(w.list()).toEqual([p]);
+    // The same card at the same head; its context is refreshed each pass (#137).
+    expect(w.list().map((x) => [x.id, x.status, x.rule, x.sha])).toEqual([
+      [p?.id, "proposed", "public-repo", p?.sha],
+    ]);
     expect(w.proposals().map((w) => w.id)).toEqual([p?.id]);
     expect(merges(github)).toEqual([]);
   });

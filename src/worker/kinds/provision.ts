@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import type { JobReport } from "../../shared/jobs.ts";
+import type { JobReportInput } from "../../shared/jobs.ts";
 import {
   detectToolchains,
   installedToolchains,
@@ -65,7 +65,7 @@ export function provisionKind(
       const p = Input.safeParse(input);
       return p.success && p.data.repo ? { repos: [p.data.repo] } : {};
     },
-    async run(raw, ctx): Promise<JobReport> {
+    async run(raw, ctx): Promise<JobReportInput> {
       const input = Input.parse(raw);
       const wanted: Toolchain[] = [
         ...(input.repo ? detectToolchains(ctx.repoPath(input.repo)) : []),
@@ -96,7 +96,7 @@ export function provisionKind(
           }
         }
       }
-      const report: JobReport = {
+      const report: JobReportInput = {
         done: input.dry
           ? `Dry run. Present: ${present.join(", ") || "none"}. Would install: ${missing.map((t) => t.tool).join(", ") || "nothing"}.`
           : `Installed ${done.join(", ") || "nothing"}; present ${present.join(", ") || "none"}.`,

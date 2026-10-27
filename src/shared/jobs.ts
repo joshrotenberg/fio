@@ -69,11 +69,23 @@ export const JobResult = z.object({
       files: z.array(z.string()).default([]),
     })
     .default({ commits: [], prs: [], files: [] }),
+  /**
+   * A research job's write-up, as Markdown: the next revision of its document. Optional, so
+   * other kinds and older workers are unaffected. See docs/research.md.
+   */
+  document: z.string().optional(),
 });
 export type JobResult = z.infer<typeof JobResult>;
 
 /** What a worker reports to a job kind's model: the same fields, no ids. */
 export const JobReport = JobResult.omit({ attention: true, artifacts: true }).extend({
+  /** Empty when there is no write-up. Required in the emitted schema, as strict output needs. */
+  document: z
+    .string()
+    .describe(
+      "A research job's full write-up as Markdown; empty for every other job. Agent research jobs write RESEARCH.md and may leave this empty.",
+    )
+    .default(""),
   attention: z
     .array(
       z.object({
@@ -87,6 +99,8 @@ export const JobReport = JobResult.omit({ attention: true, artifacts: true }).ex
     .default([]),
 });
 export type JobReport = z.infer<typeof JobReport>;
+/** What a kind may return: defaulted fields can be left out. */
+export type JobReportInput = z.input<typeof JobReport>;
 
 export const JobInput = z.object({
   project: z.string().describe("Repo as owner/name, or a topic for work not tied to a repo."),
