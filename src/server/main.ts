@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Release } from "../shared/releases.ts";
 import { ActionStore } from "./actions.ts";
+import { ProfileLearner } from "./agents/profile.ts";
 import { TopicTagger } from "./agents/tag.ts";
 import { createApp } from "./app.ts";
 import { Deployment, readBuild } from "./build.ts";
@@ -16,6 +17,7 @@ import { modelFor, profileFor } from "./profiles.ts";
 import { Providers } from "./providers/index.ts";
 import { Publications } from "./publications.ts";
 import { RecordStore } from "./records.ts";
+import { RepoProfiles } from "./repoprofile.ts";
 import { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { RepoSettingsStore } from "./settings.ts";
@@ -81,12 +83,16 @@ const afterMerge = (merged: { repo: string; number: number; sha: string; release
 const lanes = new Lanes(store.db);
 const records = new RecordStore(store.db, { notesDir: join(dataDir, "outputs", "notes") });
 const settings = new RepoSettingsStore(store.db, { records });
+// The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
+// A finished job also starts a pass for its repo on a fresh dashboard, 30 seconds later.
+const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
 const watch = new Watch(store.db, jobs, me, {
   github,
   actions,
   afterMerge,
   settings,
   lanes,
+  refresh: watchMinutes > 0 ? () => dashboard.get(true) : undefined,
   paused: () => pause.paused(),
 });
 const research = new ResearchStore(store.db, records, {
@@ -100,6 +106,16 @@ setInterval(
   () => void tagger.tick().catch((e) => console.error("tagging failed:", e)),
   1000,
 ).unref();
+// Repo profiles (#133): seeded on first use and learned from job reports, on the cheap tier.
+const profiles = new RepoProfiles(store.db, records);
+const profileModel = modelFor(capo.id, profileFor("repo_profile"));
+const learner = new ProfileLearner({
+  profiles,
+  provider: profileModel ? providers.withModel(capo.id, profileModel) : capo,
+  github,
+  repos: () => repos.list(),
+});
+setInterval(() => void learner.tick(), 2000).unref();
 // Sprite workers the capo may wake when work waits; none by default.
 const sprites = new Sprites({
   names: (process.env.FIO_SPRITE_WORKERS ?? "")
@@ -131,6 +147,8 @@ const app = createApp(store, {
   jobs,
   watch,
   lanes,
+  profiles,
+  learner,
   pause,
   actions,
   records,
@@ -147,8 +165,6 @@ const app = createApp(store, {
   distDir: existsSync(dist) ? dist : undefined,
 });
 
-// The watch loop: every FIO_WATCH_MINUTES (0 disables), repo state becomes jobs or proposals.
-const watchMinutes = Number(process.env.FIO_WATCH_MINUTES ?? 10);
 if (watchMinutes > 0) {
   const tick = async () => {
     try {

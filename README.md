@@ -265,6 +265,24 @@ record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` 
 newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
 do the same.
 
+Each managed repo has a profile (`src/server/repoprofile.ts`): Markdown with the sections
+Commands, Conventions, Hot files, Gotchas, and Toolchain, kept to about 60 lines. The first
+time a job, a turn, or a read needs one, a cheap-tier pass (the `repo_profile` profile) seeds
+it from the repo's settings, README, CLAUDE.md or AGENTS.md, manifests, CI workflows, and the
+last 20 merged PRs. After a job finishes, another pass reads the report's decisions, blockers,
+and attention and adds what a later job would need; each gotcha names the job it came from.
+Hot files are counted from data: the files in the PRs the dashboard saw over 60 days and in
+PRs that needed a conflict resolution, recounted at most every six hours. Every change is a
+revision with its source and job id. A write through `PUT /api/profiles/:owner/:name` with
+the default source `hand` marks its new lines as the person's; learned changes and lane rolls
+never drop them. A claude-code or codex job gets its repo's profile ahead of its task when a
+worker claims it, after the `skills/` rules. The capo's prompt has the profile of each managed
+repo the message names, and `get_repo_profile` reads any of them with recent revisions.
+`GET /api/profiles` lists them, `GET /api/profiles/:owner/:name` returns one with its
+revisions, and the current text is a `profile` record for search. The learning queue is in
+memory, so passes queued when the server stops are not run; a missing seed is queued again on
+the next use.
+
 Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
 a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
 `write_note` with `kind: "research"` creates a document, or adds a revision when the name
@@ -357,7 +375,19 @@ ready, then merging. Ready and merge are direct GitHub calls by the capo, re-che
 the last look and recorded as actions, not agent jobs. fio records check results and review
 verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
-approves a proposal.
+approves a proposal. A job that finishes, done or failed, starts a pass for its repo 30
+seconds later on a fresh dashboard, so a PR takes its next step without waiting for the
+timer; finishes inside those 30 seconds share one pass, and passes run one after another. A
+pass queues at most one act per issue or PR at a time, and at most `FIO_REPO_ACTS` (default
+2) cold jobs queued or running per repo. Active retries also hold their target. An
+implementation waits while any of its `area/` labels is held by an open PR or a queued or
+running implementation in the same repo, including a resident lane item. An open PR holds
+its own `area/` labels and those of the issues that link to it, since fio's PRs carry no
+labels. Issues without an area label use the target and repo limits. Approving a proposal
+whose target has an active job, or whose area is held, keeps it proposed with the reason
+(`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
+pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
+and In flight.
 
 Each repo has rules, stored in the `repo_settings` table and changed from the gear beside the
 repo in the Repos section (or `GET`/`PUT`/`DELETE /api/repos/:owner/:name/settings`, or

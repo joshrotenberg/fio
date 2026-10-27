@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { JobStore } from "../src/server/jobs.ts";
+import { Lanes } from "../src/server/lanes.ts";
 import { plan, Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
@@ -164,9 +165,9 @@ describe("Watch.tick", () => {
   it("queues acts, proposes asks, notes skips once, and never duplicates open work", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const first = await w.tick(dash([fio]), 1000);
-    // One job per repo: the first act queues; the other acts wait for a later tick, unrecorded.
+    // One act per repo per pass here: the first queues; the others wait for a later tick, unrecorded.
     // Open implement_issue proposals are capped at three per repo, highest priority first; skips are noted once.
     expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
       ["resolve_conflicts", 1, "queued"],
@@ -734,7 +735,7 @@ describe("act order", () => {
   it("gives the slot to an older PR's conflict over a newer PR's check", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const r = repo("fio", {
       // Newest first, as the dashboard lists them.
       pulls: [
@@ -752,7 +753,7 @@ describe("act order", () => {
   it("finishes a PR's step before starting an issue", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
-    const w = new Watch(db, jobs, "josh");
+    const w = new Watch(db, jobs, "josh", { repoActs: 1 });
     const r = repo("fio", {
       pulls: [pull(40, { checks: "failure" })],
       issues: [
@@ -771,5 +772,313 @@ describe("act order", () => {
     expect(first.filter((x) => x.status === "queued").map((x) => [x.action, x.number])).toEqual([
       ["fix_checks", 40],
     ]);
+  });
+});
+
+describe("passes", () => {
+  const checker = {
+    place: "local" as const,
+    kinds: ["check", "claude-code", "codex"],
+    credentials: ["gh", "claude", "codex"],
+    repos: ["josh/fio"],
+    max_jobs: 4,
+    running: 0,
+    cpus: 1,
+    free_mb: 1,
+    wait_ms: 0,
+  };
+
+  const issueIn = (number: number, ...areas: string[]) => ({
+    number,
+    title: "feat: scoped change",
+    url: `u${number}`,
+    author: "josh",
+    labels: ["p1", "size/small", ...areas],
+    linked_prs: [],
+    updated_at: "",
+  });
+
+  it.each(["cold", "resident"] as const)(
+    "admits one implementation per area while another area proceeds in %s mode",
+    async (mode) => {
+      const db = new DatabaseSync(":memory:");
+      const jobs = new JobStore(db);
+      const lanes = new Lanes(db);
+      lanes.set("josh/fio", mode);
+      const w = new Watch(db, jobs, "josh", { lanes });
+      const r = repo("fio", {
+        pulls: [],
+        issues: [
+          issueIn(1, "area/ui", "area/chat"),
+          issueIn(2, "area/chat"),
+          issueIn(3, "area/server"),
+        ],
+      });
+      const first = await w.tick(dash([r]), 1000);
+      expect(first.map((x) => x.number)).toEqual([1, 3]);
+      const queued = jobs.list({ status: "queued" });
+      const items = queued.flatMap((j) =>
+        j.kind === "lane" ? (j.input.items as Record<string, unknown>[]) : [j.input],
+      );
+      expect(items.find((i) => i.number === 1)?.areas).toEqual(["area/ui", "area/chat"]);
+      // The active implementation's issue can leave the limited dashboard snapshot.
+      const later = repo("fio", { pulls: [], issues: [issueIn(2, "area/chat")] });
+      expect(await w.tick(dash([later]), 2000)).toEqual([]);
+      const active = jobs.claim("mac", { ...checker, kinds: [...checker.kinds, "lane"] });
+      expect(active).toBeDefined();
+      expect(await w.tick(dash([later]), 3000)).toEqual([]);
+    },
+  );
+
+  it("waits for an open PR in the area while another area proceeds", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issues = [issueIn(1, "area/ui"), issueIn(2, "area/server")];
+    const r = repo("fio", { pulls: [pull(9, { checks: "pending", labels: ["area/ui"] })], issues });
+    expect((await w.tick(dash([r]), 1000)).map((x) => x.number)).toEqual([2]);
+    expect(
+      (await w.tick(dash([repo("fio", { pulls: [], issues })]), 2000)).map((x) => x.number),
+    ).toEqual([1]);
+  });
+
+  it("keeps an approved implementation waiting until its area is free", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = { ...issueIn(1, "area/ui"), labels: ["p2", "size/small", "area/ui"] };
+    const [proposal] = await w.tick(
+      dash([
+        repo("fio", {
+          pulls: [pull(9, { checks: "pending", labels: ["area/ui"] })],
+          issues: [issue],
+        }),
+      ]),
+      1000,
+    );
+    expect(proposal?.status).toBe("proposed");
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({
+      status: "proposed",
+      error: "waiting: area/ui held by #9",
+    });
+    expect(jobs.list()).toEqual([]);
+    await w.tick(dash([repo("fio", { pulls: [], issues: [issue] })]), 2000);
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({ status: "queued", error: null });
+  });
+
+  it("holds an area for an unlabeled PR through the issue that links to it", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    // fio's own PRs carry no labels; issue #1's area belongs to PR #9, which closes it.
+    const linked = { ...issueIn(1, "area/ui"), linked_prs: [9] };
+    const issues = [linked, issueIn(2, "area/ui"), issueIn(3, "area/server")];
+    const r = repo("fio", { pulls: [pull(9, { checks: "pending" })], issues });
+    expect((await w.tick(dash([r]), 1000)).map((x) => x.number)).toEqual([3]);
+    const free = repo("fio", { pulls: [], issues: issues.slice(1) });
+    expect((await w.tick(dash([free]), 2000)).map((x) => x.number)).toEqual([2]);
+  });
+
+  it("keeps an approval waiting, with the reason, while a job for its target is active", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = { ...issueIn(1), labels: ["p2", "size/small"] };
+    const [proposal] = await w.tick(dash([repo("fio", { pulls: [], issues: [issue] })]), 1000);
+    expect(proposal?.status).toBe("proposed");
+    // A retry or a chat-started job for the same issue, with no work row of its own.
+    const other = jobs.enqueue({
+      project: "josh/fio",
+      kind: "claude-code",
+      input: { repo: "josh/fio", prompt: "p", action: "implement_issue", number: 1 },
+      needs: {},
+    });
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({
+      status: "proposed",
+      error: "waiting: a job for #1 is active",
+    });
+    jobs.cancel(other.id);
+    expect(await w.approve(proposal?.id ?? "")).toMatchObject({ status: "queued", error: null });
+  });
+
+  it.each(["queued", "running"])("blocks another action while a retry is %s", async (status) => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", { pulls: [pull(1, { checks: "none" })], issues: [] });
+    const [work] = await w.tick(dash([r]), 1000);
+    const check = jobs.claim("mac", checker);
+    expect(check?.id).toBe(work?.job_id);
+    jobs.finish(check?.id ?? "", { error: "check failed" });
+    const retry = jobs.retry(check?.id ?? "");
+    expect(w.get(work?.id ?? "")?.status).toBe("failed");
+    if (status === "running") expect(jobs.claim("mac", checker)?.id).toBe(retry.id);
+    const changed = dash([repo("fio", { pulls: [pull(1, { checks: "failure" })], issues: [] })]);
+    expect(await w.tick(changed, 2000)).toEqual([]);
+    jobs.cancel(retry.id);
+    expect((await w.tick(changed, 3000)).map((x) => x.action)).toEqual(["fix_checks"]);
+  });
+
+  it("moves two PRs in one repo in the same tick, and one PR never has two acts", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const conflicted = repo("fio", {
+      pulls: [pull(1, { mergeable: "conflicting" }), pull(2, { checks: "failure" })],
+      issues: [],
+    });
+    const first = await w.tick(dash([conflicted]), 1000);
+    expect(first.map((x) => [x.action, x.number, x.status, x.pass])).toEqual([
+      ["resolve_conflicts", 1, "queued", "timer"],
+      ["fix_checks", 2, "queued", "timer"],
+    ]);
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.pass)).toEqual(["timer", "timer"]);
+    // PR 1's conflict job is still open, so its failing check waits for it.
+    const moved = repo("fio", {
+      pulls: [pull(1, { checks: "failure" }), pull(2, { checks: "failure" })],
+      issues: [],
+    });
+    expect(await w.tick(dash([moved]), 2000)).toEqual([]);
+  });
+
+  it("caps the acts open at once per repo", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const r = repo("fio", {
+      pulls: [1, 2, 3].map((n) => pull(n, { checks: "failure" })),
+      issues: [],
+    });
+    const first = await w.tick(dash([r]), 1000);
+    expect(first.map((x) => x.number)).toEqual([1, 2]);
+    expect(await w.tick(dash([r]), 2000)).toEqual([]);
+    const one = jobs.claim("mac", checker);
+    jobs.finish(one?.id ?? "", { error: "could not" });
+    // The freed slot takes one more act: the oldest PR without an open act goes first.
+    const next = await w.tick(dash([r]), 3000);
+    expect(next.filter((x) => x.status === "queued")).toHaveLength(1);
+    expect(jobs.list({ status: "queued" }).length + jobs.list({ status: "running" }).length).toBe(
+      2,
+    );
+  });
+
+  it("queues the review once a check job finishes, in one pass for a burst of finishes", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", {
+      pulls: [
+        pull(5, { checks: "none", body: "Built by fio (claude-code)" }),
+        pull(6, { checks: "none", body: "Built by fio (claude-code)" }),
+      ],
+      issues: [],
+    });
+    let refreshes = 0;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        refreshes++;
+        return dash([r]);
+      },
+      followUpMs: 60_000,
+    });
+    await w.tick(dash([r]), 1000);
+    const checks = [jobs.claim("mac", checker), jobs.claim("mac", { ...checker, running: 1 })];
+    expect(checks.map((j) => j?.kind)).toEqual(["check", "check"]);
+    for (const j of checks)
+      jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    const after = await w.flushFollowUps(3000);
+    expect(refreshes).toBe(1);
+    const ids = checks.map((j) => j?.id.slice(0, 8)).join(", ");
+    expect(after.map((x) => [x.action, x.number, x.harness, x.pass])).toEqual([
+      ["review_pr", 5, "codex", `after jobs ${ids}`],
+      ["review_pr", 6, "codex", `after jobs ${ids}`],
+    ]);
+    // Nothing is left waiting: a second flush makes no pass.
+    expect(await w.flushFollowUps(4000)).toEqual([]);
+    expect(refreshes).toBe(1);
+  });
+
+  it("decides nothing in a follow-up pass while paused", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", {
+      pulls: [pull(5, { checks: "none", body: "Built by fio (claude-code)" })],
+      issues: [],
+    });
+    let paused = false;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => dash([r]),
+      followUpMs: 60_000,
+      paused: () => paused,
+    });
+    await w.tick(dash([r]), 1000);
+    const check = jobs.claim("mac", checker);
+    paused = true;
+    jobs.finish(check?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    expect(await w.flushFollowUps(3000)).toEqual([]);
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+  });
+
+  it("runs the follow-up pass on its own once the window closes", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", { pulls: [pull(5, { checks: "none" })], issues: [] });
+    let refreshes = 0;
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        refreshes++;
+        return dash([r]);
+      },
+      followUpMs: 5,
+    });
+    await w.tick(dash([r]), 1000);
+    const j = jobs.claim("mac", checker);
+    jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    expect(refreshes).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(refreshes).toBe(1);
+    expect(w.list().map((x) => [x.action, x.status])).toContainEqual(["review_pr", "queued"]);
+  });
+
+  it("never runs two passes at once", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const r = repo("fio", { pulls: [pull(5, { checks: "none" })], issues: [] });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const w = new Watch(db, jobs, "josh", {
+      refresh: async () => {
+        await gate;
+        return dash([r]);
+      },
+      followUpMs: 60_000,
+    });
+    const passes = w as unknown as {
+      pass: (...args: unknown[]) => Promise<unknown>;
+    };
+    const original = passes.pass.bind(w);
+    let running = 0;
+    let most = 0;
+    passes.pass = async (...args) => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        return await original(...args);
+      } finally {
+        running--;
+      }
+    };
+    await w.tick(dash([r]), 1000);
+    const j = jobs.claim("mac", checker);
+    jobs.finish(j?.id ?? "", { result: JobResult.parse({ done: "CHECKS: pass" }) });
+    const follow = w.flushFollowUps(2000);
+    const tick = w.tick(dash([r]), 2000);
+    // A tick asked for while one waits joins it.
+    expect(w.tick(dash([r]), 2001)).toBe(tick);
+    release();
+    await Promise.all([follow, tick]);
+    expect(most).toBe(1);
   });
 });
