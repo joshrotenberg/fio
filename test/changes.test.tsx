@@ -267,11 +267,30 @@ describe("changes refresh", () => {
     vi.stubGlobal("fetch", fetch);
     const cache = new ChangesCache(store, new GitHubApi("test-token"));
     const result = await cache.get();
-    expect(result.error).toContain("Some changes could not be refreshed");
+    expect(result.error).toBeNull();
     expect(result.changes.find((c) => c.ref === "5")?.state).toBe("open");
     expect(result.changes.filter((c) => c.state === "unknown")).toHaveLength(2);
     await cache.get();
     expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockImplementation(async () =>
+      Response.json({
+        data: Object.fromEntries(
+          store
+            .list()
+            .map((c, i) => [
+              `r${i}`,
+              c.ref === "5" ? { item: pullNode("MERGED") } : { item: null },
+            ]),
+        ),
+        errors: [{ type: "NOT_FOUND", path: ["r1", "item"], message: "Still missing" }],
+      }),
+    );
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const missing = await cache.get(true);
+      expect(missing.error).toBeNull();
+      expect(missing.changes.filter((c) => c.state === "unknown")).toHaveLength(2);
+      expect(missing.changes.find((c) => c.ref === "5")?.state).toBe("merged");
+    }
     // Aliases are rebuilt in stored order on every refresh.
     fetch.mockImplementation(async () =>
       Response.json({
@@ -340,6 +359,18 @@ describe("changes refresh", () => {
 });
 
 describe("changes panel", () => {
+  it("shows missing references as a muted count without a refresh warning", async () => {
+    const { store, graphql, cache } = build();
+    store.capture("owner/name#123 owner/name@abcdef1");
+    graphql.mockResolvedValue({ r0: null, r1: { item: null } });
+    const markup = renderToStaticMarkup(<ChangesPanel view={await cache.get()} />);
+    expect(markup).toContain("Unresolved references · 2");
+    expect(markup).toContain("Retried on refresh");
+    expect(markup).not.toContain("Refresh unavailable");
+    expect(markup).not.toContain("Awaiting GitHub");
+    expect(store.list()).toHaveLength(2);
+  });
+
   it("renders status groups, links, accessible checks, and stale and empty states", () => {
     const { store } = build();
     store.capture("josh/fio#5");

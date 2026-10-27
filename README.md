@@ -23,6 +23,10 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 
 - The chat: one conversation in SQLite, streamed replies, tool activity shown inline, and a
   reply of several short paragraphs shown as one bubble per paragraph.
+- Failed chat turns show a compact error row with Retry. Retry resends the original text,
+  attachments, reply, and dashboard context. Consecutive identical failed attempts for the
+  same message collapse into one row with a count; partial replies stay visible. Error text
+  remains in the conversation for the capo on its next turn.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
 - Reactions: a thumbs up beside Reply on the last bubble of a capo reply, stored per message
@@ -104,7 +108,10 @@ It also captures PR-specific tool calls and worker reports, including PR and com
 References persist in SQLite, including after a PR is merged or closed; existing messages and
 reports are indexed on startup. The panel polls with the other panels, shares a one-minute
 GitHub cache, and has a refresh button. If GitHub is unavailable, it keeps the stored state and
-shows the refresh error. `GET /api/changes` returns `changes`, `fetched_at`, and `error`;
+shows the refresh error. Missing PRs, repositories, and commits do not count as refresh
+errors. References that have never resolved show as a muted unresolved count, and every
+refresh retries them so private repositories and commits pushed later can recover.
+`GET /api/changes` returns `changes`, `fetched_at`, and `error`;
 `?refresh=1` skips the cache. `created_by` records the source: `fio` for worker output, including reviews, and
 `human` for conversation references.
 
@@ -196,8 +203,11 @@ Build caches live beside the clone, shared per repo and outside the worktrees
 caches), dropped when over `FIO_CACHE_MB` (default 20000). `bb worker clean` prunes kept
 worktrees and oversized caches and reports sizes.
 
-On the Mac, install a launchd user agent from a persistent checkout with `npm install`
-already run. Use a clean `main` checkout for self-update, rather than a job worktree. Stop
+On the Mac, install a launchd user agent from any development checkout. The installer clones
+`joshrotenberg/fio` on `main` into `~/Library/Application Support/fio/worker`
+(`FIO_WORKER_HOME` overrides), or fetches and fast-forwards an existing clean clone, and runs
+`npm ci` there. This clone is only for the worker; never use it for development. Switching
+branches in the development checkout does not affect the worker or its self-updates. Stop
 any worker started by hand first so it does not compete with the agent:
 
 ```sh
@@ -223,7 +233,7 @@ time to choose another path. The plist is readable only by its owner because it 
 token. Re-run install to replace the configuration or refresh paths after changing Node;
 changes to shell variables or the token file do not alter an installed agent. Status shows
 the PID and last exit code without printing the token, and exits 1 when the agent is not
-loaded. Uninstall stops and removes the agent, keeping logs, clones, and caches.
+loaded. Uninstall stops and removes the agent, keeping the dedicated worker clone, logs, and caches.
 
 Self-update: every `FIO_UPDATE_MINUTES` (default 10; 0 turns it off), a worker with no job
 running fetches `origin/main` of the fio checkout it runs from. When `main` has moved past the
@@ -270,6 +280,24 @@ When the conversation outgrows the context window, a summary of the earlier part
 record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20)
 newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
 do the same.
+
+Each managed repo has a profile (`src/server/repoprofile.ts`): Markdown with the sections
+Commands, Conventions, Hot files, Gotchas, and Toolchain, kept to about 60 lines. The first
+time a job, a turn, or a read needs one, a cheap-tier pass (the `repo_profile` profile) seeds
+it from the repo's settings, README, CLAUDE.md or AGENTS.md, manifests, CI workflows, and the
+last 20 merged PRs. After a job finishes, another pass reads the report's decisions, blockers,
+and attention and adds what a later job would need; each gotcha names the job it came from.
+Hot files are counted from data: the files in the PRs the dashboard saw over 60 days and in
+PRs that needed a conflict resolution, recounted at most every six hours. Every change is a
+revision with its source and job id. A write through `PUT /api/profiles/:owner/:name` with
+the default source `hand` marks its new lines as the person's; learned changes and lane rolls
+never drop them. A claude-code or codex job gets its repo's profile ahead of its task when a
+worker claims it, after the `skills/` rules. The capo's prompt has the profile of each managed
+repo the message names, and `get_repo_profile` reads any of them with recent revisions.
+`GET /api/profiles` lists them, `GET /api/profiles/:owner/:name` returns one with its
+revisions, and the current text is a `profile` record for search. The learning queue is in
+memory, so passes queued when the server stops are not run; a missing seed is queued again on
+the next use.
 
 Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
 a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
@@ -363,7 +391,19 @@ ready, then merging. Ready and merge are direct GitHub calls by the capo, re-che
 the last look and recorded as actions, not agent jobs. fio records check results and review
 verdicts itself, since one account cannot approve its own PR. `bb watch
 dry` prints the plan without recording anything; `bb watch` runs a tick; `bb approve <id>`
-approves a proposal. Jobs run with a hermetic context:
+approves a proposal. A job that finishes, done or failed, starts a pass for its repo 30
+seconds later on a fresh dashboard, so a PR takes its next step without waiting for the
+timer; finishes inside those 30 seconds share one pass, and passes run one after another. A
+pass queues at most one act per issue or PR at a time, and at most `FIO_REPO_ACTS` (default
+2) cold jobs queued or running per repo. Active retries also hold their target. An
+implementation waits while any of its `area/` labels is held by an open PR or a queued or
+running implementation in the same repo, including a resident lane item. An open PR holds
+its own `area/` labels and those of the issues that link to it, since fio's PRs carry no
+labels. Issues without an area label use the target and repo limits. Approving a proposal
+whose target has an active job, or whose area is held, keeps it proposed with the reason
+(`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
+pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
+and In flight. Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 
@@ -426,12 +466,17 @@ back if `/api/status` does not answer within 30 seconds. The app token is copied
 `FIO_SPRITE_WORKERS`, `FIO_SUMMARIZE_EVERY` and `FIO_DEPLOY_SPRITE` pass through to the
 service.
 
-Deploy on merge: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, a merge to fio's repo
-(`FIO_SELF_REPO`, default `joshrotenberg/fio`), from the watch loop or confirmed in the chat,
-queues a `deploy` job. A worker with the `sprite` CLI (declared as the `sprite` credential)
-runs it in a fresh worktree of the default branch: `npm ci`, then `scripts/deploy.sh` with
-the capo's own settings, so the new version keeps them. One queued deploy covers any merges
-that land before it runs. A deploy workflow on push to main waits for Actions minutes.
+Deploy once merges settle: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, each watch
+tick compares the default branch of fio's repo (`FIO_SELF_REPO`, default `joshrotenberg/fio`)
+with the deployed commit. When main is ahead, no merge landed in the last
+`FIO_DEPLOY_SETTLE_MINUTES` (default 10), and no deploy is queued or running, it queues one
+`deploy` job of the default branch. A merge from the watch loop or the chat restarts the window;
+a merge made on GitHub counts by its commit time, so it ships within one window plus one tick.
+A head whose deploy already ran is not queued again until main moves. A worker with the `sprite`
+CLI (declared as the `sprite` credential) runs it in a fresh worktree of the default branch:
+`npm ci`, then `scripts/deploy.sh` with the capo's own settings, so the new version keeps them.
+The job report lists the pull requests it shipped. A deploy workflow on push to main waits for
+Actions minutes.
 
 Open `https://<url>/?k=<token>` once on the phone to sign in, then add it to the home screen.
 For the capo's own model calls on the Sprite, sign `claude` in once: `sprite console -s fio`,

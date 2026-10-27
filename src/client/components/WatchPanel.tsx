@@ -88,6 +88,11 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             </RefLink>
           </div>
           <TagChips tags={w.tags} />
+          {w.pass && (
+            <p className="pl-18 text-muted">
+              {w.pass.startsWith("after") ? w.pass : `by ${w.pass}`}
+            </p>
+          )}
           {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}
         </div>
       ))}

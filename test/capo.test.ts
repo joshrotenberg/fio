@@ -97,9 +97,24 @@ describe("runCapo", () => {
     expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
     // The partial tool call is dropped so the history never holds a call without a result.
     expect(last.parts).toEqual([
-      { type: "text", text: "Half a and more\n\n(the turn failed: overloaded)" },
+      {
+        type: "text",
+        text: "Half a and more\n\n(the turn failed: overloaded)",
+        turn_error: "overloaded",
+      },
     ]);
     expect(stored[1]).toEqual(last);
+  });
+
+  it("keeps failure text in the context of the next turn", async () => {
+    const store = new Store(":memory:");
+    const deps = { store, tools: [], system: async () => "" };
+    await runCapo({ ...deps, provider: new FakeProvider([]) }, "hi", () => {});
+    const provider = new FakeProvider([[text("Recovered"), done()]]);
+    await runCapo({ ...deps, provider }, "try again", () => {});
+    expect(JSON.stringify(provider.requests[0])).toContain(
+      "(the turn failed: no scripted turn left)",
+    );
   });
 
   it("stores a note when the system prompt cannot be built", async () => {
@@ -111,7 +126,7 @@ describe("runCapo", () => {
     await runCapo({ provider, tools: [], store, system }, "hi", () => {});
     expect(store.list().map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(store.list()[1]?.parts).toEqual([
-      { type: "text", text: "(the turn failed: no dashboard)" },
+      { type: "text", text: "(the turn failed: no dashboard)", turn_error: "no dashboard" },
     ]);
     expect(provider.requests).toEqual([]);
   });
@@ -165,7 +180,11 @@ describe("runCapo", () => {
     await runCapo({ provider, tools: [echo], store, system: async () => "" }, "hi", () => {});
     expect(store.list().map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
     expect(store.list().at(-1)?.parts).toEqual([
-      { type: "text", text: "(the turn failed: no scripted turn left)" },
+      {
+        type: "text",
+        text: "(the turn failed: no scripted turn left)",
+        turn_error: "no scripted turn left",
+      },
     ]);
   });
 
