@@ -990,7 +990,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Context contains the target facts, current-head verdicts, recommendation, related items, and what approval and dismissal do. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
         [...watch.proposals(), ...watch.list(limit).filter((w) => w.status !== "proposed")].map(
@@ -1002,7 +1002,9 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
             number: w.number,
             title: w.title,
             rule: w.rule,
-            reason: w.reason,
+            reason: w.status === "proposed" ? (w.context?.waiting ?? w.reason) : w.reason,
+            context: w.context,
+            url: w.url,
             job_id: w.job_id,
             error: w.error,
           }),
@@ -1010,7 +1012,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "approve_work",
-      "Approve a proposal from the watch loop by id (a prefix is enough): queues the job on the chosen harness.",
+      "Approve a proposal from the watch loop by id (a prefix is enough): merges or marks ready immediately, or queues the job described by context.approve.",
       z.object({ id: z.string() }),
       async ({ id }) => {
         const full = watch.findProposal(id);

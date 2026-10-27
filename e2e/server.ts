@@ -63,7 +63,12 @@ function fresh() {
   seed({ store, jobs, actions });
   // The watch loop looked a few minutes ago, without acting on what it saw.
   const looked = NOW - 4 * 60_000;
-  watch.preview({ repos: DASHBOARD, fetched_at: looked, error: null }, looked);
+  const candidates = watch.preview({ repos: DASHBOARD, fetched_at: looked, error: null }, looked);
+  for (const c of candidates) {
+    store.db
+      .prepare("UPDATE work SET context = ? WHERE repo = ? AND action = ? AND number = ?")
+      .run(JSON.stringify(c.context), `${c.repo.owner}/${c.repo.name}`, c.action, c.number);
+  }
   return createApp(store, {
     token: "",
     capo,
