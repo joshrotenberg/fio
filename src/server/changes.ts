@@ -267,7 +267,6 @@ export class ChangesCache {
         for (const [i, change] of batch.entries()) {
           const node = data[`r${i}`]?.item;
           if (!node) {
-            error = "Some changes could not be refreshed; stored state is shown";
           } else if (node.__typename === "Issue") {
             // owner/name#N can refer to an issue. It does not belong in Changes.
             this.store.exclude(change);

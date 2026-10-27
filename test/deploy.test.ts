@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
-import { deployConfig, queueDeploy } from "../src/server/deploy.ts";
+import { Deployer, deployConfig, prOf } from "../src/server/deploy.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
@@ -29,6 +29,7 @@ function setup() {
       head: { sha: "h9" },
     },
   });
+  const deployer = new Deployer(jobs, cfg, { github, deployed: () => "d0" });
   const app = createApp(store, {
     token: "t",
     capo: new FakeProvider([[text("x"), done()]]),
@@ -41,13 +42,22 @@ function setup() {
     actions,
     records: new RecordStore(store.db),
     summarizeEvery: 0,
-    afterMerge: (m) => void queueDeploy(jobs, cfg, m),
+    afterMerge: (m) => deployer.merged(m),
   });
   const auth = { Authorization: "Bearer t", "Content-Type": "application/json" };
-  return { app, jobs, actions, auth };
+  return { app, store, jobs, actions, auth, github, deployer };
 }
 
-describe("deploy on merge", () => {
+const MIN = 60_000;
+const t0 = Date.parse("2026-10-25T12:00:00Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+const commit = (sha: string, pr: number, at: number) => ({
+  sha,
+  commit: { message: `feat: change ${pr} (#${pr})\n\nbody`, committer: { date: iso(at) } },
+});
+const COMPARE = "/repos/joshrotenberg/fio/compare/d0...main";
+
+describe("deploy once merges settle", () => {
   it("is off without FIO_DEPLOY_SPRITE and carries the capo's settings when on", () => {
     expect(deployConfig({})).toBeNull();
     expect(cfg).toEqual({
@@ -57,22 +67,75 @@ describe("deploy on merge", () => {
     });
   });
 
-  it("queues one deploy for a merge to fio and none for other repos", () => {
-    const { jobs } = setup();
-    expect(
-      queueDeploy(jobs, cfg, { repo: "joshrotenberg/parole", number: 1, sha: "a" }),
-    ).toBeNull();
-    expect(queueDeploy(jobs, null, { repo: "joshrotenberg/fio", number: 1, sha: "a" })).toBeNull();
-    const job = queueDeploy(jobs, cfg, { repo: "joshrotenberg/fio", number: 2, sha: "b" });
-    expect(job?.kind).toBe("deploy");
-    expect(job?.needs).toEqual({ repos: ["joshrotenberg/fio"], credentials: ["sprite"] });
-    expect(job?.input).toMatchObject({ sprite: "fio", sha: "b", env: { FIO_WATCH_MINUTES: "5" } });
-    // A queued deploy builds the default branch when it runs, so it covers the next merge too.
-    expect(queueDeploy(jobs, cfg, { repo: "joshrotenberg/fio", number: 3, sha: "c" })).toBeNull();
+  it("reads the pull request from squash and merge commit messages", () => {
+    expect(prOf("fix: a thing (#143)\n\nmore")).toBe(143);
+    expect(prOf("Merge pull request #80 from josh/branch")).toBe(80);
+    expect(prOf("chore: direct push")).toBeNull();
   });
 
-  it("queues a deploy after a merge confirmed from the chat", async () => {
-    const { app, jobs, actions, auth } = setup();
+  it("ships three merges within ten minutes as one deploy", async () => {
+    const { jobs, github, deployer } = setup();
+    github.setRest(COMPARE, {
+      ahead_by: 3,
+      commits: [commit("c1", 1, t0), commit("c2", 2, t0 + 3 * MIN), commit("c3", 3, t0 + 6 * MIN)],
+    });
+    for (const at of [t0, t0 + 3 * MIN, t0 + 6 * MIN]) {
+      deployer.merged({ repo: "joshrotenberg/fio" }, at);
+      expect(await deployer.tick(at + MIN)).toBeNull();
+    }
+    expect(jobs.list()).toEqual([]);
+    expect(await deployer.tick(t0 + 15 * MIN)).toBeNull();
+    const job = await deployer.tick(t0 + 16 * MIN);
+    expect(job?.kind).toBe("deploy");
+    expect(job?.needs).toEqual({ repos: ["joshrotenberg/fio"], credentials: ["sprite"] });
+    expect(job?.input).toMatchObject({
+      sprite: "fio",
+      sha: "c3",
+      pr: 3,
+      prs: [1, 2, 3],
+      reason: "main is 3 commits ahead of d0",
+      env: { FIO_WATCH_MINUTES: "5" },
+    });
+    // One deploy queued or running at a time.
+    expect(await deployer.tick(t0 + 30 * MIN)).toBeNull();
+    expect(jobs.list().filter((j) => j.kind === "deploy")).toHaveLength(1);
+  });
+
+  it("deploys a merge made on GitHub after one settle window", async () => {
+    const { github, deployer } = setup();
+    github.setRest(COMPARE, { ahead_by: 1, commits: [commit("g1", 80, t0)] });
+    expect(await deployer.tick(t0 + 5 * MIN)).toBeNull();
+    expect((await deployer.tick(t0 + 10 * MIN))?.input).toMatchObject({ sha: "g1", prs: [80] });
+  });
+
+  it("does nothing when main is not ahead, the commit is unknown, or it is off", async () => {
+    const { jobs, github, deployer } = setup();
+    github.setRest(COMPARE, { ahead_by: 0, commits: [] });
+    expect(await deployer.tick(t0)).toBeNull();
+    const unknown = new Deployer(jobs, cfg, { github, deployed: () => null });
+    expect(await unknown.tick(t0)).toBeNull();
+    const off = new Deployer(jobs, null, { github, deployed: () => "d0" });
+    expect(await off.tick(t0)).toBeNull();
+    // A merge on another repo does not start the window.
+    github.setRest(COMPARE, { ahead_by: 1, commits: [commit("c1", 1, t0 - 20 * MIN)] });
+    deployer.merged({ repo: "joshrotenberg/parole" }, t0);
+    expect(await deployer.tick(t0)).not.toBeNull();
+  });
+
+  it("does not queue the same head again after its deploy failed", async () => {
+    const { store, github, deployer } = setup();
+    github.setRest(COMPARE, { ahead_by: 1, commits: [commit("c1", 1, t0)] });
+    const job = await deployer.tick(t0 + 10 * MIN);
+    if (!job) throw new Error("expected a deploy");
+    store.db.prepare("UPDATE jobs SET status = 'failed' WHERE id = ?").run(job.id);
+    expect(await deployer.tick(t0 + 20 * MIN)).toBeNull();
+    github.setRest(COMPARE, { ahead_by: 2, commits: [commit("c1", 1, t0), commit("c2", 2, t0)] });
+    expect((await deployer.tick(t0 + 20 * MIN))?.input).toMatchObject({ sha: "c2" });
+  });
+
+  it("starts the settle window on a merge confirmed from the chat, without queuing", async () => {
+    const { app, jobs, actions, auth, github, deployer } = setup();
+    github.setRest(COMPARE, { ahead_by: 1, commits: [commit("mergesha", 9, 0)] });
     const a = actions.propose(
       "merge_pull_request",
       { repo: "joshrotenberg/fio", number: 9 },
@@ -83,11 +146,11 @@ describe("deploy on merge", () => {
       headers: auth,
     });
     expect((await res.json()).status).toBe("done");
-    const queued = jobs.list({ status: "queued" });
-    expect(queued.map((j) => j.kind)).toEqual(["deploy"]);
-    expect(queued[0]?.input).toMatchObject({
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+    expect(await deployer.tick()).toBeNull();
+    expect((await deployer.tick(Date.now() + 11 * MIN))?.input).toMatchObject({
       sha: "mergesha",
-      reason: "joshrotenberg/fio#9 merged",
+      prs: [9],
     });
   });
 });

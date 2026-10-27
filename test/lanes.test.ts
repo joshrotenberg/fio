@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { JobStore } from "../src/server/jobs.ts";
-import { Lanes } from "../src/server/lanes.ts";
+import { Lanes, tokenCounts } from "../src/server/lanes.ts";
 import { Watch } from "../src/server/watch.ts";
 import { JobResult } from "../src/shared/jobs.ts";
 import type { Dashboard } from "../src/shared/schema.ts";
@@ -37,8 +37,8 @@ const setup = () => {
   return { db, jobs, lanes, w };
 };
 
-describe("lane setting and profile", () => {
-  it("defaults to cold, keeps the time a repo turned resident, and keeps profile revisions", () => {
+describe("lane setting", () => {
+  it("defaults to cold and keeps the time a repo turned resident", () => {
     const { lanes } = setup();
     expect(lanes.mode("josh/snodo")).toBe("cold");
     expect(lanes.resident("josh/snodo", "implement_issue")).toBe(false);
@@ -51,10 +51,6 @@ describe("lane setting and profile", () => {
     });
     expect(lanes.resident("josh/snodo", "implement_issue")).toBe(true);
     expect(lanes.resident("josh/snodo", "review_pr")).toBe(false);
-    lanes.setProfile("josh/snodo", "## Commands\nmix test", "lane roll 1", 10);
-    lanes.setProfile("josh/snodo", "## Commands\nmix test --cover", "hand", 20);
-    expect(lanes.profile("josh/snodo")?.text).toContain("--cover");
-    expect(lanes.revisions("josh/snodo").map((r) => r.source)).toEqual(["hand", "lane roll 1"]);
   });
 });
 
@@ -114,10 +110,15 @@ describe("lane mailbox", () => {
     expect(jobs.claim("mac", { ...mac, running: 1 })?.id).toBe(next?.id);
   });
 
-  it("leaves a cold repo's work as one cold job per tick", async () => {
+  it("leaves a cold repo's work as cold jobs, one per issue", async () => {
     const { jobs, w } = setup();
     await w.tick(dash([repo("snodo", { pulls: [], issues: [issue(50), issue(51)] })]), 1000);
-    expect(jobs.list({ status: "queued" }).map((j) => j.kind)).toEqual(["claude-code"]);
+    expect(
+      jobs
+        .list({ status: "queued" })
+        .map((j) => j.kind)
+        .sort(),
+    ).toEqual(["claude-code", "codex"]);
   });
 });
 
@@ -176,5 +177,29 @@ describe("lane report", () => {
       tokens_per_item: 1100,
       median_minutes: 10,
     });
+  });
+});
+
+describe("token counts", () => {
+  it("counts cached input the same way for Claude and Codex", () => {
+    expect(
+      tokenCounts({
+        provider: "claude-code",
+        input_tokens: 158,
+        output_tokens: 73_853,
+        cache_read_input_tokens: 8_652_734,
+        cache_creation_input_tokens: 1000,
+      }),
+    ).toEqual({ total: 8_727_745, fresh: 75_011, missingCache: false });
+    expect(
+      tokenCounts({
+        provider: "codex",
+        input_tokens: 30_000,
+        cached_input_tokens: 20_000,
+        output_tokens: 700,
+      }),
+    ).toEqual({ total: 30_700, fresh: 10_700, missingCache: false });
+    // A Claude job recorded before cache reads were kept.
+    expect(tokenCounts({ input_tokens: 10, output_tokens: 5 }).missingCache).toBe(true);
   });
 });

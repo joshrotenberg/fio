@@ -130,11 +130,22 @@
         (check (if (> gb limit) :warn :ok) "work dir"
                (str gb " GB in " dir (when (pos? kept) (str ", " kept " kept worktree(s) from failed jobs"))))))))
 
+(defn- pause-check
+  "Warns while fio is paused: nothing new starts until it resumes."
+  [status]
+  (when-let [p (:pause status)]
+    (when (:paused p)
+      (check :warn "pause"
+             (str "paused since " (str (java.time.Instant/ofEpochMilli (:since p)))
+                  (if (:until p) (str ", until " (java.time.Instant/ofEpochMilli (:until p))) ", until resumed")
+                  (when (seq (:reason p)) (str ": " (:reason p))))))))
+
 (defn run
   "All checks. ctx is {:url :token}. Returns the list of checks."
   [ctx]
   (let [[capo status] (capo-check ctx)]
     (concat [capo]
+            (when-let [p (pause-check status)] [p])
             (when status
               (let [watch (get-json ctx "/api/watch")]
                 (concat [(watch-check watch)]

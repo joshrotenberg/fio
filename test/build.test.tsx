@@ -8,7 +8,7 @@ import { ActionStore } from "../src/server/actions.ts";
 import { createApp } from "../src/server/app.ts";
 import { Deployment, readBuild, renderBuild } from "../src/server/build.ts";
 import { Store } from "../src/server/db.ts";
-import { deployConfig, queueDeploy } from "../src/server/deploy.ts";
+import { Deployer, deployConfig } from "../src/server/deploy.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
 import { RecordStore } from "../src/server/records.ts";
@@ -182,6 +182,7 @@ describe("the Environment panel", () => {
     turn: null,
     records: 0,
     github: { configured: true, login: "josh" },
+    pause: null,
     build,
   });
   const build: Build = {
@@ -230,12 +231,18 @@ describe("deploy on merge carries the PR", () => {
   it("queues the PR number and hands it to deploy.sh", async () => {
     const store = new Store(":memory:");
     const jobs = new JobStore(store.db);
-    const job = queueDeploy(jobs, deployConfig({ FIO_DEPLOY_SPRITE: "fio" }), {
-      repo: "joshrotenberg/fio",
-      number: 56,
-      sha: "b",
+    const github = new FakeGitHub([], {
+      "/repos/joshrotenberg/fio/compare/a...main": {
+        ahead_by: 1,
+        commits: [{ sha: "b", commit: { message: "feat: x (#56)", committer: { date: null } } }],
+      },
     });
-    expect(job?.input).toMatchObject({ pr: 56 });
+    const deployer = new Deployer(jobs, deployConfig({ FIO_DEPLOY_SPRITE: "fio" }), {
+      github,
+      deployed: () => "a",
+    });
+    const job = await deployer.tick();
+    expect(job?.input).toMatchObject({ pr: 56, prs: [56] });
 
     const seen: (string | undefined)[] = [];
     const exec: Exec = async (cmd, _args, o) => {
@@ -248,7 +255,8 @@ describe("deploy on merge carries the PR", () => {
       emit: () => {},
       signal: new AbortController().signal,
     } as unknown as KindContext;
-    await deployKind({ exec }).run({ sprite: "fio", pr: 56 }, ctx);
+    const report = await deployKind({ exec }).run({ sprite: "fio", pr: 56, prs: [55, 56] }, ctx);
+    expect(report.done).toContain("Shipped joshrotenberg/fio#55, joshrotenberg/fio#56.");
     await deployKind({ exec }).run({ sprite: "fio" }, ctx);
     expect(seen).toEqual(["56", undefined]);
   });
