@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { modelFor, profileOf } from "../../server/profiles.ts";
@@ -53,7 +56,8 @@ export function hermeticEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 
 /**
  * `claude -p` in a repo checkout: the harness does the work, and the report comes back as
- * structured output. Text and tool use stream to the panel as it goes.
+ * structured output. Text and tool use stream to the panel as it goes. The prompt goes on
+ * stdin and the system text through a file, so neither is bound by the argument size limit.
  */
 export const claudeCode: JobKind = {
   name: "claude-code",
@@ -64,11 +68,16 @@ export const claudeCode: JobKind = {
   async run(raw, ctx) {
     const input = Input.parse(raw);
     const cwd = ctx.repoPath(input.repo);
+    const dir = mkdtempSync(join(tmpdir(), "fio-claude-"));
+    const systemFile = join(dir, "system.md");
+    writeFileSync(
+      systemFile,
+      `${ctx.rules}\n\n${SYSTEM} You are running on the claude-code harness.`,
+    );
     const args = [
       "-p",
-      input.prompt,
-      "--append-system-prompt",
-      `${ctx.rules}\n\n${SYSTEM} You are running on the claude-code harness.`,
+      "--append-system-prompt-file",
+      systemFile,
       "--output-format",
       "stream-json",
       "--verbose",
@@ -94,8 +103,12 @@ export const claudeCode: JobKind = {
     const child = spawn("claude", args, {
       cwd,
       env: { ...hermeticEnv(), ...ctx.env },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    child.on("close", () => rmSync(dir, { recursive: true, force: true }));
+    child.on("error", () => rmSync(dir, { recursive: true, force: true }));
+    child.stdin.on("error", () => {});
+    child.stdin.end(input.prompt);
     ctx.signal.addEventListener("abort", () => child.kill());
     let stderr = "";
     child.stderr.on("data", (d) => {
