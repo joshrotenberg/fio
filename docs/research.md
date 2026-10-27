@@ -107,7 +107,7 @@ parsing a transcript. When a research job finishes with a
 `document`, the capo appends the revision; without one, the job report is kept as usual and
 the document is unchanged.
 
-As built (`src/server/agents/research.ts`, `start_research` in `src/server/tools.ts`):
+As built (`src/server/agents/research.ts`, `start_research` in `src/server/tools/research.ts`):
 - The tool takes `name`, `question`, `follow_up`, `mode`, `repo`, `project`, `harness`,
   `budget`, `sprites`, and `profile`. A name alone runs the document's question again, for a
   document whose first job failed or whose answer needs checking.
