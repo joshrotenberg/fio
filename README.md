@@ -54,6 +54,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
   attempt, a moved head retires the merge proposal, and the GitHub status and message of a
   failed attempt show on the Watch card and in `list_work`.
+- Stale Needs you items retire on their own. Every watch tick, and a dashboard read at most
+  once a minute, looks up the issues and PRs behind open job questions, writes waiting for
+  confirmation, and failed writes in one GraphQL query. A question whose target closed gets
+  the answer `(closed)` or `(closed: merged)`; a waiting merge, mark ready, or close on a
+  closed target is dismissed, while a comment or label stays; a failed write is dismissed.
+  The server log names what each sweep retired, and the health line shows "N retired".
 - The dashboard's actions from the chat: confirm or dismiss a pending card by id ("yes, file
   it"; a card is never confirmed in the reply that proposed it), answer a job's attention item,
   cancel or retry a job (both behind a card; a retry may move to the other harness or another

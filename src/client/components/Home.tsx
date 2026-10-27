@@ -536,6 +536,8 @@ function HealthLine({
       ok: true,
     },
   ];
+  const retired = watch?.sweep?.retired.length ?? 0;
+  if (retired) parts.push({ text: `${retired} retired`, ok: true });
   return (
     <div className="flex flex-col gap-1">
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
