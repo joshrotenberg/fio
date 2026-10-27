@@ -11,6 +11,7 @@ import type {
   RepoRef,
   RetryJob,
   SetLabels,
+  SetRepoSetting,
 } from "./actions.ts";
 import { startResearch } from "./agents/research.ts";
 import { type GitHub, mergePull } from "./github.ts";
@@ -18,11 +19,12 @@ import type { JobStore } from "./jobs.ts";
 import { githubError, mergeGate } from "./mergeable.ts";
 import type { RepoList } from "./repos.ts";
 import type { ResearchStore } from "./research.ts";
+import { type RepoSettingsStore, settingChangeLine } from "./settings.ts";
 
 /**
  * The writes behind a confirmed action, one per kind proposed from the chat. Only the confirm
- * path calls this, after ActionStore has recorded the confirmation. The repo list kinds
- * change fio's own table, and the job and research kinds the queue, not GitHub.
+ * path calls this, after ActionStore has recorded the confirmation. The repo list and
+ * settings kinds change fio's own tables, and the job and research kinds the queue, not GitHub.
  */
 export async function performWrite(
   gh: GitHub,
@@ -30,6 +32,7 @@ export async function performWrite(
   repos?: RepoList,
   jobs?: JobStore,
   research?: ResearchStore,
+  settings?: RepoSettingsStore,
 ): Promise<Record<string, unknown>> {
   switch (a.kind) {
     case "file_issue": {
@@ -122,6 +125,21 @@ export async function performWrite(
         throw new Error(`${repo} is ${a.kind === "add_repo" ? "already" : "not"} in the list`);
       return { url: `https://github.com/${repo}`, repos: repos.list() };
     }
+    case "set_repo_setting": {
+      const i = a.input as z.infer<typeof SetRepoSetting>;
+      if (!settings) throw new Error("no repo settings to change");
+      const change = settings.set(i.repo, i.key, i.value as never, {
+        private: i.private,
+        by: "chat",
+      });
+      const now = settings.resolved(i.repo, i.private)[i.key];
+      return {
+        url: `https://github.com/${i.repo}`,
+        key: i.key,
+        value: now,
+        changed: change ? settingChangeLine(change) : `${i.repo} ${i.key} was already ${now}`,
+      };
+    }
     case "cancel_job": {
       const { id } = a.input as z.infer<typeof CancelJob>;
       if (!jobs) throw new Error("no job queue");
@@ -177,6 +195,8 @@ export function writeNote(a: Action): string {
       return `Added ${String(a.input.repo)} to the repos fio manages`;
     case "remove_repo":
       return `Removed ${String(a.input.repo)} from the repos fio manages`;
+    case "set_repo_setting":
+      return `Settings: ${String(a.result?.changed ?? "")}`;
     case "cancel_job":
       return `Cancelled job ${String(a.result?.id ?? "").slice(0, 8)} (${String(a.result?.kind ?? "")} on ${String(a.result?.project ?? "")})`;
     case "retry_job":

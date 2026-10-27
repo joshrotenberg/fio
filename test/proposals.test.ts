@@ -122,10 +122,27 @@ describe("proposal decision snapshots", () => {
     db.close();
   });
 
-  it.each([
-    { labels: ["p1", "size/small"], verdict: "act", rule: "default" },
-    { labels: ["blocked"], verdict: "skip", rule: "blocked-label" },
-  ])(
+  it("retires the card and queues the work when relabelling makes it an act", async () => {
+    // Per-repo rules (#129) re-decide open proposals: an issue relabelled to p1 and a small
+    // size is one fio may start on its own, so the card goes and the job is queued.
+    const { db, jobs, watch } = setup();
+    const target = repo("fio", { issues: [{ ...issue, author: "josh", labels: ["p3"] }] });
+    await watch.tick(dash([target]), now);
+    const original = watch.proposals()[0];
+    if (!original) throw new Error("proposal missing");
+    target.issues[0] = { ...issue, author: "josh", labels: ["p1", "size/small"] };
+    await watch.tick(dash([target]), now + 1000);
+    const retired = new Watch(db, jobs, "josh").get(original.id);
+    expect(retired?.status).toBe("stale");
+    expect(retired?.error).toContain("re-decided: act");
+    expect(watch.proposals()).toEqual([]);
+    expect(jobs.list().map((j) => [j.input.action, j.input.number])).toEqual([
+      ["implement_issue", issue.number],
+    ]);
+    db.close();
+  });
+
+  it.each([{ labels: ["blocked"], verdict: "skip", rule: "blocked-label" }])(
     "preserves the ask reason when relabelling changes the decision to $verdict",
     async ({ labels, verdict, rule }) => {
       const { db, jobs, watch } = setup();
@@ -335,7 +352,11 @@ describe("proposal decision snapshots", () => {
 
   it("upgrades old proposal rows and keeps their fallback readable without another tick", async () => {
     const { db, jobs, watch } = setup();
-    await watch.tick(dash([repo("fio", { private: false, issues: [issue] })]), now);
+    // Josh's own issue, so being public is the only reason to ask.
+    await watch.tick(
+      dash([repo("fio", { private: false, issues: [{ ...issue, author: "josh" }] })]),
+      now,
+    );
     db.exec("ALTER TABLE work DROP COLUMN context");
     const restored = new Watch(db, jobs, "josh");
     expect(restored.proposals()[0]?.context).toMatchObject({
