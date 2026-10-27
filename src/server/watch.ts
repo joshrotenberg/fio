@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Job } from "../shared/jobs.ts";
+import { canRun } from "../shared/jobs.ts";
+import { mergedHead, mergeOutcome } from "../shared/merge.ts";
 import { type ProposalContext, proposalGuidance } from "../shared/proposals.ts";
 import { parseRelease, pendingRelease, type Release, releaseTool } from "../shared/releases.ts";
 import type { Dashboard, PullSummary, RepoStatus } from "../shared/schema.ts";
@@ -429,10 +431,15 @@ export class Watch {
       (job: {
         id: string;
         status: string;
+        kind?: string;
         harness: string | null;
         project?: string;
         result: { done: string } | null;
       }) => {
+        if (job.kind === "plain_merge" && this.mergeFinished(job)) {
+          if (job.project) this.followUp(job.project, job.id);
+          return;
+        }
         this.jobFinished(job.id, job.status === "done" ? "done" : "failed");
         if (job.project) this.followUp(job.project, job.id);
         if (job.status === "done" && job.result) {
@@ -835,9 +842,180 @@ export class Watch {
       const more = await this.perform(w, limits);
       return [this.get(w.id) ?? w, ...more];
     }
-    if (w.status === "queued") w.job_id = (lane ? this.enqueueLane(w) : this.enqueue(w)).id;
+    if (c.action === "review_pr" && w.status !== "skipped") {
+      const carried = await this.carryReview(w, c.repo.default_branch, now);
+      if (carried) return [carried];
+    }
+    if (w.status === "queued") w.job_id = this.dispatch(w, lane, c.repo.default_branch).id;
     this.insert(w);
     return [w];
+  }
+
+  /**
+   * The job for a piece of work. Conflicts go to a plain merge first (no model) when a live
+   * worker could claim one for this repo and none was tried on this head; the rest go to the
+   * lane or a cold job.
+   */
+  private dispatch(w: Work, lane: boolean, base?: string) {
+    const pr = this.pulls.get(`${w.repo}#${w.number}`);
+    const branch = pr?.pull.branch;
+    const defaultBranch = base ?? pr?.repo.default_branch;
+    const needs = { repos: [w.repo], credentials: ["gh"] };
+    if (
+      w.action === "resolve_conflicts" &&
+      branch &&
+      defaultBranch &&
+      !this.jobs.tried("plain_merge", w.repo, w.number, w.sha) &&
+      this.jobs.liveWorkers().some((x) => x.kinds.includes("plain_merge") && canRun(x, needs))
+    )
+      return this.jobs.enqueue({
+        project: w.repo,
+        kind: "plain_merge",
+        input: {
+          repo: w.repo,
+          branch,
+          sha: w.sha,
+          base: defaultBranch,
+          pass: w.pass ?? "",
+          action: w.action,
+          number: w.number,
+        },
+        needs,
+      });
+    return lane ? this.enqueueLane(w) : this.enqueue(w);
+  }
+
+  /**
+   * A plain merge is over. Pushed: the work is done, and the check it ran counts for the new
+   * head. Moved: the work is retired and planned again on the new head. Anything else (a
+   * conflict, a failing check, a failed job) hands the same work to an agent, told what the
+   * merge found. Returns whether it handled the work row.
+   */
+  private mergeFinished(job: {
+    id: string;
+    status: string;
+    result: { done: string } | null;
+  }): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM work WHERE job_id = ? AND action = 'resolve_conflicts' AND status = 'queued'",
+      )
+      .get(job.id);
+    if (!row) return false;
+    const w = workRow(row);
+    const done = job.status === "done" ? (job.result?.done ?? "") : "";
+    const outcome = mergeOutcome(done);
+    const head = mergedHead(done);
+    if (outcome === "pushed" && head) {
+      this.db
+        .prepare(
+          "INSERT INTO checks (repo, number, sha, result, job_id, at) VALUES (?, ?, ?, 'pass', ?, ?)",
+        )
+        .run(w.repo, w.number, head, job.id, Date.now());
+      return false;
+    }
+    if (outcome === "moved") {
+      this.retire(w.id, "the branch moved during the plain merge; planned again on the new head");
+      return true;
+    }
+    const found =
+      outcome === "conflict" || outcome === "fail"
+        ? done.split("\n").slice(1).join("\n").trim()
+        : "The plain merge job did not finish.";
+    const note = `fio tried a plain \`git merge\` of the default branch first, with no model. ${found}`;
+    const lane = Boolean(this.deps.lanes?.resident(w.repo, w.action));
+    const agent = lane ? this.enqueueLane({ ...w, note }) : this.enqueue({ ...w, note });
+    this.db
+      .prepare("UPDATE work SET job_id = ?, error = ?, updated_at = ? WHERE id = ?")
+      .run(agent.id, `plain merge: ${outcome ?? "failed"}; handed to an agent`, Date.now(), w.id);
+    return true;
+  }
+
+  /**
+   * Keep the review when the PR's own changes did not move: the last review approved, the new
+   * head is a merge whose first parent is the reviewed head, and the per-file changes against
+   * the default branch match before and after, file status, names, modes and types included.
+   * The approval is recorded for the new head, and the carry is a work row in the watch log. Any
+   * doubt (a failed read, a patch GitHub leaves out, a truncated tree) means a new review.
+   */
+  private async carryReview(w: Work, base: string, now: number): Promise<Work | undefined> {
+    const gh = this.deps.github;
+    const last = this.reviewsFor(w.repo, w.number)[0];
+    if (!gh || !w.sha || last?.verdict !== "approve" || last.sha === w.sha) return undefined;
+    const key = `${w.repo}#${w.number}@${w.sha}`;
+    if (this.noCarry.has(key)) return undefined;
+    // A failed read is not remembered: the next pass compares again.
+    const same = await this.ownChangesSame(gh, w.repo, last.sha, w.sha, base).catch(
+      () => undefined,
+    );
+    if (same === false) this.noCarry.add(key);
+    if (!same) return undefined;
+    this.db
+      .prepare(
+        "INSERT INTO reviews (repo, number, sha, harness, verdict, job_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(w.repo, w.number, w.sha, last.harness, last.verdict, last.job_id, now);
+    const carried: Work = {
+      ...w,
+      verdict: "act",
+      rule: "carried",
+      reason: `merge of ${base} only; the PR's own changes match ${last.sha.slice(0, 7)}, so its approval carries`,
+      status: "done",
+      job_id: last.job_id,
+    };
+    this.insert(carried);
+    return carried;
+  }
+
+  /** Heads whose own changes were compared and differed, so the compare is not repeated. */
+  private noCarry = new Set<string>();
+
+  private async ownChangesSame(
+    gh: GitHub,
+    repo: string,
+    from: string,
+    to: string,
+    base: string,
+  ): Promise<boolean> {
+    const commit = await gh.rest<{ parents?: { sha: string }[] }>(`/repos/${repo}/commits/${to}`);
+    if (commit.parents?.length !== 2 || commit.parents[0]?.sha !== from) return false;
+    type File = { filename: string; status?: string; previous_filename?: string; patch?: string };
+    const own = async (head: string) => {
+      const c = await gh.rest<{ files?: File[] }>(
+        `/repos/${repo}/compare/${encodeURIComponent(base)}...${head}`,
+      );
+      const files = c.files ?? [];
+      // GitHub lists at most 300 files and leaves out large or binary patches.
+      if (files.length >= 300 || files.some((f) => f.patch === undefined)) return undefined;
+      return {
+        names: files.map((f) => f.filename),
+        key: JSON.stringify(
+          files
+            .map((f) => [
+              f.filename,
+              f.status ?? "",
+              f.previous_filename ?? "",
+              (f.patch ?? "").replace(/^@@ [^@]* @@/gm, "@@"),
+            ])
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        ),
+      };
+    };
+    const [before, after] = await Promise.all([own(from), own(to)]);
+    if (!before || !after || before.key !== after.key) return false;
+    // A patch does not show a file's mode or type: a merge that drops an executable bit or turns
+    // a file into a symlink keeps the same patch. Compare them from the trees of both heads.
+    const modes = async (sha: string) => {
+      const t = await gh.rest<{
+        truncated?: boolean;
+        tree?: { path: string; mode: string; type: string }[];
+      }>(`/repos/${repo}/git/trees/${sha}`, { recursive: 1 });
+      if (t.truncated || !t.tree) return undefined;
+      return new Map(t.tree.map((e) => [e.path, `${e.type} ${e.mode}`]));
+    };
+    const [fromModes, toModes] = await Promise.all([modes(from), modes(to)]);
+    if (!fromModes || !toModes) return false;
+    return after.names.every((name) => fromModes.get(name) === toModes.get(name));
   }
 
   /** The live mergeability of a PR; a failed read waits for the next tick rather than failing. */
@@ -1189,7 +1367,7 @@ export class Watch {
       await this.perform(w, newLimits(), true);
       return this.get(id);
     }
-    const job = this.deps.lanes?.resident(w.repo, w.action) ? this.enqueueLane(w) : this.enqueue(w);
+    const job = this.dispatch(w, Boolean(this.deps.lanes?.resident(w.repo, w.action)));
     this.db
       .prepare(
         "UPDATE work SET status = 'queued', job_id = ?, error = NULL, updated_at = ? WHERE id = ?",
@@ -1266,7 +1444,7 @@ export class Watch {
   }
 
   /** The lane item for a piece of work: what the lane's session needs to do it. */
-  private laneItem(w: Work) {
+  private laneItem(w: Work & { note?: string }) {
     return {
       work_id: w.id,
       areas: this.areasFor(w.repo, w.number),
@@ -1285,7 +1463,7 @@ export class Watch {
    * Put a piece of work in the repo's lane mailbox: the waiting lane job when it has room,
    * else a new lane job. The worker's lane drains one job at a time per repo.
    */
-  private enqueueLane(w: Work) {
+  private enqueueLane(w: Work & { note?: string }) {
     const item = this.laneItem(w);
     const queued = this.jobs.queuedLane(w.repo);
     if (queued && ((queued.input.items as unknown[]) ?? []).length < LANE_BATCH) {
@@ -1306,7 +1484,7 @@ export class Watch {
     return live.length ? live : [...HARNESSES];
   }
 
-  private enqueue(w: Work) {
+  private enqueue(w: Work & { note?: string }) {
     if (w.action === "check_pr") {
       const pr = this.pulls.get(`${w.repo}#${w.number}`);
       return this.jobs.enqueue({

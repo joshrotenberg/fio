@@ -138,6 +138,9 @@ export class Checkouts {
       await exec("git", ["-C", path, "fetch", "--quiet", "--prune", "origin"]);
     }
     await exec("git", ["-C", path, "remote", "set-head", "origin", "--auto"]);
+    // Recorded conflict resolutions replay in the next merge; worktrees share the rr-cache.
+    await exec("git", ["-C", path, "config", "rerere.enabled", "true"]);
+    await exec("git", ["-C", path, "config", "rerere.autoUpdate", "true"]);
     return path;
   }
 

@@ -296,6 +296,17 @@ export class JobStore {
     return row ? fromRow(row, this.db) : undefined;
   }
 
+  /** Whether a job of this kind was queued for this item and head (`input.number`, `input.sha`). */
+  tried(kind: string, project: string, number: number, sha: string): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          "SELECT 1 FROM jobs WHERE kind = ? AND project = ? AND json_extract(input, '$.number') = ? AND json_extract(input, '$.sha') = ? LIMIT 1",
+        )
+        .get(kind, project, number, sha),
+    );
+  }
+
   /**
    * Add an item to a queued lane job. Returns the job, or undefined when it was claimed in the
    * meantime (the caller then starts a new one).
