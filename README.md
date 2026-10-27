@@ -270,9 +270,11 @@ Everything fio keeps is one table with a full-text index: notes it writes (`writ
 saved as Markdown under `data/outputs/notes`), the current revision of each research document,
 every job's report, the conversation's messages, and summaries. The capo searches it as a tool,
 and before each turn the person's message is searched so related records land in the prompt.
-When the conversation outgrows the context window, a summary of the earlier part is kept as a
-record and shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20)
-newly dropped messages. The Records panel has a search box; `bb search <words>` and `bb notes`
+Each turn the capo sees the newest `FIO_CONTEXT_BUDGET` estimated tokens of the conversation
+(default 60000); the Context panel and the health line show the conversation's size against it.
+When the conversation outgrows the budget, a summary of the earlier part is kept as a record and
+shown to the capo; it is refreshed after every `FIO_SUMMARIZE_EVERY` (default 20) newly dropped
+messages. The Records panel has a search box; `bb search <words>` and `bb notes`
 do the same.
 
 Each managed repo has a profile (`src/server/repoprofile.ts`): Markdown with the sections
@@ -457,8 +459,8 @@ are kept), places `github.token` when `FIO_PUSH_GH_TOKEN=1` passed this machine'
 token`, creates `fio.token` on the first install, swaps in the new version, restarts, and rolls
 back if `/api/status` does not answer within 30 seconds. The app token is copied back to
 `./fio.token` for the bb tasks (`TARGET=sprite`) and for workers. `FIO_WATCH_MINUTES`,
-`FIO_SPRITE_WORKERS`, `FIO_SUMMARIZE_EVERY` and `FIO_DEPLOY_SPRITE` pass through to the
-service.
+`FIO_SPRITE_WORKERS`, `FIO_SUMMARIZE_EVERY`, `FIO_CONTEXT_BUDGET` and `FIO_DEPLOY_SPRITE` pass
+through to the service.
 
 Deploy once merges settle: with `FIO_DEPLOY_SPRITE` set to the capo's own Sprite, each watch
 tick compares the default branch of fio's repo (`FIO_SELF_REPO`, default `joshrotenberg/fio`)

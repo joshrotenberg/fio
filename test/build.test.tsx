@@ -178,6 +178,7 @@ describe("the Environment panel", () => {
     repos: ["josh/fio"],
     messages: 0,
     context_tokens: 0,
+    context_budget: 60_000,
     summarized: 0,
     turn: null,
     records: 0,

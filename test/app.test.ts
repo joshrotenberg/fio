@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ActionStore } from "../src/server/actions.ts";
-import { createApp } from "../src/server/app.ts";
+import { contextBudgetFrom, createApp } from "../src/server/app.ts";
 import { Store } from "../src/server/db.ts";
 import { DashboardCache } from "../src/server/github.ts";
 import { JobStore } from "../src/server/jobs.ts";
@@ -22,6 +22,7 @@ function build(
     store?: Store;
     outputsDir?: string;
     uploadsDir?: string;
+    contextBudget?: number;
   } = {},
 ) {
   const store = o.store ?? new Store(":memory:");
@@ -43,6 +44,7 @@ function build(
     outputsDir: o.outputsDir,
     uploadsDir: o.uploadsDir,
     summarizeEvery: 0,
+    contextBudget: o.contextBudget,
     capo,
     providers: [{ id: "fake", model: "fake-1", configured: true }],
     github,
@@ -228,6 +230,33 @@ describe("app", () => {
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("limits a turn's conversation to FIO_CONTEXT_BUDGET and reports it in status", async () => {
+    expect(contextBudgetFrom({})).toBe(60_000);
+    expect(contextBudgetFrom({ FIO_CONTEXT_BUDGET: "30000" })).toBe(30_000);
+    expect(contextBudgetFrom({ FIO_CONTEXT_BUDGET: "lots" })).toBe(60_000);
+    expect(contextBudgetFrom({ FIO_CONTEXT_BUDGET: "0" })).toBe(60_000);
+    const { app, store, capo } = build({
+      contextBudget: contextBudgetFrom({ FIO_CONTEXT_BUDGET: "30000" }),
+    });
+    // 100 messages of about 1000 tokens each: 100k tokens of conversation.
+    for (let i = 0; i < 100; i++)
+      store.add(i % 2 ? "assistant" : "user", [{ type: "text", text: `${i} ${"x".repeat(4000)}` }]);
+    await sse(
+      await app.request("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "go" }),
+      }),
+    );
+    const sent = capo.requests[0]?.messages ?? [];
+    const tokens = sent.reduce((n, m) => n + JSON.stringify(m.parts).length / 4, 0);
+    expect(tokens).toBeGreaterThan(25_000);
+    expect(tokens).toBeLessThanOrEqual(30_000);
+    const status = await (await app.request("/api/status")).json();
+    expect(status.context_budget).toBe(30_000);
+    expect(status.context_tokens).toBeGreaterThan(100_000);
   });
 
   it("caches connector identity, reports failures, and retries on refresh", async () => {
