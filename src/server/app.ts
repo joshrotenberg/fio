@@ -27,22 +27,25 @@ import {
 } from "../shared/schema.ts";
 import type { Action, ActionStore } from "./actions.ts";
 import { type ExecutedCall, nativeCallBudget, runCapo } from "./agents/capo.ts";
+import type { FinishedJob } from "./agents/profile.ts";
 import { currentSummary, maybeSummarize } from "./agents/summarize.ts";
 import type { Deployment } from "./build.ts";
 import { ChangeStore, ChangesCache } from "./changes.ts";
 import type { Store } from "./db.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { monthStart } from "./harness.ts";
-import { healthChecks } from "./health.ts";
+import { type HealthCheck, healthChecks } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import { LANE_MODES, type Lanes } from "./lanes.ts";
 import { OutputFiles } from "./outputs.ts";
+import type { Pause } from "./pause.ts";
 import { profileFor } from "./profiles.ts";
 import { capoSystem } from "./prompts.ts";
 import type { ProviderInfo } from "./providers/index.ts";
 import type { Provider } from "./providers/types.ts";
 import { Publications } from "./publications.ts";
 import type { RECORD_KINDS, RecordStore } from "./records.ts";
+import { mentionedRepos, profileBlock, RepoProfiles } from "./repoprofile.ts";
 import type { RepoList } from "./repos.ts";
 import { ResearchStore } from "./research.ts";
 import { gatherSelf, SELF_REVIEW_SYSTEM, selfReviewPrompt } from "./selfreview.ts";
@@ -54,6 +57,8 @@ import {
   healthTools,
   jobTools,
   limitResult,
+  pauseTools,
+  profileTools,
   recordTools,
   researchTools,
   type Tool,
@@ -78,8 +83,14 @@ export type AppOptions = {
   repos: RepoList;
   jobs: JobStore;
   watch: Watch;
-  /** Resident lanes and repo profiles (#134); routes answer empty without it. */
+  /** Resident lanes (#134); routes answer empty without it. */
   lanes?: Lanes;
+  /** Repo profiles (#133); built on the store's database when absent. */
+  profiles?: RepoProfiles;
+  /** Seeds missing profiles and learns from job reports; profiles stay as written without it. */
+  learner?: { seed(repo: string): boolean; observe(job: FinishedJob): boolean };
+  /** The global pause; without it fio is never paused. */
+  pause?: Pause;
   actions: ActionStore;
   records: RecordStore;
   /** Research documents; built on `records` with a mirror under `outputsDir` when absent. */
@@ -139,6 +150,14 @@ export function createApp(store: Store, o: AppOptions) {
     });
   const tags = o.tags ?? new TagStore(store.db);
   o.dashboard.observe((dashboard) => tags.mirror(dashboard));
+  const profiles = o.profiles ?? new RepoProfiles(store.db, o.records);
+  o.dashboard.observe((dashboard) => profiles.observe(dashboard));
+  /** A managed repo's profile; one without a seed is queued for it, so first use starts it. */
+  const profileOf = (repo: string) => {
+    const p = profiles.get(repo);
+    if (!profiles.seeded(repo) && o.repos.list().includes(repo)) o.learner?.seed(repo);
+    return p;
+  };
   const tagged = <T extends { id: string }>(source: string, item: T) => {
     tags.flush();
     return { ...item, tags: tags.itemTags(`${source}:${item.id}`) };
@@ -182,8 +201,21 @@ export function createApp(store: Store, o: AppOptions) {
     }
   >();
 
-  const health = () =>
-    healthChecks({
+  const pausedCheck = (): HealthCheck[] => {
+    const p = o.pause?.state();
+    if (!p?.paused) return [];
+    const until = p.until ? `, until ${new Date(p.until).toISOString()}` : ", until resumed";
+    return [
+      {
+        level: "warn",
+        check: "pause",
+        message: `paused since ${new Date(p.since ?? 0).toISOString()}${until}${p.reason ? `: ${p.reason}` : ""}`,
+      },
+    ];
+  };
+  const health = () => [
+    ...pausedCheck(),
+    ...healthChecks({
       capo: { provider: o.capo.id, model: o.capo.model },
       messages: store.count(),
       watch: o.watch,
@@ -193,15 +225,18 @@ export function createApp(store: Store, o: AppOptions) {
         process.env.FIO_HEALTH_TICK_MIN ?? 2.5 * Number(process.env.FIO_WATCH_MINUTES ?? 10),
       ),
       queueLimitMin: Number(process.env.FIO_HEALTH_QUEUE_MIN ?? 30),
-    });
+    }),
+  ];
   const readTools = [
     ...githubTools(o.github, o.dashboard, { watch: o.watch, jobs: o.jobs }),
     ...jobTools(o.jobs),
     ...watchTools(o.watch, o.dashboard),
     ...recordTools(o.records, research),
     ...researchTools(research),
+    ...profileTools(profiles, (repo) => o.learner?.seed(repo) ?? false),
     ...tagTools(tags),
     ...healthTools(health),
+    ...(o.pause ? pauseTools(o.pause) : []),
   ];
   const contextBudget = o.contextBudget ?? DEFAULT_CONTEXT_BUDGET;
 
@@ -218,33 +253,26 @@ export function createApp(store: Store, o: AppOptions) {
       );
     }
   };
-  o.jobs.events.on(
-    "finished",
-    (job: {
-      id: string;
-      kind: string;
-      project: string;
-      status: string;
-      result: JobResult | null;
-    }) => {
-      if (job.result) changes.report(job.project, job.result);
-      if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
-      const text = [
-        job.result.done,
-        job.result.decisions && `Decisions: ${job.result.decisions}`,
-        job.result.next && `Next: ${job.result.next}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      o.records.add({
-        kind: "job_report",
-        project: job.project,
-        title: `${job.kind} on ${job.project}`,
-        text,
-        source: `job:${job.id}`,
-      });
-    },
-  );
+  o.jobs.events.on("finished", (job: FinishedJob & { result: JobResult | null }) => {
+    if (job.result) changes.report(job.project, job.result);
+    // What the report names (commands, conventions, gotchas) can join the repo's profile.
+    if (job.status === "done" || job.status === "failed") o.learner?.observe(job);
+    if (job.status !== "done" || !job.result || o.records.has(`job:${job.id}`)) return;
+    const text = [
+      job.result.done,
+      job.result.decisions && `Decisions: ${job.result.decisions}`,
+      job.result.next && `Next: ${job.result.next}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    o.records.add({
+      kind: "job_report",
+      project: job.project,
+      title: `${job.kind} on ${job.project}`,
+      text,
+      source: `job:${job.id}`,
+    });
+  });
   indexMessages();
   const memoryFor = (text: string) => {
     tags.flush();
@@ -389,6 +417,7 @@ export function createApp(store: Store, o: AppOptions) {
       records: o.records.count(),
       github: githubIdentity,
       build: o.build ? await o.build.status() : null,
+      pause: o.pause?.state() ?? null,
     };
     return c.json(status);
   });
@@ -632,6 +661,10 @@ export function createApp(store: Store, o: AppOptions) {
                 // With the running build, so the capo can say what is deployed.
                 self: o.build ? { ...self(), build: await o.build.status() } : self(),
                 memory: memoryFor(text),
+                profiles: mentionedRepos(text, o.repos.list()).flatMap((r) => {
+                  const p = profileOf(r);
+                  return p ? [profileBlock(p)] : [];
+                }),
               }),
           },
           input,
@@ -837,6 +870,40 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json(job, 201);
   });
 
+  // --- the global pause (#150) ---
+
+  app.get("/api/pause", (c) =>
+    c.json({ ...(o.pause?.state() ?? { paused: false }), history: o.pause?.history() ?? [] }),
+  );
+
+  app.post("/api/pause", async (c) => {
+    if (!o.pause) return c.json({ error: "pause is not configured" }, 404);
+    const body = z
+      .object({
+        hours: z.number().positive().max(168).optional(),
+        until: z.number().int().positive().optional(),
+        reason: z.string().max(200).default(""),
+        by: z.string().max(50).default("api"),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    const until =
+      body.data.until ?? (body.data.hours ? Date.now() + body.data.hours * 3_600_000 : null);
+    try {
+      return c.json(o.pause.pause({ until, reason: body.data.reason, by: body.data.by }));
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  });
+
+  app.post("/api/resume", async (c) => {
+    if (!o.pause) return c.json({ error: "pause is not configured" }, 404);
+    const body = z
+      .object({ by: z.string().max(50).default("api") })
+      .safeParse(await c.req.json().catch(() => ({})));
+    return c.json(o.pause.resume(body.success ? body.data.by : "api"));
+  });
+
   // --- lanes: resident sessions per repo (#134) ---
 
   app.get("/api/lanes", (c) => c.json({ lanes: o.lanes?.list() ?? [] }));
@@ -862,25 +929,35 @@ export function createApp(store: Store, o: AppOptions) {
     return c.json(o.lanes.report(q.data.repo, Date.now(), q.data.days));
   });
 
+  // --- repo profiles (#133): read by lanes and the capo, written by lanes, the learner, a person ---
+  app.get("/api/profiles", (c) => c.json({ profiles: profiles.list() }));
+
   app.get("/api/profiles/:owner/:name", (c) => {
     const repo = `${c.req.param("owner")}/${c.req.param("name")}`;
-    const profile = o.lanes?.profile(repo);
+    const profile = profileOf(repo);
     return profile
-      ? c.json({ ...profile, revisions: o.lanes?.revisions(repo) ?? [] })
+      ? c.json({ ...profile, revisions: profiles.revisions(repo) })
       : c.json({ error: "no profile" }, 404);
   });
 
+  // A write with source "hand" is a person's edit: its lines are kept when learned ones arrive.
   app.put("/api/profiles/:owner/:name", async (c) => {
-    if (!o.lanes) return c.json({ error: "lanes are not configured" }, 404);
     const body = z
       .object({
         text: z.string().trim().min(1).max(20_000),
         source: z.string().max(200).default("hand"),
+        job_id: z.string().max(64).optional(),
       })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
     const repo = `${c.req.param("owner")}/${c.req.param("name")}`;
-    return c.json(o.lanes.setProfile(repo, body.data.text, body.data.source));
+    return c.json(
+      profiles.write(repo, body.data.text, {
+        source: body.data.source,
+        job_id: body.data.job_id,
+        hand: body.data.source === "hand",
+      }),
+    );
   });
 
   app.get("/api/workers", (c) =>
@@ -1048,7 +1125,7 @@ export function createApp(store: Store, o: AppOptions) {
   // ?dry=1 looks without queuing or proposing anything.
   app.post("/api/watch", async (c) => {
     const d = await o.dashboard.get(c.req.query("refresh") === "1");
-    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d);
+    const touched = c.req.query("dry") === "1" ? [] : await o.watch.tick(d, Date.now(), "request");
     if (c.req.query("dry") === "1") o.watch.preview(d);
     return c.json({ touched, ...watchView() });
   });
@@ -1063,6 +1140,22 @@ export function createApp(store: Store, o: AppOptions) {
     return w ? c.json(w) : c.json({ error: "not found" }, 404);
   });
 
+  /**
+   * An agent job's prompt with its repo's profile ahead of the task, so the worker puts it after
+   * the work-style rules. Added at claim, so a retry reads the profile as it is then.
+   */
+  const withProfile = (job: Job): Job => {
+    const { repo, prompt } = job.input as { repo?: unknown; prompt?: unknown };
+    if (!(job.kind === "claude-code" || job.kind === "codex")) return job;
+    if (typeof repo !== "string" || typeof prompt !== "string") return job;
+    const p = profileOf(repo);
+    if (!p) return job;
+    o.jobs.addEvents(job.id, [
+      { type: "status", text: `repo profile revision ${p.revision} included`, data: {} },
+    ]);
+    return { ...job, input: { ...job.input, prompt: `${profileBlock(p)}\n\n${prompt}` } };
+  };
+
   // A worker asks for work and waits. The open request is also its heartbeat, and later
   // what keeps a Sprite capo awake.
   app.post("/api/workers/:id/claim", async (c) => {
@@ -1071,7 +1164,7 @@ export function createApp(store: Store, o: AppOptions) {
     const id = c.req.param("id");
     o.jobs.requeueStale(staleMs);
     const first = o.jobs.claim(id, body.data);
-    if (first) return c.json({ job: first });
+    if (first) return c.json({ job: withProfile(first) });
     if (o.jobs.restartRequested(id) !== null) return c.json({ job: null, restart: true });
     const job = await new Promise<Job | undefined>((resolve) => {
       const timer = setTimeout(() => {
@@ -1088,7 +1181,10 @@ export function createApp(store: Store, o: AppOptions) {
       };
       o.jobs.events.on("job", retry);
     });
-    return c.json({ job: job ?? null, restart: o.jobs.restartRequested(id) !== null });
+    return c.json({
+      job: job ? withProfile(job) : null,
+      restart: o.jobs.restartRequested(id) !== null,
+    });
   });
 
   if (o.distDir) {

@@ -210,7 +210,6 @@ export function ChangesPanel({ view }: { view: Changes }) {
     ["merged", "Merged"],
     ["closed", "Closed"],
     ["committed", "Commits"],
-    ["unknown", "Awaiting GitHub"],
   ];
   return (
     <div className="flex flex-col gap-2">
@@ -236,6 +235,12 @@ export function ChangesPanel({ view }: { view: Changes }) {
             ))}
         </div>
       ))}
+      {view.changes.some((c) => c.state === "unknown") && (
+        <p className="text-xs text-muted">
+          Unresolved references · {view.changes.filter((c) => c.state === "unknown").length}
+          {" · Retried on refresh"}
+        </p>
+      )}
       {groups.map(([state, label]) => {
         const changes = view.changes.filter((c) => c.state === state && !c.release);
         if (!changes.length) return null;

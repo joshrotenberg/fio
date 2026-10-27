@@ -306,3 +306,138 @@ describe("dashboard discussions", () => {
     expect(messages).toHaveLength(1);
   });
 });
+
+const storedMessage = (id: number, role: "user" | "assistant", text: string, extra = {}) =>
+  Message.parse({
+    id,
+    role,
+    parts: [{ type: "text", text }],
+    provider: null,
+    model: null,
+    input_tokens: null,
+    output_tokens: null,
+    created_at: Date.now(),
+    ...extra,
+  });
+
+describe("chat turn failures", () => {
+  it("retries the same message with attachments, reply and context, preserving the draft", async () => {
+    const attachment = {
+      type: "image",
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "screen.png",
+      media_type: "image/png",
+      bytes: 12,
+    };
+    const context = { title: "A pull request", text: "josh/fio#5" };
+    messages = [
+      storedMessage(1, "user", "look at this", {
+        parts: [{ type: "text", text: "look at this" }, attachment],
+        reply_to: 42,
+        context,
+      }),
+      storedMessage(2, "assistant", "(the turn failed: spawn E2BIG)"),
+    ];
+    await act(async () => root.render(<Chat />));
+    await flush();
+    const row = container.querySelector('[role="alert"]');
+    expect(row?.textContent).toContain("Message too large for the provider process");
+    expect(row?.querySelector("svg")).not.toBeNull();
+    expect(container.textContent).not.toContain("(the turn failed:");
+    const textarea = container.querySelector("textarea");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        textarea,
+        "Unsent draft",
+      );
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    hold = true;
+    await click(row?.querySelector("button"));
+    expect(requests).toEqual([
+      {
+        text: "look at this",
+        attachments: [attachment.id],
+        reply_to: 42,
+        context,
+      },
+    ]);
+    expect(textarea?.value).toBe("Unsent draft");
+    expect((container.querySelector('[role="alert"] button') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    const failed = storedMessage(4, "assistant", "(the turn failed: unavailable)", {
+      parts: [{ type: "text", text: "(the turn failed: unavailable)", turn_error: "unavailable" }],
+    });
+    messages.push(failed);
+    await act(async () => {
+      pending?.enqueue(event("assistant", { type: "assistant", message: failed }));
+      finish();
+    });
+    await flush();
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[role="alert"]')[1]?.textContent).toContain("unavailable");
+  });
+
+  it("collapses identical failures and retry prompts into one row with a count", async () => {
+    messages = [
+      storedMessage(1, "user", "hello"),
+      storedMessage(2, "assistant", "(the turn failed: overloaded)"),
+      storedMessage(3, "user", "hello"),
+      storedMessage(4, "assistant", "(the turn failed: overloaded)"),
+      storedMessage(5, "user", "hello"),
+      storedMessage(6, "assistant", "(the turn failed: overloaded)"),
+    ];
+    await act(async () => root.render(<Chat />));
+    await flush();
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(container.textContent).toContain("3 attempts");
+    expect(container.querySelectorAll("[id^=message-]")).toHaveLength(1);
+    await click(container.querySelector('[role="alert"] button'));
+    expect(requests).toEqual([{ text: "hello" }]);
+    expect(messages.filter((m) => m.role === "assistant")).toHaveLength(3);
+  });
+
+  it("keeps partial replies, different requests, different errors and stopped turns separate", async () => {
+    messages = [
+      storedMessage(1, "user", "first"),
+      storedMessage(2, "assistant", "Partial reply\n\n(the turn failed: overloaded)"),
+      storedMessage(3, "user", "first"),
+      storedMessage(4, "assistant", "(the turn failed: overloaded)"),
+      storedMessage(5, "user", "second"),
+      storedMessage(6, "assistant", "(the turn failed: overloaded)"),
+      storedMessage(7, "user", "second"),
+      storedMessage(8, "assistant", "(the turn failed: unavailable)"),
+      storedMessage(9, "user", "second"),
+      storedMessage(10, "assistant", "(stopped before the reply finished)"),
+    ];
+    await act(async () => root.render(<Chat />));
+    await flush();
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(4);
+    expect(container.textContent).toContain("Partial reply");
+    expect(container.textContent).toContain("(stopped before the reply finished)");
+    expect(container.textContent).not.toContain("attempts");
+  });
+
+  it("reloads persisted failures and supports attachment-only retries", async () => {
+    const attachment = {
+      type: "document",
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "note.txt",
+      media_type: "text/plain",
+      bytes: 12,
+    };
+    messages = [storedMessage(1, "user", "", { parts: [attachment] })];
+    await act(async () => root.render(<Chat />));
+    await flush();
+    const failure = storedMessage(2, "assistant", "(the turn failed: unavailable)", {
+      parts: [{ type: "text", text: "(the turn failed: unavailable)", turn_error: "unavailable" }],
+    });
+    messages.push(failure);
+    // An external update reloads the same persisted failure that stream events carry.
+    await act(async () => root.render(<Chat syncKey={1} />));
+    await flush();
+    await click(container.querySelector('[role="alert"] button'));
+    expect(requests).toEqual([{ text: "", attachments: [attachment.id] }]);
+  });
+});

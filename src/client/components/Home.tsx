@@ -28,6 +28,7 @@ import {
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
 import { ActivityPanels, EnvironmentPanels, formatTokens, Repos, relativeTime } from "./Panels.tsx";
+import { PauseBanner } from "./PauseControl.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
@@ -118,6 +119,7 @@ export function Home({
   return (
     <TagNavigation value={{ selected, select }}>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
+        <PauseBanner pause={status?.pause} onChange={onChange} />
         <HealthLine
           status={status}
           actions={actions}
@@ -515,6 +517,7 @@ function HealthLine({
   const failed = failedJobs(jobs).length + failedWrites(actions).length;
   const tick = watch?.last ? relativeTime(watch.last.at) : "no tick yet";
   const parts: { text: string; ok: boolean; kind?: Kind }[] = [
+    ...(status.pause?.paused ? [{ text: "paused", ok: false }] : []),
     { text: status.capo.model, ok: true },
     {
       text: `tick ${tick}`,
@@ -1184,6 +1187,12 @@ const STEP_NEXT: Record<string, string> = {
   merge_pr: "ready to merge",
 };
 
+/** Which watch pass queued a job, as a suffix: ", by timer" or ", after job abc12345". */
+const passOf = (j: { input: Record<string, unknown> }) => {
+  const pass = typeof j.input.pass === "string" ? j.input.pass : "";
+  return !pass ? "" : pass.startsWith("after") ? `, ${pass}` : `, by ${pass}`;
+};
+
 /** Open PRs with their step in the lifecycle, then jobs running and queued. */
 function InFlight({
   dashboard,
@@ -1205,7 +1214,7 @@ function InFlight({
   const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
     const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
     if (job) {
-      const verb = STEP_NOW[String(job.input.action)] ?? job.kind;
+      const verb = `${STEP_NOW[String(job.input.action)] ?? job.kind}${passOf(job)}`;
       return job.status === "running" ? [verb, "now"] : [`queued: ${verb}`, "next"];
     }
     const c = watch?.last?.candidates.find(
@@ -1264,6 +1273,7 @@ function InFlight({
           </span>
           <span className="ml-auto shrink-0 text-xs text-muted">
             {j.status} {relativeTime(j.claimed_at ?? j.created_at)}
+            {passOf(j)}
           </span>
         </div>
       ))}
