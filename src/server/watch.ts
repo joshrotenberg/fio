@@ -934,9 +934,9 @@ export class Watch {
   /**
    * Keep the review when the PR's own changes did not move: the last review approved, the new
    * head is a merge whose first parent is the reviewed head, and the per-file changes against
-   * the default branch match before and after. The approval is recorded for the new head, and
-   * the carry is a work row in the watch log. Any doubt (a failed read, a patch GitHub leaves
-   * out) means a new review.
+   * the default branch match before and after, file status, names, modes and types included.
+   * The approval is recorded for the new head, and the carry is a work row in the watch log. Any
+   * doubt (a failed read, a patch GitHub leaves out, a truncated tree) means a new review.
    */
   private async carryReview(w: Work, base: string, now: number): Promise<Work | undefined> {
     const gh = this.deps.github;
@@ -979,21 +979,43 @@ export class Watch {
   ): Promise<boolean> {
     const commit = await gh.rest<{ parents?: { sha: string }[] }>(`/repos/${repo}/commits/${to}`);
     if (commit.parents?.length !== 2 || commit.parents[0]?.sha !== from) return false;
+    type File = { filename: string; status?: string; previous_filename?: string; patch?: string };
     const own = async (head: string) => {
-      const c = await gh.rest<{ files?: { filename: string; patch?: string }[] }>(
+      const c = await gh.rest<{ files?: File[] }>(
         `/repos/${repo}/compare/${encodeURIComponent(base)}...${head}`,
       );
       const files = c.files ?? [];
       // GitHub lists at most 300 files and leaves out large or binary patches.
       if (files.length >= 300 || files.some((f) => f.patch === undefined)) return undefined;
-      return JSON.stringify(
-        files
-          .map((f) => [f.filename, (f.patch ?? "").replace(/^@@ [^@]* @@/gm, "@@")])
-          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-      );
+      return {
+        names: files.map((f) => f.filename),
+        key: JSON.stringify(
+          files
+            .map((f) => [
+              f.filename,
+              f.status ?? "",
+              f.previous_filename ?? "",
+              (f.patch ?? "").replace(/^@@ [^@]* @@/gm, "@@"),
+            ])
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        ),
+      };
     };
     const [before, after] = await Promise.all([own(from), own(to)]);
-    return before !== undefined && before === after;
+    if (!before || !after || before.key !== after.key) return false;
+    // A patch does not show a file's mode or type: a merge that drops an executable bit or turns
+    // a file into a symlink keeps the same patch. Compare them from the trees of both heads.
+    const modes = async (sha: string) => {
+      const t = await gh.rest<{
+        truncated?: boolean;
+        tree?: { path: string; mode: string; type: string }[];
+      }>(`/repos/${repo}/git/trees/${sha}`, { recursive: 1 });
+      if (t.truncated || !t.tree) return undefined;
+      return new Map(t.tree.map((e) => [e.path, `${e.type} ${e.mode}`]));
+    };
+    const [fromModes, toModes] = await Promise.all([modes(from), modes(to)]);
+    if (!fromModes || !toModes) return false;
+    return after.names.every((name) => fromModes.get(name) === toModes.get(name));
   }
 
   /** The live mergeability of a PR; a failed read waits for the next tick rather than failing. */

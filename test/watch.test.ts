@@ -893,10 +893,19 @@ describe("plain merge first", () => {
 describe("review carry", () => {
   const reviewed = "a".repeat(40);
   const merged = "m".repeat(40);
-  const setup = (after: string) => {
+  const setup = (after: string, mergedMode = "100644") => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
+    const tree = (mode: string) => ({
+      truncated: false,
+      tree: [
+        { path: "src", mode: "040000", type: "tree" },
+        { path: "src/a.ts", mode, type: "blob" },
+      ],
+    });
     const gh = new FakeGitHub([], {
+      [`/repos/josh/fio/git/trees/${reviewed}`]: tree("100644"),
+      [`/repos/josh/fio/git/trees/${merged}`]: tree(mergedMode),
       [`/repos/josh/fio/commits/${merged}`]: { parents: [{ sha: reviewed }, { sha: "main1" }] },
       [`/repos/josh/fio/compare/main...${reviewed}`]: {
         files: [{ filename: "src/a.ts", patch: "@@ -1,2 +1,3 @@\n a\n+b\n c" }],
@@ -932,6 +941,14 @@ describe("review carry", () => {
       harness: "codex",
     });
     expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).not.toContain("review_pr");
+  });
+
+  it("asks for a new review when the merge changes a file's mode with the same patch", async () => {
+    const { jobs, w, r } = setup("@@ -10,2 +10,3 @@\n a\n+b\n c", "100755");
+    const touched = await w.tick(dash([r]), 1000);
+    expect(touched.map((x) => [x.action, x.status])).toEqual([["review_pr", "queued"]]);
+    expect(w.reviewOf("josh/fio", 8, merged)).toBeUndefined();
+    expect(jobs.list({ status: "queued" }).map((j) => j.input.action)).toEqual(["review_pr"]);
   });
 
   it("asks for a new review when the PR's own changes moved", async () => {
