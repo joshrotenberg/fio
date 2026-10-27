@@ -27,6 +27,11 @@ and repo state into jobs for workers.
   the action moves to `confirmed` before the write runs (`writes.ts`), so it runs once.
 - **Runs**: locally on the Mac today (`npm start`, `npm run worker`); a Sprite later with the
   same code. fio manages its own repo, so its backlog goes through the same loop.
+- **Repo profiles**: one per repo (`repoprofile.ts`), seeded and updated from job reports by
+  a cheap-tier learner (`agents/profile.ts`), with hot files counted from PR files and
+  conflict resolutions. Agent jobs get it ahead of their task at claim; capo turns get the
+  profile of each repo the message names; `get_repo_profile` reads it. Hand-written lines are
+  kept over learned ones, and every change is a revision.
 - **Research**: one document per question with revisions (`research.ts`), the current one in
   the records index, mirrored as Markdown under `data/outputs/research`. Research jobs that
   write revisions are planned; see [research.md](research.md).

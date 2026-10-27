@@ -16,6 +16,7 @@ capo=${FIO_CAPO_PROVIDER:-}
 watch=${FIO_WATCH_MINUTES:-}
 sprites=${FIO_SPRITE_WORKERS:-}
 summarize=${FIO_SUMMARIZE_EVERY:-}
+budget=${FIO_CONTEXT_BUDGET:-}
 deploy=${FIO_DEPLOY_SPRITE:-}
 
 log() { echo "install: $*"; }
@@ -56,6 +57,7 @@ env_list="PATH=$home/.local/bin:/.sprite/bin:/usr/local/bin:/usr/bin:/bin,FIO_DA
 [ -n "$watch" ] && env_list="$env_list,FIO_WATCH_MINUTES=$watch"
 [ -n "$sprites" ] && env_list="$env_list,FIO_SPRITE_WORKERS=$sprites"
 [ -n "$summarize" ] && env_list="$env_list,FIO_SUMMARIZE_EVERY=$summarize"
+[ -n "$budget" ] && env_list="$env_list,FIO_CONTEXT_BUDGET=$budget"
 [ -n "$deploy" ] && env_list="$env_list,FIO_DEPLOY_SPRITE=$deploy"
 
 start_service() {
