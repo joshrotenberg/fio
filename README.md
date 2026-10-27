@@ -54,6 +54,12 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
   In the watch loop a conflict queues `resolve_conflicts` instead of counting as a failed
   attempt, a moved head retires the merge proposal, and the GitHub status and message of a
   failed attempt show on the Watch card and in `list_work`.
+- Stale Needs you items retire on their own. Every watch tick, and a dashboard read at most
+  once a minute, looks up the issues and PRs behind open job questions, writes waiting for
+  confirmation, and failed writes in one GraphQL query. A question whose target closed gets
+  the answer `(closed)` or `(closed: merged)`; a waiting merge, mark ready, or close on a
+  closed target is dismissed, while a comment or label stays; a failed write is dismissed.
+  The server log names what each sweep retired, and the health line shows "N retired".
 - The dashboard's actions from the chat: confirm or dismiss a pending card by id ("yes, file
   it"; a card is never confirmed in the reply that proposed it), answer a job's attention item,
   cancel or retry a job (both behind a card; a retry may move to the other harness or another
@@ -431,7 +437,24 @@ labels. Issues without an area label use the target and repo limits. Approving a
 whose target has an active job, or whose area is held, keeps it proposed with the reason
 (`waiting: area/ui held by #9`) in the Watch panel; Go again once it is free. Each work row and the job it queues record which
 pass queued it (`timer`, `request`, `chat`, or `after job <id>`), shown in the Watch panel
-and In flight. Jobs run with a hermetic context:
+and In flight.
+
+Each repo has rules, stored in the `repo_settings` table and changed from the gear beside the
+repo in the Repos section (or `GET`/`PUT`/`DELETE /api/repos/:owner/:name/settings`, or
+`set_repo_setting` from the chat behind a card). Each step (implement, check, review, address
+review, fix checks, resolve conflicts, mark ready, merge) is act, ask, or off. A private repo
+acts on all of them by default, implementing only p1 issues sized small or medium unattended;
+a public repo asks on implement, address, fix, conflicts, and merge. Merge `auto` (the
+private default) turns on GitHub auto-merge when the repo allows it and its base branch
+requires status checks, and otherwise merges directly once checked and approved; fio's own
+repo always merges directly so the deploy follows. The merge method (the repo's allowed one,
+squash first), branch deletion, the harness for agent work, and the large diff threshold (800
+lines) are settings too. Contributor work, changes to CI, secrets, deploy or install files,
+changes to fio's own rules, a step that failed before, and releases ask whatever the settings
+say. A change applies on the next tick, which re-decides proposals it turns into acts or
+skips, and is logged in the Watch panel and as a record.
+
+Jobs run with a hermetic context:
 a rebuilt environment from a short allowlist (`FIO_JOB_*` variables pass through without the
 prefix), no user or local settings, only the repo's project settings (`FIO_CLAUDE_SETTINGS`).
 

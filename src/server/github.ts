@@ -456,14 +456,75 @@ export async function mergePull(
   gh: GitHub,
   p: { repo: string; number: number; sha?: string; prefer?: MergeMethod },
 ): Promise<{ merged: boolean; sha: string; method: MergeMethod }> {
-  const allowed = await allowedMergeMethods(gh, p.repo);
-  const prefer = p.prefer ?? "squash";
-  const method = allowed.includes(prefer) ? prefer : allowed[0];
-  if (!method) throw new GitHubError(`${p.repo} allows no merge method fio can use`);
+  const method = await pickMergeMethod(gh, p.repo, p.prefer);
   const merged = await gh.request<{ merged: boolean; sha: string }>(
     "PUT",
     `/repos/${p.repo}/pulls/${p.number}/merge`,
     { merge_method: method, ...(p.sha ? { sha: p.sha } : {}) },
   );
   return { merged: merged.merged, sha: merged.sha, method };
+}
+
+/** The preferred method when the repo allows it, else the first one it does allow. */
+export async function pickMergeMethod(
+  gh: GitHub,
+  repo: string,
+  prefer: MergeMethod = "squash",
+): Promise<MergeMethod> {
+  const allowed = await allowedMergeMethods(gh, repo);
+  const method = allowed.includes(prefer) ? prefer : allowed[0];
+  if (!method) throw new GitHubError(`${repo} allows no merge method fio can use`);
+  return method;
+}
+
+/**
+ * Whether GitHub can merge a PR into this branch on its own: the repo allows auto-merge and
+ * the branch requires status checks, by branch protection or a ruleset. A read that fails
+ * counts as no, so fio merges directly instead.
+ */
+export async function autoMergeAvailable(
+  gh: GitHub,
+  repo: string,
+  branch: string,
+): Promise<boolean> {
+  const r = await gh
+    .rest<{ allow_auto_merge?: boolean }>(`/repos/${repo}`)
+    .catch(() => ({}) as { allow_auto_merge?: boolean });
+  if (r.allow_auto_merge !== true) return false;
+  const ref = branch.split("/").map(encodeURIComponent).join("/");
+  const b = await gh
+    .rest<{
+      protection?: { required_status_checks?: { contexts?: string[]; checks?: unknown[] } };
+    }>(`/repos/${repo}/branches/${ref}`)
+    .catch(() => ({}) as { protection?: undefined });
+  const required = b.protection?.required_status_checks;
+  if ((required?.contexts?.length ?? 0) + (required?.checks?.length ?? 0) > 0) return true;
+  const rules = await gh
+    .rest<{ type: string }[]>(`/repos/${repo}/rules/branches/${ref}`)
+    .catch(() => [] as { type: string }[]);
+  return Array.isArray(rules) && rules.some((rule) => rule.type === "required_status_checks");
+}
+
+/**
+ * Turn on GitHub auto-merge for a PR, pinned to its head. GitHub refuses when the PR can
+ * already merge ("clean status"); `autoMergeRefusedAsClean` tells that apart, so the caller
+ * merges directly instead.
+ */
+export async function enableAutoMerge(
+  gh: GitHub,
+  p: { repo: string; number: number; sha: string; method: MergeMethod },
+): Promise<void> {
+  const [owner, name] = p.repo.split("/");
+  const found = await gh.graphql<{ repository: { pullRequest: { id: string } } }>(
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
+    { owner, name, number: p.number },
+  );
+  await gh.graphql(
+    "mutation($id: ID!, $method: PullRequestMergeMethod!, $sha: GitObjectID) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $sha }) { pullRequest { number } } }",
+    { id: found.repository.pullRequest.id, method: p.method.toUpperCase(), sha: p.sha },
+  );
+}
+
+export function autoMergeRefusedAsClean(e: unknown): boolean {
+  return e instanceof Error && /clean status|unstable status/i.test(e.message);
 }
