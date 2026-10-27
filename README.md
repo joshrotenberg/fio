@@ -23,6 +23,10 @@ See [docs/product.md](docs/product.md) for the differentiators and the open ques
 
 - The chat: one conversation in SQLite, streamed replies, tool activity shown inline, and a
   reply of several short paragraphs shown as one bubble per paragraph.
+- Failed chat turns show a compact error row with Retry. Retry resends the original text,
+  attachments, reply, and dashboard context. Consecutive identical failed attempts for the
+  same message collapse into one row with a count; partial replies stay visible. Error text
+  remains in the conversation for the capo on its next turn.
 - Replies: the Reply action on a bubble (on hover, always shown on touch) quotes that message
   as a small line above the new one, and the capo sees the quoted text with the reply.
 - Reactions: a thumbs up beside Reply on the last bubble of a capo reply, stored per message
