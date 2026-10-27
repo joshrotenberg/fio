@@ -90,8 +90,15 @@ export class JobStore {
   /** How long a job waits for a local worker before a Sprite may take it. */
   patienceMs = 120_000;
 
-  constructor(db: DatabaseSync, o: { freshMs?: number; patienceMs?: number } = {}) {
+  /** While true, no job is claimed: the global pause. Running jobs finish. */
+  private paused: () => boolean = () => false;
+
+  constructor(
+    db: DatabaseSync,
+    o: { freshMs?: number; patienceMs?: number; paused?: () => boolean } = {},
+  ) {
     this.db = db;
+    if (o.paused) this.paused = o.paused;
     if (o.freshMs) this.freshMs = o.freshMs;
     if (o.patienceMs !== undefined) this.patienceMs = o.patienceMs;
     this.db.exec(SCHEMA);
@@ -225,7 +232,12 @@ export class JobStore {
    */
   claim(workerId: string, w: WorkerClaim, now = Date.now()): Job | undefined {
     this.touchWorker(workerId, w, now);
-    if (w.updating || this.restartRequested(workerId) !== null || w.running >= w.max_jobs)
+    if (
+      this.paused() ||
+      w.updating ||
+      this.restartRequested(workerId) !== null ||
+      w.running >= w.max_jobs
+    )
       return undefined;
     const rows = this.db
       .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT 200")

@@ -2,12 +2,14 @@ import type { Attachment } from "../../shared/attachments.ts";
 import type { Changes } from "../../shared/changes.ts";
 import type { Job, JobEvent, WorkerInfo, WorkersView } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
+import type { ProposalContext } from "../../shared/proposals.ts";
 import type { Release } from "../../shared/releases.ts";
 import type {
   ChatEvent,
   ChatRequest,
   Dashboard,
   Message,
+  PauseInfo,
   Reaction,
   Status,
 } from "../../shared/schema.ts";
@@ -58,8 +60,11 @@ export type WatchView = {
     job_id: string | null;
     release?: Release;
     release_check?: string;
+    context?: ProposalContext;
     /** Why the last attempt did not land, with GitHub's status and message. */
     error: string | null;
+    /** Which pass recorded it: "timer", "request", "chat", or "after job <id>". */
+    pass?: string;
     updated_at: number;
   }[];
 };
@@ -167,6 +172,13 @@ export const api = {
     }>(`/api/actions/${id}/${what}`, { method: "POST" }),
   work: (id: string, what: "approve" | "dismiss") =>
     req<unknown>(`/api/work/${id}/${what}`, { method: "POST" }),
+  pause: (o: { hours?: number; reason?: string } = {}) =>
+    req<PauseInfo>("/api/pause", {
+      method: "POST",
+      body: JSON.stringify({ ...o, by: "dashboard" }),
+    }),
+  resume: () =>
+    req<PauseInfo>("/api/resume", { method: "POST", body: JSON.stringify({ by: "dashboard" }) }),
 };
 
 /** Send one message, optionally a reply, and receive the turn's events until done. */

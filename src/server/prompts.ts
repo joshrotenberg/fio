@@ -1,3 +1,4 @@
+import type { ProposalContext } from "../shared/proposals.ts";
 import { type Release, releaseText } from "../shared/releases.ts";
 import type { Build, Dashboard } from "../shared/schema.ts";
 import { renderBuild } from "./build.ts";
@@ -8,7 +9,15 @@ export type SelfContext = {
   kinds: string[];
   harnesses: string[];
   failed: { id: string; kind: string; project: string; error: string; when: string }[];
-  proposals: { id: string; action: string; repo: string; number: number; reason: string }[];
+  proposals: {
+    id: string;
+    action: string;
+    repo: string;
+    number: number;
+    reason: string;
+    title?: string;
+    context?: ProposalContext;
+  }[];
   /** The commit this capo runs and when it was deployed. */
   build?: Build | null;
 };
@@ -26,6 +35,8 @@ export function capoSystem(o: {
   tools: boolean;
   self?: SelfContext;
   memory?: Memory;
+  /** Profiles of the repos the person's message names, each from `profileBlock`. */
+  profiles?: string[];
 }): string {
   const lines = [
     "You are fio, a personal development agent for one person: a software developer who",
@@ -42,13 +53,14 @@ export function capoSystem(o: {
     "the app shows each paragraph as its own bubble. Keep a list or a code block in one piece.",
     "",
     o.tools
-      ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request, and add_repo and remove_repo for the list of repos below) only propose: each shows the person a card, and nothing changes until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change. cancel_job and retry_job propose cards the same way. When the person says yes or no to a card in a later message, confirm_action or dismiss_action acts on it by id; never confirm a card you proposed in the same reply. answer_attention answers a job's question, approval, or choice, and approve_work and dismiss_work act on watch proposals, only with the person's own answer. run_watch is a dry plan unless asked to run a tick; health, list_workers, job_events, and usage report on fio itself."
+      ? "You have GitHub tools. Reads run on their own; use them when the question is about live repo state, not for general questions. Writes (propose_issue, comment_on_issue, set_labels, close_issue, create_pull_request, merge_pull_request, and add_repo and remove_repo for the list of repos below) only propose: each shows the person a card, and nothing changes until they confirm it. Propose a write only when asked or when it clearly follows from the request, one card per change. cancel_job and retry_job propose cards the same way. start_research starts a research job on a question or a follow-up on a research document, and its write-up becomes the document's next revision; a write-up or a read starts at once, a prototype or a budget above the default proposes a card. When the person says yes or no to a card in a later message, confirm_action or dismiss_action acts on it by id; never confirm a card you proposed in the same reply. answer_attention answers a job's question, approval, or choice, and approve_work and dismiss_work act on watch proposals, only with the person's own answer. run_watch is a dry plan unless asked to run a tick; health, list_workers, job_events, and usage report on fio itself. get_repo_profile reads what fio has learned about a repo: its commands, conventions, hot files, gotchas, and toolchain."
       : "You have no tools on this transport, only the status snapshot below. Answer from it, and say when a question needs more than the snapshot. You cannot write to GitHub yet: when asked to comment, label, open, or merge, draft the text instead.",
     "",
     `Repositories fio manages: ${o.repos.join(", ") || "(none configured)"}.`,
     "",
     renderDashboard(o.dashboard),
   ];
+  for (const p of o.profiles ?? []) lines.push("", p);
   if (o.self) lines.push("", renderSelf(o.self));
   if (o.memory) lines.push("", renderMemory(o.memory));
   return lines.join("\n");
@@ -92,9 +104,14 @@ export function renderSelf(s: SelfContext): string {
       out.push(`- ${f.when} ${f.kind} on ${f.project} (${f.id.slice(0, 8)}): ${f.error}`);
   }
   if (s.proposals.length) {
-    out.push("", "Proposals waiting in the Watch panel (approve_work or dismiss_work by id):");
+    out.push(
+      "",
+      "Proposals waiting in the Watch panel (approve_work or dismiss_work by id; list_work for full evidence and choice effects):",
+    );
     for (const p of s.proposals)
-      out.push(`- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.reason}`);
+      out.push(
+        `- ${p.id.slice(0, 8)} ${p.action} ${p.repo}#${p.number}: ${p.title ?? ""}\n${p.context ? [p.context.summary, p.context.waiting, p.context.recommendation ? `Recommendation: ${p.context.recommendation.text}` : ""].filter(Boolean).join("\n") : p.reason}`,
+      );
   }
   return out.join("\n");
 }

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { JOB_EVENT_TYPES, JobInput, Profile } from "../shared/jobs.ts";
-import { ResearchName, ResearchStatus } from "../shared/research.ts";
+import {
+  DEFAULT_RESEARCH_BUDGET,
+  ResearchName,
+  ResearchStatus,
+  StartResearch,
+} from "../shared/research.ts";
 import {
   type Action,
   type ActionKind,
@@ -15,14 +20,22 @@ import {
   RetryJob,
   SetLabels,
 } from "./actions.ts";
+import {
+  activeResearchJob,
+  describeResearch,
+  needsConfirmation,
+  startResearch,
+} from "./agents/research.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { HealthCheck } from "./health.ts";
 import type { JobStore } from "./jobs.ts";
 import { classify, type PullRow } from "./mergeable.ts";
+import type { Pause } from "./pause.ts";
 import { PROFILES } from "./profiles.ts";
 import type { ToolSpec } from "./providers/types.ts";
 import { RECORD_KINDS, type RecordStore } from "./records.ts";
+import type { RepoProfiles } from "./repoprofile.ts";
 import type { RepoList } from "./repos.ts";
 import type { ResearchStore } from "./research.ts";
 import type { Watch } from "./watch.ts";
@@ -962,7 +975,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
       z.object({ dry: z.boolean().default(true) }),
       async ({ dry }) => {
         const d = await dashboard.get(true);
-        const touched = dry ? [] : await watch.tick(d);
+        const touched = dry ? [] : await watch.tick(d, Date.now(), "chat");
         const candidates = dry ? watch.preview(d) : (watch.last?.candidates ?? []);
         return {
           dry,
@@ -988,7 +1001,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "list_work",
-      "What the watch loop proposed, queued, or skipped lately, with reasons. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
+      "What the watch loop proposed, queued, or skipped lately, with reasons. Context contains the target facts, current-head verdicts, recommendation, related items, and what approval and dismissal do. Open proposals always come first and in full. error is why the last attempt did not land, with GitHub's status and message.",
       z.object({ limit: z.number().int().min(1).max(50).default(20) }),
       async ({ limit }) =>
         [...watch.proposals(), ...watch.list(limit).filter((w) => w.status !== "proposed")].map(
@@ -1000,7 +1013,9 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
             number: w.number,
             title: w.title,
             rule: w.rule,
-            reason: w.reason,
+            reason: w.status === "proposed" ? (w.context?.waiting ?? w.reason) : w.reason,
+            context: w.context,
+            url: w.url,
             job_id: w.job_id,
             error: w.error,
           }),
@@ -1008,7 +1023,7 @@ export function watchTools(watch: Watch, dashboard: DashboardCache): Tool[] {
     ),
     tool(
       "approve_work",
-      "Approve a proposal from the watch loop by id (a prefix is enough): queues the job on the chosen harness.",
+      "Approve a proposal from the watch loop by id (a prefix is enough): merges or marks ready immediately, or queues the job described by context.approve.",
       z.object({ id: z.string() }),
       async ({ id }) => {
         const full = watch.findProposal(id);
@@ -1139,6 +1154,42 @@ export function recordTools(records: RecordStore, research: ResearchStore): Tool
 }
 
 /** Research documents: one per question, with a status, links, and revisions. */
+/** Repo profiles (#133): what jobs in a repo get ahead of their task. */
+export function profileTools(profiles: RepoProfiles, seed: (repo: string) => boolean): Tool[] {
+  return [
+    tool(
+      "get_repo_profile",
+      "What fio has learned about a repo, as every job there reads it: commands, conventions, hot files, gotchas, and toolchain, with recent revisions and the job each came from. A repo with no profile yet has a seed queued.",
+      z.object({
+        repo: Repo,
+        revisions: z.number().int().min(0).max(20).default(5),
+      }),
+      async ({ repo, revisions }) => {
+        const queued = !profiles.seeded(repo) && seed(repo);
+        const p = profiles.get(repo);
+        if (!p)
+          return {
+            repo,
+            profile: null,
+            note: queued
+              ? "no profile yet; a seed is queued"
+              : "no profile yet, and no new seed queued (not a managed repo, or one was queued within the hour)",
+          };
+        return {
+          ...p,
+          ...(queued ? { note: "the baseline seed is queued" } : {}),
+          revisions: profiles.revisions(repo, revisions).map(({ n, source, job_id, at }) => ({
+            n,
+            source,
+            job_id,
+            at: new Date(at).toISOString(),
+          })),
+        };
+      },
+    ),
+  ];
+}
+
 export function researchTools(research: ResearchStore): Tool[] {
   const brief = (d: ReturnType<ResearchStore["list"]>[number]) => ({
     name: d.name,
@@ -1210,6 +1261,55 @@ export function researchTools(research: ResearchStore): Tool[] {
   ];
 }
 
+/**
+ * Starting research. A write-up or a read within the default budget is queued at once, like
+ * a note; a prototype or a bigger budget only records a proposal, confirmed in the chat.
+ */
+export function startResearchTool(
+  research: ResearchStore,
+  jobs: JobStore,
+  actions: ActionStore,
+  onProposal: (id: string) => void,
+): Tool {
+  return tool(
+    "start_research",
+    `Start a research job: a new question, a follow_up on a research document by name, or a name alone to run its question again. The write-up becomes the document's next revision when the job finishes. Modes: write-up (a subagent, from what fio knows; the default), read (an agent reads a repo, no edits), prototype (an agent tries things in a scratch worktree). write-up and read within the default budget (${DEFAULT_RESEARCH_BUDGET.minutes} minutes, ${DEFAULT_RESEARCH_BUDGET.tokens} tokens) start at once; a prototype or a bigger budget proposes a card, and nothing runs until the person confirms it. A research job never pushes or writes to GitHub. sprites is refused for now.`,
+    StartResearch,
+    async (input) => {
+      if (input.sprites) throw new Error("research jobs cannot create Sprites yet");
+      const why = needsConfirmation(input);
+      if (!why) {
+        const { job, document } = startResearch({ research, jobs }, input);
+        return {
+          job: job.id,
+          kind: job.kind,
+          research: document.name,
+          mode: input.mode,
+          status: job.status,
+        };
+      }
+      // Check now what confirming would check, so a card is never proposed that cannot run.
+      if (input.question && input.name && research.get(input.name))
+        throw new Error(`research ${input.name} exists; ask a follow_up on it instead`);
+      if (!input.question && !research.get(input.name ?? ""))
+        throw new Error(`no research ${input.name}`);
+      const active = input.name ? activeResearchJob(jobs, input.name) : undefined;
+      if (active)
+        throw new Error(
+          `job ${active.id.slice(0, 8)} is already ${active.status} on ${input.name}`,
+        );
+      const a = actions.propose("start_research", input, `${describeResearch(input)} (${why})`);
+      onProposal(a.id);
+      return {
+        proposed: a.id,
+        status: "awaiting confirmation",
+        why,
+        note: "Nothing runs until the person confirms the card in the chat. Say in your text what you proposed and why.",
+      };
+    },
+  );
+}
+
 /** Local vocabulary changes are reversible, like editing a note. */
 export function tagTools(tags: import("./tags.ts").TagStore): Tool[] {
   const Name = z.string().trim().min(1).max(200);
@@ -1278,6 +1378,40 @@ export function tagTools(tags: import("./tags.ts").TagStore): Tool[] {
         tags.relate(from, to, relation);
         return { ok: true };
       },
+    ),
+  ];
+}
+
+/**
+ * The global pause from the chat: "pause fio for two hours". Pausing and resuming are
+ * reversible and stop no running job, so they act at once rather than proposing a card.
+ */
+export function pauseTools(pause: Pause): Tool[] {
+  return [
+    tool(
+      "pause_fio",
+      "Pause all of fio's automatic work: watch passes stop queuing jobs and workers stop claiming; running jobs finish, the chat keeps working, and confirmed writes still run. Optionally for a number of hours, after which it resumes on its own, and with a reason the dashboard shows.",
+      z.object({
+        hours: z
+          .number()
+          .positive()
+          .max(168)
+          .optional()
+          .describe("Resume on its own after this many hours; omit to pause until resumed."),
+        reason: z.string().max(200).optional(),
+      }),
+      async ({ hours, reason }) =>
+        pause.pause({
+          until: hours ? Date.now() + hours * 3_600_000 : null,
+          reason: reason ?? "",
+          by: "capo",
+        }),
+    ),
+    tool(
+      "resume_fio",
+      "Resume fio's automatic work after a pause: watch passes and claims start again at once.",
+      z.object({}),
+      async () => pause.resume("capo"),
     ),
   ];
 }

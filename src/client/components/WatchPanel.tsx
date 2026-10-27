@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { proposalGuidance } from "../../shared/proposals.ts";
 import { api, type WatchView } from "../lib/api.ts";
 import { relativeTime } from "./Panels.tsx";
+import { ProposalDetails } from "./ProposalDetails.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips } from "./Tags.tsx";
 
@@ -44,7 +46,10 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             {w.title}
           </p>
           <TagChips tags={w.tags} />
-          <p className="text-muted">asks because: {w.reason}</p>
+          <p className="text-muted">
+            {w.context?.waiting ?? proposalGuidance(w.action, w.rule, w.reason).waiting}
+          </p>
+          <ProposalDetails work={w} />
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
@@ -56,9 +61,9 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
                 busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
               }
               onClick={() => void act(w.id, "approve")}
-              className="rounded-full bg-accent px-2 py-0.5 text-white disabled:opacity-50"
+              className={`rounded-full px-2 py-0.5 disabled:opacity-50 ${w.context?.recommendation?.choice === "approve" ? "bg-accent text-white" : "border border-line bg-card"}`}
             >
-              go
+              Approve
             </button>
             <button
               type="button"
@@ -66,7 +71,7 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
               onClick={() => void act(w.id, "dismiss")}
               className="rounded-full border border-line bg-card px-2 py-0.5 disabled:opacity-50"
             >
-              not now
+              Dismiss
             </button>
           </div>
         </div>
@@ -87,6 +92,11 @@ export function WatchPanel({ view, onChange }: { view: WatchView; onChange: () =
             </a>
           </div>
           <TagChips tags={w.tags} />
+          {w.pass && (
+            <p className="pl-18 text-muted">
+              {w.pass.startsWith("after") ? w.pass : `by ${w.pass}`}
+            </p>
+          )}
           {w.error && <p className="pl-18 text-muted">last attempt: {w.error}</p>}
         </div>
       ))}

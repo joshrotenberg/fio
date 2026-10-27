@@ -4,7 +4,8 @@
 #   scripts/deploy.sh SPRITE_NAME
 #
 # Needs the sprite CLI, signed in. FIO_REPOS, FIO_CAPO_PROVIDER, FIO_WATCH_MINUTES,
-# FIO_SPRITE_WORKERS, FIO_SUMMARIZE_EVERY and FIO_DEPLOY_SPRITE pass through to the service. With
+# FIO_SPRITE_WORKERS, FIO_SUMMARIZE_EVERY, FIO_CONTEXT_BUDGET and FIO_DEPLOY_SPRITE pass through
+# to the service. With
 # FIO_PUSH_GH_TOKEN=1, this machine's `gh auth token` is placed in ~/data/github.token on the
 # Sprite (the dashboard and the watch loop need one). The app token comes back to ./fio.token.
 # The build carries build.json: the commit, when it was packed, and FIO_DEPLOY_PR when a merge
@@ -36,7 +37,8 @@ fi
 sprite exec -s "$sprite_name" --no-stdin "${files[@]}" \
   -- env FIO_REPOS="${FIO_REPOS:-}" FIO_CAPO_PROVIDER="${FIO_CAPO_PROVIDER:-}" \
   FIO_WATCH_MINUTES="${FIO_WATCH_MINUTES:-}" FIO_SPRITE_WORKERS="${FIO_SPRITE_WORKERS:-}" \
-  FIO_SUMMARIZE_EVERY="${FIO_SUMMARIZE_EVERY:-}" FIO_DEPLOY_SPRITE="${FIO_DEPLOY_SPRITE:-}" \
+  FIO_SUMMARIZE_EVERY="${FIO_SUMMARIZE_EVERY:-}" FIO_CONTEXT_BUDGET="${FIO_CONTEXT_BUDGET:-}" \
+  FIO_DEPLOY_SPRITE="${FIO_DEPLOY_SPRITE:-}" \
   bash /home/sprite/install.sh
 
 # The app token, for the bb tasks (TARGET=sprite) and for a worker pointed at this capo.

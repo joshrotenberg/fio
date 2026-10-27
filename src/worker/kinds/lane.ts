@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { JobReport } from "../../shared/jobs.ts";
+import { JobReport, type JobReportInput } from "../../shared/jobs.ts";
 import { hermeticEnv } from "./claude-code.ts";
 import { codexEvent, hermeticCodexHome } from "./codex.ts";
 import type { JobKind, KindContext } from "./types.ts";
@@ -67,11 +67,17 @@ export const limitsFrom = (env: NodeJS.ProcessEnv = process.env): Limits => ({
   idleMs: Number(env.FIO_LANE_IDLE_MINUTES ?? 120) * 60_000,
 });
 
-/** Why the session should roll before the next batch, or null to keep it. */
+/**
+ * Why the session should roll before the next batch, or null to keep it. The token budget
+ * applies to Claude only: Claude's figure is the context after the last call, while Codex
+ * reports usage per turn summed over its model calls, which measures work done rather than
+ * context size, so a Codex session rolls on items, idle time and failure.
+ */
 export function rollReason(s: LaneState, now: number, l: Limits): string | null {
   if (!s.session) return null;
   if (s.failed) return "the last batch failed";
-  if (s.context_tokens >= l.tokens) return `context ${s.context_tokens} tokens`;
+  if (s.harness === "claude-code" && s.context_tokens >= l.tokens)
+    return `context ${s.context_tokens} tokens`;
   if (s.items >= l.items) return `${s.items} items done`;
   if (now - s.last_at >= l.idleMs) return `idle ${Math.round((now - s.last_at) / 60_000)} min`;
   return null;
@@ -209,6 +215,7 @@ export const claudeDriver: Driver = async (t) => {
             input_tokens: e.usage.input_tokens ?? 0,
             output_tokens: e.usage.output_tokens ?? 0,
             cache_read_input_tokens: e.usage.cache_read_input_tokens ?? 0,
+            cache_creation_input_tokens: e.usage.cache_creation_input_tokens ?? 0,
           },
         });
     }
@@ -316,7 +323,7 @@ export const PROFILE_PROMPT = [
 ].join(" ");
 
 /** The batch's reports as one job report, the plan first. */
-export function joinReports(b: BatchReport): z.infer<typeof JobReport> {
+export function joinReports(b: BatchReport): JobReportInput {
   const lines = (pick: (r: BatchReport["items"][number]) => string) =>
     b.items
       .map((r) => [r, pick(r).trim()] as const)

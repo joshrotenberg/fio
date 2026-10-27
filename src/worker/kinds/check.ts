@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import type { JobReport } from "../../shared/jobs.ts";
+import type { JobReportInput } from "../../shared/jobs.ts";
 import { hermeticEnv } from "./claude-code.ts";
 import { type JobKind, type KindContext, tail } from "./types.ts";
 
@@ -86,7 +86,7 @@ export const check: JobKind = {
     const p = Input.safeParse(input);
     return p.success ? { repos: [p.data.repo] } : {};
   },
-  async run(raw, ctx): Promise<JobReport> {
+  async run(raw, ctx): Promise<JobReportInput> {
     const input = Input.parse(raw);
     const cwd = ctx.repoPath(input.repo);
     const lines: string[] = [];

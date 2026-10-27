@@ -12,6 +12,7 @@ import {
 import type { Changes } from "../../shared/changes.ts";
 import type { Job } from "../../shared/jobs.ts";
 import type { Outputs } from "../../shared/outputs.ts";
+import { proposalGuidance } from "../../shared/proposals.ts";
 import type { Dashboard, ItemContext, Status } from "../../shared/schema.ts";
 import type { TagView } from "../../shared/tags.ts";
 import { answerOptions } from "../lib/answers.ts";
@@ -27,7 +28,9 @@ import {
 } from "../lib/failures.ts";
 import { proposalBody } from "./Chat.tsx";
 import { ChatAbout } from "./ChatAbout.tsx";
-import { ActivityPanels, EnvironmentPanels, Repos, relativeTime } from "./Panels.tsx";
+import { ActivityPanels, EnvironmentPanels, formatTokens, Repos, relativeTime } from "./Panels.tsx";
+import { PauseBanner } from "./PauseControl.tsx";
+import { ProposalDetails } from "./ProposalDetails.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
@@ -118,6 +121,7 @@ export function Home({
   return (
     <TagNavigation value={{ selected, select }}>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-4">
+        <PauseBanner pause={status?.pause} onChange={onChange} />
         <HealthLine
           status={status}
           actions={actions}
@@ -515,6 +519,7 @@ function HealthLine({
   const failed = failedJobs(jobs).length + failedWrites(actions).length;
   const tick = watch?.last ? relativeTime(watch.last.at) : "no tick yet";
   const parts: { text: string; ok: boolean; kind?: Kind }[] = [
+    ...(status.pause?.paused ? [{ text: "paused", ok: false }] : []),
     { text: status.capo.model, ok: true },
     {
       text: `tick ${tick}`,
@@ -526,6 +531,10 @@ function HealthLine({
     },
     { text: `${running.length} running, ${queued} queued`, ok: true, kind: "flight" },
     { text: `${failed} failed today`, ok: failed === 0, kind: "failures" },
+    {
+      text: `context ${formatTokens(status.context_tokens)} of ${formatTokens(status.context_budget)}`,
+      ok: true,
+    },
   ];
   return (
     <div className="flex flex-col gap-1">
@@ -819,9 +828,10 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
               <span className="text-ink/80">{w.title}</span>
             </>
           }
-          detail={`${askReason(w.reason)}${w.error ? `; last attempt: ${errorMessage(w.error)}` : ""}`}
+          detail={`${w.context?.waiting ?? proposalGuidance(w.action, w.rule, w.reason).waiting}${w.error ? `; last attempt: ${errorMessage(w.error)}` : ""}`}
           history={history.map((h) => h.line)}
         >
+          <ProposalDetails work={w} />
           {w.release && (
             <ReleaseDetails release={w.release} repo={w.repo} check={w.release_check} />
           )}
@@ -831,20 +841,20 @@ function buildNeeds(jobs: JobsView | null, watch: WatchView | null, actions: Act
             </p>
           )}
           <Button
-            primary
+            primary={w.context?.recommendation?.choice === "approve"}
             disabled={
               ui.busy === w.id || Boolean(w.action === "merge_pr" && w.release?.pending.length)
             }
             onClick={() => void ui.run(w.id, () => api.work(w.id, "approve"))}
           >
-            Go
+            Approve
           </Button>
           <Button
             disabled={ui.busy === w.id}
             end
             onClick={() => void ui.run(w.id, () => api.work(w.id, "dismiss"))}
           >
-            Not now
+            Dismiss
           </Button>
         </Item>
       ),
@@ -1180,6 +1190,12 @@ const STEP_NEXT: Record<string, string> = {
   merge_pr: "ready to merge",
 };
 
+/** Which watch pass queued a job, as a suffix: ", by timer" or ", after job abc12345". */
+const passOf = (j: { input: Record<string, unknown> }) => {
+  const pass = typeof j.input.pass === "string" ? j.input.pass : "";
+  return !pass ? "" : pass.startsWith("after") ? `, ${pass}` : `, by ${pass}`;
+};
+
 /** Open PRs with their step in the lifecycle, then jobs running and queued. */
 function InFlight({
   dashboard,
@@ -1201,7 +1217,7 @@ function InFlight({
   const step = (repo: string, number: number): [string, "now" | "you" | "next" | "idle"] => {
     const job = active.find((j) => j.project === repo && Number(j.input.number) === number);
     if (job) {
-      const verb = STEP_NOW[String(job.input.action)] ?? job.kind;
+      const verb = `${STEP_NOW[String(job.input.action)] ?? job.kind}${passOf(job)}`;
       return job.status === "running" ? [verb, "now"] : [`queued: ${verb}`, "next"];
     }
     const c = watch?.last?.candidates.find(
@@ -1260,6 +1276,7 @@ function InFlight({
           </span>
           <span className="ml-auto shrink-0 text-xs text-muted">
             {j.status} {relativeTime(j.claimed_at ?? j.created_at)}
+            {passOf(j)}
           </span>
         </div>
       ))}
@@ -1479,15 +1496,6 @@ function Lead({ text, repo }: { text: string; repo: string }) {
 /** "Merge joshrotenberg/adrs#399: ..." as "Merge #399: ...", since the repo chip says which. */
 function shortSummary(summary: string): string {
   return summary.replace(/ [\w.-]+\/[\w.-]+#/, " #");
-}
-
-/** Why a proposal asks, in a few words. */
-export function askReason(reason: string): string {
-  const failed = reason.match(/^(\d+) earlier attempt\(s\) failed$/);
-  if (failed) return `Asking: failed ${failed[1]} time${failed[1] === "1" ? "" : "s"}`;
-  if (/^not labell?ed p1 with a small or medium size$/.test(reason))
-    return "Asking: not p1, or size not S/M";
-  return `Asking: ${reason}`;
 }
 
 function Muted({ children }: { children: ReactNode }) {

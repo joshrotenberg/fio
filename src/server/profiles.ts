@@ -16,7 +16,9 @@ export const PROFILES: Record<string, Profile> = {
   merge_pr: { tier: "cheap", effort: "low" },
   subagent: { tier: "mid", effort: "medium" },
   tag_topics: { tier: "cheap", effort: "low" },
+  repo_profile: { tier: "cheap", effort: "low" },
   self_review: { tier: "mid", effort: "medium" },
+  research: { tier: "mid", effort: "medium" },
   default: { tier: "mid", effort: "medium" },
 };
 

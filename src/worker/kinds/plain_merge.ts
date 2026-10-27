@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { JobReport } from "../../shared/jobs.ts";
+import type { JobReportInput } from "../../shared/jobs.ts";
 import { checkCommand, sh } from "./check.ts";
 import { type JobKind, tail } from "./types.ts";
 
@@ -14,7 +14,9 @@ const Input = z.object({
   timeout_s: z.number().int().min(1).max(7200).default(1800),
 });
 
-const report = (done: string, o: Partial<JobReport> = {}): JobReport => ({
+type MergeReport = JobReportInput & { done: string };
+
+const report = (done: string, o: Partial<MergeReport> = {}): MergeReport => ({
   done,
   next: "",
   blockers: "",
@@ -32,13 +34,13 @@ const report = (done: string, o: Partial<JobReport> = {}): JobReport => ({
  * `MERGE: fail` (the check failed after a clean merge, or there was nothing to merge), or
  * `MERGE: moved` (the branch moved while the job ran).
  */
-export const plainMerge: JobKind = {
+export const plainMerge = {
   name: "plain_merge",
   needs: (input) => {
     const p = Input.safeParse(input);
     return p.success ? { repos: [p.data.repo] } : {};
   },
-  async run(raw, ctx): Promise<JobReport> {
+  async run(raw, ctx): Promise<MergeReport> {
     const input = Input.parse(raw);
     const cwd = ctx.repoPath(input.repo);
     const lines: string[] = [];
@@ -122,4 +124,4 @@ export const plainMerge: JobKind = {
       { snippet: `merged ${input.base} into ${input.branch} at ${sha.slice(0, 7)}` },
     );
   },
-};
+} satisfies JobKind;
