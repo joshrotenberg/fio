@@ -9,6 +9,13 @@ const Input = z.object({
   system: z.string().optional(),
   /** Provider id from the registry; the capo's default when absent. */
   provider: z.string().optional(),
+  /** A research job's document name: the write-up comes back in `document`. */
+  research: z.string().optional(),
+});
+
+/** A research job's report: the write-up is required, so the model cannot leave it out. */
+const ResearchReport = JobReport.extend({
+  document: z.string().describe("The write-up, as Markdown."),
 });
 
 const SYSTEM =
@@ -25,10 +32,13 @@ export const subagent: JobKind = {
     const model = modelFor(base.id, profileOf(raw as Record<string, unknown>));
     const provider = model ? providers.withModel(base.id, model) : base;
     ctx.emit({ type: "status", text: `${provider.id}/${provider.model}`, data: {} });
-    const { data, usage } = await provider.json(
-      { system: input.system ?? SYSTEM, prompt: input.prompt, signal: ctx.signal },
-      JobReport,
-    );
+    const req = { system: input.system ?? SYSTEM, prompt: input.prompt, signal: ctx.signal };
+    const { data, usage } = input.research
+      ? await provider.json(
+          { ...req, system: `${req.system} This is research: the write-up goes in document.` },
+          ResearchReport,
+        )
+      : await provider.json(req, JobReport);
     ctx.emit({
       type: "usage",
       text: "",

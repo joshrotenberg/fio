@@ -306,7 +306,17 @@ the capo's tools; `GET /api/research` (with `status`, `project`, and `q`) and
 `data/outputs/research/<name>.md` (a header with the question, status, links, and revision
 list, then the current text) and `data/outputs/research/<name>/<n>.md` per revision. Research
 records written before documents existed become documents with one revision each on startup.
-The research job, the Home view, and promotion are not built yet.
+
+`start_research` runs a research job: a new question, a `follow_up` on a document by name, or
+a name alone to run its question again. Mode `write-up` runs on a subagent, `read` and
+`prototype` on claude-code or codex in a worktree of `repo`; the profile is `research` (mid at
+medium) unless the input overrides it. The job's write-up becomes the document's next
+revision when it finishes, and its PRs join the links; a job that ends without one leaves the
+document as it was. A write-up or a read within the default budget (30 minutes, 500000 tokens)
+starts at once; a prototype or a bigger budget proposes a card and is queued on Confirm. The
+worker stops a job at its budget's minutes; the token figure is given to the agent as a limit,
+not metered. A research job never pushes, and `sprites: true` is refused until throwaway
+Sprites exist. The Home view and promotion are not built yet.
 
 Tags share one vocabulary across records, conversation messages, jobs, watch work and proposals,
 pending actions, and mirrored GitHub issues and PRs. Existing rows are indexed on startup once;

@@ -853,7 +853,7 @@ function ActivityLine({
 
 /** The text a proposal would publish (issue, PR, or comment body), clipped for a card. */
 export function proposalBody(input: Record<string, unknown>): string {
-  const text = input.body ?? input.comment;
+  const text = input.body ?? input.comment ?? input.follow_up ?? input.question;
   return typeof text === "string" ? text.slice(0, 600) : "";
 }
 

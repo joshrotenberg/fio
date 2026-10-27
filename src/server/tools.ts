@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { JOB_EVENT_TYPES, JobInput, Profile } from "../shared/jobs.ts";
-import { ResearchName, ResearchStatus } from "../shared/research.ts";
+import {
+  DEFAULT_RESEARCH_BUDGET,
+  ResearchName,
+  ResearchStatus,
+  StartResearch,
+} from "../shared/research.ts";
 import {
   type Action,
   type ActionKind,
@@ -15,6 +20,12 @@ import {
   RetryJob,
   SetLabels,
 } from "./actions.ts";
+import {
+  activeResearchJob,
+  describeResearch,
+  needsConfirmation,
+  startResearch,
+} from "./agents/research.ts";
 import type { DashboardCache, GitHub } from "./github.ts";
 import { chooseHarness, HARNESSES, type Harness, monthStart } from "./harness.ts";
 import type { HealthCheck } from "./health.ts";
@@ -1248,6 +1259,55 @@ export function researchTools(research: ResearchStore): Tool[] {
       async ({ name, links }) => brief(research.link(name, links)),
     ),
   ];
+}
+
+/**
+ * Starting research. A write-up or a read within the default budget is queued at once, like
+ * a note; a prototype or a bigger budget only records a proposal, confirmed in the chat.
+ */
+export function startResearchTool(
+  research: ResearchStore,
+  jobs: JobStore,
+  actions: ActionStore,
+  onProposal: (id: string) => void,
+): Tool {
+  return tool(
+    "start_research",
+    `Start a research job: a new question, a follow_up on a research document by name, or a name alone to run its question again. The write-up becomes the document's next revision when the job finishes. Modes: write-up (a subagent, from what fio knows; the default), read (an agent reads a repo, no edits), prototype (an agent tries things in a scratch worktree). write-up and read within the default budget (${DEFAULT_RESEARCH_BUDGET.minutes} minutes, ${DEFAULT_RESEARCH_BUDGET.tokens} tokens) start at once; a prototype or a bigger budget proposes a card, and nothing runs until the person confirms it. A research job never pushes or writes to GitHub. sprites is refused for now.`,
+    StartResearch,
+    async (input) => {
+      if (input.sprites) throw new Error("research jobs cannot create Sprites yet");
+      const why = needsConfirmation(input);
+      if (!why) {
+        const { job, document } = startResearch({ research, jobs }, input);
+        return {
+          job: job.id,
+          kind: job.kind,
+          research: document.name,
+          mode: input.mode,
+          status: job.status,
+        };
+      }
+      // Check now what confirming would check, so a card is never proposed that cannot run.
+      if (input.question && input.name && research.get(input.name))
+        throw new Error(`research ${input.name} exists; ask a follow_up on it instead`);
+      if (!input.question && !research.get(input.name ?? ""))
+        throw new Error(`no research ${input.name}`);
+      const active = input.name ? activeResearchJob(jobs, input.name) : undefined;
+      if (active)
+        throw new Error(
+          `job ${active.id.slice(0, 8)} is already ${active.status} on ${input.name}`,
+        );
+      const a = actions.propose("start_research", input, `${describeResearch(input)} (${why})`);
+      onProposal(a.id);
+      return {
+        proposed: a.id,
+        status: "awaiting confirmation",
+        why,
+        note: "Nothing runs until the person confirms the card in the chat. Say in your text what you proposed and why.",
+      };
+    },
+  );
 }
 
 /** Local vocabulary changes are reversible, like editing a note. */

@@ -33,5 +33,6 @@ and repo state into jobs for workers.
   profile of each repo the message names; `get_repo_profile` reads it. Hand-written lines are
   kept over learned ones, and every change is a revision.
 - **Research**: one document per question with revisions (`research.ts`), the current one in
-  the records index, mirrored as Markdown under `data/outputs/research`. Research jobs that
-  write revisions are planned; see [research.md](research.md).
+  the records index, mirrored as Markdown under `data/outputs/research`. Research jobs
+  (`agents/research.ts`) run on the subagent and agent kinds and add their write-up as the next
+  revision; see [research.md](research.md).

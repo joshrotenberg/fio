@@ -63,13 +63,13 @@ describe("check kind", () => {
       repoPath: () => join(wt, "w"),
     };
     const pass = await check.run({ repo: "x/y", branch: "main", sha, command: "echo fine" }, ctx);
-    expect(pass.done.split("\n")[0]).toBe("CHECKS: pass");
+    expect(pass.done?.split("\n")[0]).toBe("CHECKS: pass");
     expect(events).toContain("fine");
     const fail = await check.run(
       { repo: "x/y", branch: "main", sha, command: "echo boom && exit 3" },
       ctx,
     );
-    expect(fail.done.split("\n")[0]).toBe("CHECKS: fail");
+    expect(fail.done?.split("\n")[0]).toBe("CHECKS: fail");
     expect(fail.blockers).toContain("boom");
     await expect(
       check.run({ repo: "x/y", branch: "main", sha: "deadbeef", command: "true" }, ctx),
