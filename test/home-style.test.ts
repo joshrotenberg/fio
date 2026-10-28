@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { repoColors } from "../src/client/components/Home.tsx";
+import { repoColors } from "../src/client/components/home/ui.tsx";
 
 /** WCAG contrast of an `hsl(h s% l%)` color over a card, with the chip tint mixed in at alpha. */
 function contrastOf(hsl: string, card: number[], alpha: number): number {

@@ -2,7 +2,7 @@ import { Archive, Check, CircleDot, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResearchDocument, ResearchMode, ResearchStatus } from "../../shared/research.ts";
 import { AuthError, api, type JobsView, type ResearchView } from "../lib/api.ts";
-import { Button, Muted, RepoTag, Section } from "./Home.tsx";
+import { Button, Muted, RepoTag, Section } from "./home/ui.tsx";
 import { relativeTime } from "./Panels.tsx";
 import { RefMarkdown, Refs } from "./Refs.tsx";
 

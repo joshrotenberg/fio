@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalCard } from "../src/client/components/Chat.tsx";
-import { WriteCard } from "../src/client/components/Home.tsx";
+import { WriteCard } from "../src/client/components/home/WriteCard.tsx";
 import { jobContext } from "../src/client/lib/discussion.ts";
 import type { Action } from "../src/server/actions.ts";
 import { GitHubApi } from "../src/server/github.ts";
