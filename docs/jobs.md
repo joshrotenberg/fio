@@ -75,7 +75,7 @@ for LLM-only work). Agent jobs alternate between the harnesses live workers can 
 this month, so both subscriptions stay in use; `kind: agent` on `enqueue_job` asks for that.
 Every agent job gets the rules in `skills/` prepended to its instructions. The worker is one
 implementation of a small protocol (claim, events, finish, plus the report shape); any
-process with the URL and the token can be a worker: see [docs/worker-protocol.md](docs/worker-protocol.md). Each job carries a
+process with the URL and the token can be a worker: see [docs/worker-protocol.md](worker-protocol.md). Each job carries a
 profile, a model tier (cheap, mid, strong) and an effort (low, medium, high), from a table per
 action in `src/server/profiles.ts`: implementing and reviewing strong at high, fixing checks
 and conflicts mid at medium, marking ready and merging cheap at low, research mid. Tiers map

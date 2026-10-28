@@ -29,7 +29,7 @@ revisions, and the current text is a `profile` record for search. The learning q
 memory, so passes queued when the server stops are not run; a missing seed is queued again on
 the next use.
 
-Research is one document per question ([docs/research.md](docs/research.md)): a stable name,
+Research is one document per question ([docs/research.md](research.md)): a stable name,
 a status (`open`, `answered`, `superseded`), links to issues and PRs, and a revision history.
 `write_note` with `kind: "research"` creates a document, or adds a revision when the name
 exists; the title is the question. Only the current revision is in the records index, so
