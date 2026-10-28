@@ -4,7 +4,7 @@ Design for joshrotenberg/fio#72: research as a kind of work, with one document p
 that can be read, searched, and revised. This is the first step the issue asks for. It covers
 the document model and revision format, where the Markdown mirror lives, and what a research
 job may do on its own versus with approval, then splits the work into slices of one pull
-request each. Slices 1 (documents) and 2 (the job) are implemented; the rest is not yet.
+request each. Slices 1 (documents), 2 (the job), and 3 (Home) are implemented; the rest is not yet.
 
 ## What existed at the design pass
 
@@ -170,8 +170,13 @@ one repo, which fio does not have today. The database keeps the revisions in the
   over the records index limited to `research`. A document opens to the current revision,
   its links, the revision list, and a follow-up box that starts a job. Research jobs keep
   showing under Needs you when they ask something and under Lately when they finish.
+  As built (`src/client/components/Research.tsx`): the follow-up box offers a write-up or a
+  read in one of the repos and posts to `POST /api/research/:name/follow-up`, which starts
+  what `start_research` starts at once and refuses a prototype or a bigger budget with the
+  reason, so those are asked for in the chat and confirmed on a card. An empty box runs the
+  question again. Superseded documents show only in a search.
 - **API.** `GET /api/research` (status and search filters) and `GET /api/research/:name`
-  with revisions.
+  with revisions and the queued or running job, and `POST /api/research/:name/follow-up`.
 - **Tags.** joshrotenberg/fio#73 covers tags on everything. Documents keep using the record's
   `tags` field, so tagging research needs nothing extra when that lands.
 
@@ -196,7 +201,7 @@ Each is one pull request, in order:
 2. **The job** (done). `start_research`, the `research` profile, the `document` field on
    `JobResult`, `RESEARCH.md` handling in the agent kinds, the revision on finish, proposals
    for `prototype` and budgets, and docs/worker-protocol.md.
-3. **Home.** The Research section, the document view, and the follow-up box.
+3. **Home** (done). The Research section, the document view, and the follow-up box.
 4. **Entry points.** A "look into this" action on issues in the repos dashboard, and the self
    review proposing questions as research proposals.
 5. **Promotion.** `promote_research` into a repo, then pinned records.

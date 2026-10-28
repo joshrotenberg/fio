@@ -34,6 +34,7 @@ import { PauseBanner } from "./PauseControl.tsx";
 import { ProposalDetails } from "./ProposalDetails.tsx";
 import { RefLink, Refs, seedRefs } from "./Refs.tsx";
 import { ReleaseDetails } from "./ReleaseDetails.tsx";
+import { Research } from "./Research.tsx";
 import { TagChips, TagFilter, TagNavigation, TagResults } from "./Tags.tsx";
 
 const WorkersPanel = lazy(() =>
@@ -250,6 +251,13 @@ export function Home({
                 onDiscuss={onDiscuss}
               />
             )}
+            {(filter.kind === "all" || filter.kind === "research") && (
+              <Research
+                jobs={jobs}
+                repos={repos}
+                project={filter.repo === "all" ? undefined : filter.repo}
+              />
+            )}
             {filter.kind === "all" && (
               <Details>
                 <EnvironmentPanels status={status} />
@@ -283,6 +291,7 @@ const KINDS = [
   ["flight", "In flight"],
   ["releases", "Releases"],
   ["lately", "Lately"],
+  ["research", "Research"],
 ] as const;
 type Kind = (typeof KINDS)[number][0];
 type Sort = "newest" | "oldest" | "repo";
@@ -1398,7 +1407,7 @@ function Details({ children }: { children: ReactNode }) {
   );
 }
 
-function Section({
+export function Section({
   title,
   count,
   children,
@@ -1476,7 +1485,7 @@ function Item({
   );
 }
 
-function Button({
+export function Button({
   children,
   onClick,
   primary,
@@ -1525,7 +1534,7 @@ function shortSummary(summary: string): string {
   return summary.replace(/ [\w.-]+\/[\w.-]+#/, " #");
 }
 
-function Muted({ children }: { children: ReactNode }) {
+export function Muted({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted">{children}</p>;
 }
 

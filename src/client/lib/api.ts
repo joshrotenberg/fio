@@ -6,6 +6,12 @@ import type { Outputs } from "../../shared/outputs.ts";
 import type { ProposalContext } from "../../shared/proposals.ts";
 import type { Release } from "../../shared/releases.ts";
 import type {
+  ResearchDocument,
+  ResearchMode,
+  ResearchRevision,
+  ResearchStatus,
+} from "../../shared/research.ts";
+import type {
   ChatEvent,
   ChatRequest,
   Dashboard,
@@ -77,6 +83,12 @@ export type WatchView = {
   }[];
   /** Recent changes to repo settings, newest first. */
   settings_changes?: SettingChange[];
+};
+
+/** A research document with every revision and the job working on it, if any. */
+export type ResearchView = Omit<ResearchDocument, "revisions"> & {
+  revisions: ResearchRevision[];
+  job: { id: string; status: string; mode: string | null } | null;
 };
 
 /** A write the capo proposed or performed (pending actions), as the server returns it. */
@@ -167,6 +179,17 @@ export const api = {
   records: (q = "", kind?: string) =>
     req<{ records: RecordHit[]; total: number }>(
       `/api/records?limit=20${q ? `&q=${encodeURIComponent(q)}` : ""}${kind ? `&kind=${kind}` : ""}`,
+    ),
+  research: (o: { q?: string; status?: ResearchStatus; project?: string } = {}) =>
+    req<{ research: ResearchDocument[] }>(
+      `/api/research?limit=50${o.q ? `&q=${encodeURIComponent(o.q)}` : ""}${o.status ? `&status=${o.status}` : ""}${o.project ? `&project=${encodeURIComponent(o.project)}` : ""}`,
+    ),
+  researchDocument: (name: string) =>
+    req<ResearchView>(`/api/research/${encodeURIComponent(name)}`),
+  researchFollowUp: (name: string, o: { follow_up: string; mode: ResearchMode; repo?: string }) =>
+    req<{ job: string; kind: string; status: string }>(
+      `/api/research/${encodeURIComponent(name)}/follow-up`,
+      json("POST", o),
     ),
   actions: () =>
     req<{

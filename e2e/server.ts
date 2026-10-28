@@ -16,8 +16,9 @@ import { JobStore } from "../src/server/jobs.ts";
 import type { Provider } from "../src/server/providers/types.ts";
 import { RecordStore } from "../src/server/records.ts";
 import { RepoList } from "../src/server/repos.ts";
+import { ResearchStore } from "../src/server/research.ts";
 import { Watch } from "../src/server/watch.ts";
-import { DASHBOARD, FixtureGitHub, NOW, REPOS, seed } from "./fixture.ts";
+import { DASHBOARD, FixtureGitHub, NOW, REPOS, seed, seedResearch } from "./fixture.ts";
 
 const RealDate = Date;
 let offset = 0;
@@ -61,6 +62,8 @@ function fresh() {
   const watch = new Watch(store.db, jobs, "josh", { github, actions });
   const records = new RecordStore(store.db);
   seed({ store, jobs, actions });
+  const research = new ResearchStore(store.db, records, { dir: join(dir, "outputs", "research") });
+  seedResearch(research);
   // The watch loop looked a few minutes ago, without acting on what it saw.
   const looked = NOW - 4 * 60_000;
   const candidates = watch.preview({ repos: DASHBOARD, fetched_at: looked, error: null }, looked);
@@ -84,6 +87,7 @@ function fresh() {
     watch,
     actions,
     records,
+    research,
     outputsDir: join(dir, "outputs"),
     summarizeEvery: 0,
     distDir: dist,

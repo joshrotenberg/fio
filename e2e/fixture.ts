@@ -9,6 +9,7 @@ import type { ActionStore } from "../src/server/actions.ts";
 import type { Store } from "../src/server/db.ts";
 import type { GitHub } from "../src/server/github.ts";
 import type { JobStore } from "../src/server/jobs.ts";
+import type { ResearchStore } from "../src/server/research.ts";
 import { type JobInput, JobResult, type WorkerClaim } from "../src/shared/jobs.ts";
 import type { IssueSummary, PullSummary, RepoStatus } from "../src/shared/schema.ts";
 
@@ -437,5 +438,44 @@ export function seed(o: { store: Store; jobs: JobStore; actions: ActionStore }) 
     "p3 issues wait for approval",
     NOW - 35 * MIN,
     NOW - 35 * MIN,
+  );
+}
+
+/** Research documents: one answered over two revisions, one answered once, one still open. */
+export function seedResearch(research: ResearchStore) {
+  research.write(
+    {
+      name: "sprite-otp-wake",
+      question: "Can an OTP app on a Sprite wake on an incoming request?",
+      project: "josh/fio",
+      text: "## Answer\n\nYes, in about two seconds from cold.\n\n## Evidence\n\nTen wakes, median 1.9 s.\n\n## Sources\n\n- josh/fio#72",
+    },
+    NOW - 30 * HOUR,
+  );
+  research.write(
+    {
+      name: "sprite-otp-wake",
+      question: "Can an OTP app on a Sprite wake on an incoming request?",
+      prompt: "What would it cost at five nodes?",
+      text: "## Answer\n\nYes, in about two seconds from cold, and five nodes idle at under a dollar a day.\n\n## Evidence\n\n- Ten wakes, median 1.9 s.\n- Five nodes, 24 hours mostly asleep: 0.84 USD.\n\n## Open questions\n\n- Does a held connection keep a node awake?\n\n## Sources\n\n- josh/fio#72",
+    },
+    NOW - 5 * HOUR,
+  );
+  research.write(
+    {
+      name: "parole-ipad-layout",
+      question: "Which iPad widths does the parole layout need to handle?",
+      project: "josh/parole",
+      text: "## Answer\n\nThree: 744, 820, and 1032 points, in both orientations.",
+    },
+    NOW - 26 * HOUR,
+  );
+  research.create(
+    {
+      name: "campo-sqlite-sync",
+      question: "Can campo sync its SQLite database without a server?",
+      project: "josh/campo",
+    },
+    NOW - 2 * HOUR,
   );
 }

@@ -58,6 +58,7 @@ const KINDS = [
   ["flight", "In flight"],
   ["releases", "Releases"],
   ["lately", "Lately"],
+  ["research", "Research"],
 ] as const;
 
 for (const [kind, label] of KINDS) {
@@ -99,4 +100,14 @@ screen("proposal-details", async (page) => {
   await expect.poll(() => requests.length).toBe(2);
   expect(requests[0]).toMatch(/\/api\/work\/work-[^/]+\/approve$/);
   expect(requests[1]).toBe(requests[0]?.replace(/approve$/, "dismiss"));
+});
+
+// A research document opens to its current revision, its links, revisions, and follow-up box.
+screen("research-document", async (page) => {
+  await page.getByRole("button", { name: /^Research$/ }).click();
+  await page.getByRole("button", { name: /Can an OTP app on a Sprite wake/ }).click();
+  await expect(page.getByText("five nodes idle at under a dollar a day")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Revisions" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Run again" })).toBeVisible();
+  await shot(page, "research-document");
 });
