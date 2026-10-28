@@ -20,20 +20,27 @@ context instead of a pile of chats.
 ## Platforms
 
 One web app, installed from the browser, with layouts that follow the window width.
-- **Phone**: the chat fills the screen; panels open as a sheet.
-- **Tablet (768 to 1023 px)**: the chat beside one column of panels.
-- **Desktop (1024 px and wider)**: the chat between two independently scrolling sidebars,
-  modeled on the Claude Code desktop sidebar. Environment and Context sit on the left;
-  Repos, Records, Watch, and Jobs sit on the right.
+- **Phone**: the dashboard fills the screen. The Chat button in the header opens the chat
+  full screen, with a way back to the dashboard.
+- **Tablet and desktop (768 px and wider)**: the dashboard in the middle and the chat as a
+  pane on the right that can be closed. The chat starts open at 1280 px and wider; each
+  device remembers whether it was open.
 
 Layouts respond to width, not device type.
 
 ## UI reference
 
-The main screen is modeled on the ChatGPT desktop app, minus its conversation list, plus
-dashboard panels.
+fio started as a self-hosted "dots" assistant: one chat thread, modeled on the ChatGPT desktop
+app without its conversation list, with status panels beside it. Most of what the author
+wanted from it was repo work, so the attention dashboard became the main view and the chat
+moved to a side pane.
 
-Keep from the reference:
+The dashboard, top to bottom: a pause banner when paused, a health line (model, last tick,
+workers, running and queued jobs, failures, context), filters by repo, kind, and tag, then
+Needs you, In flight, Releases, Repos, Since you were here, and Research. Details
+(environment, context, connectors, outputs, records, watch log, jobs) sit at the bottom.
+
+The chat keeps from the reference:
 - One continuous thread with iMessage-style bubbles: the user's on the right in a solid
   color, the agent's on the left in a muted card, grouped with timestamps between groups
   ("Oct 18 2:51 PM").
@@ -41,14 +48,59 @@ Keep from the reference:
 - Short follow-up bubbles from the agent when it does several things, not one long block.
 - A composer at the bottom with attach and send, and a "jump to latest" button when scrolled
   up.
-- Reactions on a bubble (a thumbs up) can come later.
+- Reactions on a bubble.
 
-Drop: the sidebar of conversations, projects, and recents. There is exactly one conversation.
+Dropped from the reference: the sidebar of conversations, projects, and recents. There is one
+conversation with the capo. Owner consoles (below) are not chats in a list.
 
-Replace it with: dashboard panels on one or both sides. At desktop width, the chat in the
-middle with panels to the left and right, or all on one side if that reads better; at phone
-width, the chat full screen with panels as a sheet or a second tab. Panels: environment, repos
-dashboard, changes (PRs with status), running subagents, outputs, context.
+## Owners
+
+Planned; not built. Decided with the author on 2026-10-27 as the direction for how repo work
+is organized; the details will change as it is built.
+
+The capo stays the system-wide manager: the one chat thread, the rules every repo shares, and
+routing. Each managed repo, and each long-running topic that is not one repo, gets an
+**owner**: an agent that holds that repo's work.
+
+An owner holds:
+- **Autonomy**: the per-repo rules that exist today (act, ask, or off for each step of the
+  watch loop, merge method, harness, the large-diff threshold). The fixed rules stay the
+  capo's and always ask: contributor work, release changes, changes to CI, secrets or
+  deploy, repeated failures, and fio's own self-rules.
+- **Repo tasks**: work only that repo needs, each with a trigger (a merge to main, a release
+  PR, a schedule) and its own act or ask setting. Example: regenerate the release PR after a
+  merge to main.
+- **Harness**: the owner works on one harness; reviews of its PRs still go to the other one.
+- **Memory**: the learned repo profile, a running summary, and its queue.
+- **Subagents**: it may start its own, with models and effort from the profile table.
+
+Owners extend resident lanes: a lane drains batches of building work in one resumed session
+per repo; an owner keeps its session for as long as it has work and adds the rules, tasks,
+and console above.
+
+**Where owners run.** Owner state lives in the capo's database on the Sprite, so the Owners
+section and every console open from any device. The owner's session runs on a worker, which
+claims it like a job and holds it while there is work. Claude Code and Codex keep session
+files on the worker's disk, so an owner stays on the worker that holds its session. If it
+moves (the Mac sleeps, a Sprite worker takes over), it starts a new session from its profile
+and summary, the same way lanes roll today. "Persistent" means the identity, rules, and memory
+persist; the process does not.
+
+**Consoles.** Each owner has a console in the style of the Claude Code and Codex terminal
+UIs: a monospace transcript of tool steps, diffs, subagents, and text, with numbered prompts
+for questions and writes, and a status line (harness, context, session, the merge rule). A
+console is reached from the Owners section, not from a list of chats. The capo's thread shows
+owner work as short summaries that link to the console, so decisions stay in the one
+conversation. When an owner's worker is offline, its console still opens and says so.
+
+**Staging.**
+1. Owners as long-running lanes with read-only consoles built from job events. Questions and
+   writes come back as attention items and confirm cards; a note to an owner goes in as its
+   next queued item, through the capo.
+2. Live input to a running session, if step one shows owners are worth what they cost to keep
+   running. The worker protocol is pull only, so messages reach a worker in the response to
+   its events post, or through an inbox it long-polls while an owner is live. Each harness
+   needs its streaming-input or resume mode instead of one prompt on stdin.
 
 ## Where fio runs
 
@@ -157,7 +209,9 @@ Decided with the author on 2026-10-23; the rules are a starting point and will c
 
 ## Principles
 
-- **One conversation.** No chat list, no "new chat". Context is managed, not discarded.
+- **One manager conversation.** One chat thread with the capo: no chat list, no "new chat".
+  Owner consoles are work views of one repo each, reached from the Owners section, and what is
+  decided in them is summarized into the thread. Context is managed, not discarded.
 - **Panels show facts.** Counts, states, names, times. No scores or streaks.
 - **Read freely, write with confirmation.** Any GitHub write (comment, label, PR, merge) is
   proposed and confirmed in the chat before it happens.
@@ -182,3 +236,7 @@ A general impression, not a researched review.
   summary lives.
 - Whether subagent output belongs in the single conversation or only in panels.
 - Which provider is the default capo once more than one is wired.
+- Whether an owner's cost (a session kept between items, a worker slot held) pays for itself
+  against cold jobs. The lane report is the first evidence.
+- How an owner is handed to a different worker when its session's worker is offline: wait,
+  move automatically after a set time, or ask.
