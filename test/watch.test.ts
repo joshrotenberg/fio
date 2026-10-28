@@ -239,6 +239,59 @@ describe("Watch.tick", () => {
     expect(third.map((x) => [x.action, x.status])).toEqual([["fix_checks", "queued"]]);
   });
 
+  it("holds an issue whose implementation finished done until the issue changes", async () => {
+    const db = new DatabaseSync(":memory:");
+    const jobs = new JobStore(db);
+    const w = new Watch(db, jobs, "josh");
+    const issue = (updated_at: string) => ({
+      number: 116,
+      title: "refactor: split app.ts",
+      url: "u116",
+      author: "josh",
+      labels: ["p1", "size/small"],
+      linked_prs: [],
+      updated_at,
+    });
+    const before = "2020-01-01T00:00:00Z";
+    const first = await w.tick(dash([repo("fio", { issues: [issue(before)] })]), 1000);
+    expect(first.map((x) => [x.action, x.number, x.status])).toEqual([
+      ["implement_issue", 116, "queued"],
+    ]);
+    const mac = {
+      place: "local" as const,
+      kinds: ["claude-code", "codex"],
+      credentials: ["gh", "claude", "codex"],
+      repos: ["josh/fio"],
+      max_jobs: 1,
+      running: 0,
+      cpus: 1,
+      free_mb: 1,
+      wait_ms: 0,
+    };
+    const job = jobs.claim("mac", mac);
+    // The job finishes done but opens nothing GitHub links to the issue ("Part of #116").
+    jobs.finish(job?.id ?? "", {
+      result: JobResult.parse({ done: "opened PRs that say Part of" }),
+    });
+    expect(w.get(first[0]?.id ?? "")?.status).toBe("done");
+
+    const again = await w.tick(dash([repo("fio", { issues: [issue(before)] })]), 2000);
+    expect(again.map((x) => [x.action, x.number, x.status, x.rule])).toEqual([
+      ["implement_issue", 116, "skipped", "no-progress"],
+    ]);
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+    // Unchanged, later ticks stay quiet.
+    expect(await w.tick(dash([repo("fio", { issues: [issue(before)] })]), 3000)).toEqual([]);
+    expect(jobs.list({ status: "queued" })).toEqual([]);
+
+    // A new label, comment or edit moves updated_at past the run, which re-arms it.
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const rearmed = await w.tick(dash([repo("fio", { issues: [issue(later)] })]), 4000);
+    expect(rearmed.map((x) => [x.action, x.number, x.status])).toEqual([
+      ["implement_issue", 116, "queued"],
+    ]);
+  });
+
   it("does not let open issue proposals suppress a PR lifecycle ask", async () => {
     const db = new DatabaseSync(":memory:");
     const jobs = new JobStore(db);
