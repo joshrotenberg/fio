@@ -213,6 +213,8 @@ export function plan(
     me: string;
     activeJobs: (repo: string) => number;
     failedAttempts: (repo: string, action: Action, n: number) => number;
+    /** When work on this item last finished done, if ever. */
+    lastDone?: (repo: string, action: Action, n: number) => number | undefined;
     /** fio's own review of this head commit, if any. */
     reviewOf: (repo: string, n: number, sha: string) => Review | undefined;
     /** fio's own check of this head commit, when the repo has no CI. */
@@ -363,6 +365,13 @@ export function plan(
     const issues = [...repo.issues].sort((a, b) => PRIORITY(a.labels) - PRIORITY(b.labels));
     for (const issue of issues) {
       if (issue.linked_prs.length) continue;
+      // An implementation that finished with nothing to show (a multi-PR issue whose PRs say
+      // "Part of", work already done) is not run again until the issue itself changes: a new
+      // label, comment or edit moves its updated_at and re-arms it. Without this, a done job
+      // followed by the pass it triggers repeats every few minutes.
+      const done = o.lastDone?.(full, "implement_issue", issue.number);
+      const changed = Date.parse(issue.updated_at) || 0;
+      const held = done !== undefined && changed <= done;
       out.push({
         repo,
         action: "implement_issue",
@@ -371,7 +380,13 @@ export function plan(
         url: issue.url,
         sha: "",
         harness: null,
-        decision: decide("implement_issue", ctx({ issue }, "implement_issue", issue.number)),
+        decision: held
+          ? {
+              verdict: "skip",
+              rule: "no-progress",
+              reason: `the last run finished ${new Date(done).toISOString().slice(0, 16)}Z without a linked PR, and the issue has not changed since`,
+            }
+          : decide("implement_issue", ctx({ issue }, "implement_issue", issue.number)),
       });
     }
   }
@@ -491,6 +506,7 @@ export class Watch {
       me: this.me,
       activeJobs: (repo) => this.activeJobs(repo),
       failedAttempts: (repo, action, n) => this.count(repo, action, n, "failed"),
+      lastDone: (repo, action, n) => this.lastDone(repo, action, n),
       reviewOf: (repo, n, sha) => this.reviewOf(repo, n, sha),
       checkOf: (repo, n, sha) => this.checkOf(repo, n, sha),
       releaseCheckOf: (repo, n, sha, base) => this.releaseCheckOf(repo, n, sha, base),
@@ -1608,6 +1624,16 @@ export class Watch {
   }
 
   /** Cold jobs queued or running for the repo; a resident lane has its own slot. */
+  /** When work on this item last finished done, if ever. */
+  private lastDone(repo: string, action: Action, n: number): number | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT MAX(updated_at) AS at FROM work WHERE repo = ? AND action = ? AND number = ? AND status = 'done'",
+      )
+      .get(repo, action, n) as { at: number | null } | undefined;
+    return row?.at ?? undefined;
+  }
+
   private activeJobs(repo: string): number {
     return [
       ...this.jobs.list({ project: repo, status: "running" }),
