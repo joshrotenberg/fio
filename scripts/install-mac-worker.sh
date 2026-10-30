@@ -79,6 +79,17 @@ const environment = {
   FIO_DATA: data,
   FIO_WORK_DIR: resolve(env.FIO_WORK_DIR || `${data}/work`),
 };
+// Optional worker settings set in the installing shell are kept, so a launchd worker runs
+// the way a hand-started one did (a lane token budget, a fixed id). Unset ones keep their
+// defaults in the worker.
+for (const key of [
+  'FIO_WORKER_ID', 'FIO_WORKER_PLACE', 'FIO_REPOS', 'FIO_SELF_REPO', 'FIO_UPDATE_MINUTES',
+  'FIO_CACHE_MB', 'FIO_AUTO_PROVISION', 'FIO_CLAUDE_ARGS', 'FIO_CLAUDE_SETTINGS',
+  'FIO_CODEX_ARGS', 'FIO_LANE_HARNESS', 'FIO_LANE_IDLE_MINUTES', 'FIO_LANE_ITEMS',
+  'FIO_LANE_TOKENS',
+]) {
+  if (env[key]) environment[key] = env[key];
+}
 // Stop the old process before changing its code or dependencies.
 const service = `gui/${process.getuid()}/com.joshrotenberg.fio-worker`;
 let loaded = false;
