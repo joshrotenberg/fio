@@ -225,7 +225,9 @@ the worker reconnects when the capo sleeps or the network drops.
 
 The installer saves `FIO_URL` (default `http://localhost:8080`, or the bb target), `FIO_TOKEN`
 (otherwise read from this checkout's `fio.token`, then `FIO_DATA/fio.token`), and
-`FIO_WORKER_JOBS` (default 2). It also saves the installing shell's `PATH`, the resolved Node
+`FIO_WORKER_JOBS` (default 2), plus any optional worker setting set in the installing shell
+(`FIO_LANE_TOKENS`, `FIO_WORKER_ID`, `FIO_REPOS` and the other `FIO_LANE_*`, `FIO_CLAUDE_*`
+and `FIO_CODEX_*` settings). It also saves the installing shell's `PATH`, the resolved Node
 executable, and absolute `FIO_DATA` and `FIO_WORK_DIR` paths, so `gh`, `claude`, `codex`, and
 toolchains remain available outside the shell. Sign those tools in before installing. Both
 stdout and stderr append to `~/Library/Logs/fio-worker.log`; set `FIO_WORKER_LOG` at install
