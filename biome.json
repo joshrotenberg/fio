@@ -4,6 +4,7 @@
     "includes": [
       "**",
       "!dist",
+      "!dist-v2",
       "!data",
       "!node_modules",
       "!public",
