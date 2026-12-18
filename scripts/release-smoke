@@ -2,7 +2,8 @@
 # Boots the assembled release from a copy outside the checkout, with a fresh
 # data directory, and checks the page, the vendored JS, an MCP nodes_self
 # call and that it reached Activity. Then restarts it on the same data and
-# checks that tokens, the signing secret and the event survived. Exits
+# checks that tokens, the signing secret and the event survived, and that
+# neither boot logged an error. Exits
 # non-zero on any failure.
 set -eu
 cd "$(dirname "$0")/.."
@@ -30,6 +31,11 @@ boot() {
   fail "node did not start"
 }
 
+# A clean boot logs no errors (a fresh database once logged "database is locked").
+clean_log() {
+  if grep -q '\[error\]' "$work/log"; then grep '\[error\]' "$work/log" >&2; fail "boot logged errors"; fi
+}
+
 mode() { python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$1"; }
 admin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["admin"])' "$FIO_DATA_DIR/tokens.json"; }
 mcp() {
@@ -39,6 +45,7 @@ mcp() {
 }
 
 boot
+clean_log
 curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
 for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
   curl -fs -o /dev/null "$base$js" || fail "$js not served"
@@ -54,6 +61,7 @@ curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/" | grep -
 
 stop
 boot
+clean_log
 [ "$(cat "$FIO_DATA_DIR/secret_key_base")" = "$secret" ] || fail "signing secret changed on restart"
 mcp "$token" activity_tail | grep -q 'nodes_self by admin: ok' || fail "token or activity lost on restart"
 
