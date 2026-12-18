@@ -26,6 +26,14 @@ defmodule Fio.AgentsFeedTest do
     |> Enum.map(&Event.to_data/1)
   end
 
+  # Without Feed.sync/0: only the subscription can deliver (the test
+  # interval is an hour).
+  defp live_events(ref) do
+    from(e in Event, where: e.ref == ^ref, order_by: e.seq)
+    |> Fio.Repo.all()
+    |> Enum.map(&Event.to_data/1)
+  end
+
   defp lost_events(ref), do: ref |> events() |> Enum.filter(&(&1["kind"] == "job_lost"))
 
   defp restart_feed! do
@@ -146,11 +154,74 @@ defmodule Fio.AgentsFeedTest do
     assert events(id) == before
   end
 
+  test "changes arrive live, also after the agent server restarts" do
+    name = start!(uniq("live"))
+
+    %{"job" => %{"id" => first}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "x", "wait_seconds" => 5})
+      )
+
+    wait_until(fn -> Enum.any?(live_events(first), &(&1["kind"] == "job_completed")) end)
+
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
+
+    wait_until(fn ->
+      try do
+        match?({:ok, _}, GenAgentServer.get_agent(name, server: Runtime.server()))
+      catch
+        :exit, _ -> false
+      end
+    end)
+
+    %{"job" => %{"id" => second}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "y", "wait_seconds" => 5})
+      )
+
+    wait_until(fn -> Enum.any?(live_events(second), &(&1["kind"] == "job_completed")) end)
+  end
+
+  test "a busy feed reports every change from its subscription, none skipped" do
+    name = start!(uniq("busy"))
+    Feed.sync()
+    :sys.suspend(Feed)
+
+    ids =
+      for i <- 1..100 do
+        %{"job" => %{"id" => id}} =
+          payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "b#{i}"}))
+
+        id
+      end
+
+    last = List.last(ids)
+
+    wait_until(
+      fn ->
+        match?(%{"done" => true}, payload!(call_tool("agents_job_get", %{"job_id" => last})))
+      end,
+      400
+    )
+
+    skipped_before = from(e in Event, where: e.kind == "job_changes_skipped") |> Fio.Repo.all()
+    :sys.resume(Feed)
+    Feed.sync()
+
+    assert from(e in Event, where: e.kind == "job_changes_skipped") |> Fio.Repo.all() ==
+             skipped_before
+
+    assert Enum.all?(ids, fn id -> Enum.any?(events(id), &(&1["kind"] == "job_completed")) end)
+  end
+
   test "a feed that fell behind the server's window says so once and carries on" do
     name = start!(uniq("behind"))
+    Feed.sync()
 
-    # More changes than the server keeps (256), unread.
-    :sys.suspend(Feed)
+    # More changes than the server keeps (256), while the feed is stopped:
+    # no subscription holds them.
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Feed)
 
     ids =
       for i <- 1..100 do
@@ -169,7 +240,7 @@ defmodule Fio.AgentsFeedTest do
       400
     )
 
-    :sys.resume(Feed)
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Feed)
     Feed.sync()
 
     skipped =
