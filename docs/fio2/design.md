@@ -98,7 +98,8 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Restart: named agents come back with their conversations. A job cut off by the restart is marked `lost`, reported once in Activity as lost and not replayed, and never run again.
 - `agents_agent_start`, `agents_submit` and `agents_run` take an `idempotency_key`. A repeat with the same arguments returns the first result; the same key with other arguments is a `conflict`.
 - Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, plus the common ones.
-- What fio needs from gen\_agent\_server that is not there yet: scoped runner access (its issue 153), so an owner reaches only its own tasks, and job lineage, so a task’s parent is known. Both are better done upstream than worked around.
+- Lineage: `agents_submit` and `agents_run` take `parent_job`, the running job the new one is delegated from. Jobs then carry `parent_job`, `root_job` and `depth` (in `agents_job_get` and `agents_job_list` entries), and the node's delegation limits apply (`max_delegation_depth`, `max_delegation_children` in config; unlimited by default). A limit is `limit_reached`; a parent that is not running is `invalid_input`. A scoped caller may name only a job a scoped caller started, and sees `parent_job` or `root_job` only when it can see that job (else null).
+- What fio needs from gen\_agent\_server that is not there yet: fio moving its scoped access onto gen\_agent\_server's scoped principals (its 198), so an owner reaches only its own tasks.
 
 | Kind | Access | Can | Cannot |
 | --- | --- | --- | --- |
