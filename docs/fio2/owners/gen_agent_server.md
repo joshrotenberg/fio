@@ -18,7 +18,7 @@
 | 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
 | 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, merged |
 | Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, merged; changes under "Unreleased", no release |
-| 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, draft, reviewed |
+| 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, merged |
 
 ## Decisions
 
@@ -38,6 +38,7 @@
 | 2026-12-18 | Session agent inference keys on "the session agent is busy", not on the caller; the principal token must stay with the session agent only | Review of #198; documented in the README, delegation depth is effectively 1 under inference |
 | 2026-12-18 | Job change subscription is in-VM only (`subscribe_job_changes`), admin only, no MCP tool; the ref is a monitor alias of the Jobs process | MCP over HTTP has no push channel here; the alias drops late messages after unsubscribe (review of #199) |
 | 2026-12-18 | `run` takes `labels`; a scope's label selector never matches a run agent (internal `"run"` spec key); seeds and stored definitions drop `"principal"` and `"run"` at boot | Labels a caller chooses must not place its run agent in another principal's reach (#202) |
+| 2026-12-18 | Run agents' labels match the `agent_list` labels filter like any agent's; they show `ephemeral: true` so a router can tell | Package B asked for it; the leader kept it on merging #202 |
 | 2026-12-18 | Agents run under `<server>.Agents` with prompt tasks under `<server>.AgentTasks`; a new manager stops the previous manager's agents before boot | Agents stop with the server, so an in-VM restart relaunches them instead of quarantining them. `GenAgent.stop(name)` with the default supervisor no longer stops them |
 
 ## Next session needs to know
@@ -54,6 +55,8 @@
   release is Josh's call. Nothing since v0.6.0 is released. Josh decided
   (2026-12-18) to stay on a git dependency with no Hex publish until the API
   settles in M2; fio pins gen_agent_server by git ref (package B owns that).
+  Latest pin target: gen_agent_server main `52e034a` (#202), which includes
+  #196 through #202.
 
 ## Open items
 
