@@ -18,36 +18,62 @@ defmodule Fio.Repo do
   an exclusive lock, so the connections that lose the race fail with
   "database is locked" and reconnect. WAL is stored in the file, so once it
   is set here the pool's own `journal_mode` pragma changes nothing and takes
-  no lock. Closing this connection also checkpoints any WAL left by a crash,
-  so the pool does not race to recover it either.
+  no write lock. Closing this connection also checkpoints any WAL left by a
+  crash. `config.exs` also sets `busy_timeout` as a custom pragma, which
+  exqlite applies before `journal_mode`, for the short read each connection
+  still makes and for paths that start the repo without this step.
   """
   @spec prepare!(keyword()) :: :ok
   def prepare!(config \\ Application.fetch_env!(:fio, __MODULE__)) do
-    case Keyword.get(config, :database) do
-      nil -> :ok
-      ":memory:" -> :ok
-      :memory -> :ok
-      path -> set_wal!(path, Keyword.get(config, :journal_mode))
+    # ecto_sqlite3 defaults journal_mode to :wal, so an absent key means WAL.
+    database = Keyword.get(config, :database)
+
+    if Keyword.get(config, :journal_mode, :wal) == :wal and file_backed?(database) do
+      set_wal!(database)
+    else
+      :ok
     end
   end
 
-  defp set_wal!(path, :wal) do
-    # A file: URI names its own location; SQLite creates the file, not the
-    # directory, so only a plain path gets its directory made here.
-    unless String.starts_with?(path, "file:"), do: File.mkdir_p!(Path.dirname(path))
-    {:ok, db} = Sqlite3.open(path)
+  defp file_backed?(nil), do: false
+  defp file_backed?(:memory), do: false
+  defp file_backed?(":memory:"), do: false
+
+  defp file_backed?("file:" <> rest),
+    do: not (String.starts_with?(rest, ":memory:") or rest =~ ~r/[?&]mode=memory(&|$)/)
+
+  defp file_backed?(path) when is_binary(path), do: true
+
+  defp set_wal!(database) do
+    File.mkdir_p!(directory(database))
+
+    db =
+      case Sqlite3.open(database) do
+        {:ok, db} -> db
+        {:error, reason} -> raise "could not open #{database}: #{inspect(reason)}"
+      end
 
     try do
       :ok = Sqlite3.set_busy_timeout(db, 5000)
 
       case query_one(db, "PRAGMA main.journal_mode = WAL") do
         "wal" -> :ok
-        mode -> raise "#{path} could not enter WAL mode; SQLite kept #{inspect(mode)}"
+        mode -> raise "#{database} could not enter WAL mode; SQLite kept #{inspect(mode)}"
       end
     after
       Sqlite3.close(db)
     end
   end
+
+  # The same directory exqlite creates before it opens a database.
+  defp directory("file:" <> _ = uri) do
+    case URI.parse(uri) do
+      %{path: path} when is_binary(path) -> Path.dirname(path)
+      _ -> raise "no path in #{inspect(uri)}"
+    end
+  end
+
+  defp directory(path), do: Path.dirname(path)
 
   defp query_one(db, sql) do
     {:ok, stmt} = Sqlite3.prepare(db, sql)
@@ -59,6 +85,4 @@ defmodule Fio.Repo do
       Sqlite3.release(db, stmt)
     end
   end
-
-  defp set_wal!(_path, _mode), do: :ok
 end

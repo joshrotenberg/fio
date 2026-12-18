@@ -97,15 +97,18 @@ See `Fio.Facility` for every option.
 
 ## Checks
 
-Every pull request passes the same five checks CI runs:
+Every pull request passes the checks CI runs. Compile with `--force` locally:
+an incremental compile skips files it already built and can hide their
+warnings.
 
 ```bash
 mix format --check-formatted
-mix compile --warnings-as-errors
+mix compile --force --warnings-as-errors
 mix credo --strict
 mix test
 mix dialyzer
 mix fio.tools --check
+scripts/release-smoke
 ```
 
 ## Working on fio

@@ -51,7 +51,13 @@ config :fio, Fio.Agents,
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a
 # call reported is still there after a power loss, not only after a restart.
-config :fio, Fio.Repo, journal_mode: :wal, synchronous: :full
+# `Fio.Repo.prepare!` switches a fresh database to WAL before the pool starts;
+# the custom busy_timeout is applied before exqlite's own pragmas, so every
+# connection waits on a lock instead of failing.
+config :fio, Fio.Repo,
+  journal_mode: :wal,
+  synchronous: :full,
+  custom_pragmas: [busy_timeout: 5000]
 
 config :fio, FioWeb.Endpoint,
   url: [host: "localhost"],
