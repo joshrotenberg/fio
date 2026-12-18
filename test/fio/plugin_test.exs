@@ -151,27 +151,52 @@ defmodule Fio.PluginTest do
       System.cmd(helper, [], stderr_to_stdout: true)
     end
 
-    test "prints the header from the same files read_token accepts", %{tmp_dir: tmp} do
-      pretty = Jason.encode!(%{admin: "a-1_B", runner: "r", scoped: "s"}, pretty: true)
-      compact = JSON.encode!(%{runner: "r", admin: "a-1_B", scoped: "s"})
+    # init checks the file with read_token once; the helper reads it on every
+    # connect. They must agree on every file, both ways.
+    test "accepts and refuses exactly the files read_token does", %{tmp_dir: tmp} do
+      odd = "abc.def+ghi/jkl=0~1_2-3"
 
-      for contents <- [pretty, compact, "a-1_B\n"] do
+      cases = [
+        {Jason.encode!(%{admin: "a-1_B", runner: "r", scoped: "s"}, pretty: true), "a-1_B"},
+        {JSON.encode!(%{runner: "r", admin: "a-1_B", scoped: "s"}), "a-1_B"},
+        {JSON.encode!(%{admin: odd}), odd},
+        {"a-1_B\n", "a-1_B"},
+        {"\n\n  #{odd}  \n\n", odd},
+        {~s({"admin": "a\\/b"}), nil},
+        {~s({"admin":\n  "split"}), nil},
+        {~s({"runner":"r"}), nil},
+        {"two words", nil},
+        {"two\nlines", nil},
+        {~s(x"}, "Evil": "y), nil},
+        {"", nil}
+      ]
+
+      for {contents, expected} <- cases do
         file = write_private(Path.join(tmp, "tokens"), contents)
-        assert {:ok, "a-1_B"} = Plugin.read_token(file)
-        assert {out, 0} = run_helper(tmp, file)
-        assert JSON.decode!(out) == %{"Authorization" => "Bearer a-1_B"}
+        {out, status} = run_helper(tmp, file)
+
+        case expected do
+          nil ->
+            assert {:error, _} = Plugin.read_token(file), inspect(contents)
+            assert status == 1, inspect(contents)
+            refute out =~ "Authorization"
+
+          token ->
+            assert {:ok, ^token} = Plugin.read_token(file), inspect(contents)
+            assert status == 0, inspect(contents)
+            assert JSON.decode!(out) == %{"Authorization" => "Bearer #{token}"}
+        end
       end
     end
 
-    test "fails without printing a header when the token is missing or unusable", %{tmp_dir: tmp} do
+    test "fails on a missing file or one others can read", %{tmp_dir: tmp} do
       assert {out, 1} = run_helper(tmp, Path.join(tmp, "absent"))
       assert out =~ "cannot read"
 
-      for contents <- [~s({"runner":"r"}), "two words", ~s(x"}, "Evil": "y)] do
-        file = write_private(Path.join(tmp, "tokens"), contents)
-        assert {out, 1} = run_helper(tmp, file)
-        refute out =~ "Authorization"
-      end
+      file = write_private(Path.join(tmp, "tokens"), "a-1_B")
+      File.chmod!(file, 0o640)
+      assert {out, 1} = run_helper(tmp, file)
+      assert out =~ "chmod 600"
     end
 
     test "refuses a path that would break out of the quotes" do

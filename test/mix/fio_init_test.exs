@@ -89,7 +89,7 @@ defmodule Mix.Tasks.Fio.InitTest do
     end)
   end
 
-  test "dry run checks the node and shows the plan without touching either client or disk", %{
+  test "dry run shows the plan without touching either client or disk", %{
     tmp_dir: tmp
   } do
     output = install(tmp, ["--dry-run"])
@@ -99,7 +99,7 @@ defmodule Mix.Tasks.Fio.InitTest do
     assert output =~ "plugin/bin/fio-auth-header"
     assert output =~ "http://localhost:4747/mcp"
     refute File.exists?(Path.join(tmp, "data"))
-    assert_received {:check, "http://localhost:4747/mcp", @token}
+    refute_received {:check, _, _}
     refute_received {"claude", _}
     refute_received {"codex", _}
   end

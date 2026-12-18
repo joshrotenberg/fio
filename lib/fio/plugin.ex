@@ -108,7 +108,9 @@ defmodule Fio.Plugin do
 
       if is_binary(token) and Regex.match?(@token_format, token),
         do: {:ok, token},
-        else: {:error, "no usable token in #{path}"}
+        else:
+          {:error,
+           "no usable token in #{path}. Use a tokens.json with the admin token on one line, or a file holding only the token"}
     else
       {:ok, %File.Stat{}} -> {:error, "#{path} is not a regular file"}
       {:error, reason} when is_atom(reason) -> {:error, "cannot read #{path} (#{reason})"}
@@ -122,10 +124,13 @@ defmodule Fio.Plugin do
       else: {:error, "#{path} is readable by other users. Run chmod 600 on it"}
   end
 
+  # The same rules as the header helper's shell code, so init accepts exactly
+  # the files the helper can read: an `"admin": "<token>"` pair on one line,
+  # else the whole file, trimmed.
   defp extract(contents) do
-    case JSON.decode(contents) do
-      {:ok, %{} = tokens} -> tokens["admin"]
-      _ -> String.trim(contents)
+    case Regex.run(~r/"admin"[[:blank:]]*:[[:blank:]]*"([A-Za-z0-9._~+\/=-]*)"/, contents) do
+      [_, token] -> token
+      nil -> contents |> String.trim()
     end
   end
 
@@ -216,9 +221,16 @@ defmodule Fio.Plugin do
       echo "fio: cannot read the token file $file. Rerun mix fio.init." >&2
       exit 1
     fi
-    token=$(sed -n 's/.*"admin"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9_-]*\\)".*/\\1/p' "$file" | head -n 1)
+    case "$(ls -ln "$file" | cut -c5-10)" in
+      ------) ;;
+      *)
+        echo "fio: $file is readable by other users. Run chmod 600 on it." >&2
+        exit 1
+        ;;
+    esac
+    token=$(sed -n 's|.*"admin"[[:blank:]]*:[[:blank:]]*"\\([A-Za-z0-9._~+/=-]*\\)".*|\\1|p' "$file" | head -n 1)
     if [ -z "$token" ]; then
-      token=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file")
+      token=$(sed -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file")
     fi
     case "$token" in
       '' | *[!A-Za-z0-9._~+/=-]*)

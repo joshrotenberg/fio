@@ -82,6 +82,4 @@ defmodule Fio.Plugin.Check do
     do: "cannot connect (#{inspect(reason)}). Is the node running? Start it with scripts/fio"
 
   defp describe(%Snodo.Error{message: message}), do: message
-
-  defp describe(other), do: inspect(other)
 end

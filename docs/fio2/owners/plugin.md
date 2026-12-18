@@ -27,15 +27,17 @@
 | 2026-12-18 | The check command is two things: the `fio-check` skill (the session itself calls `nodes_self` and lists its catalog) and `mix fio.check` (same call from a shell, used by init) | "Confirms the session can reach the node" is only true from inside the session; the shell check catches URL and token mistakes before install |
 | 2026-12-18 | The leader skill names the agents tools as design.md gives them (`agents_run`, `agents_job_wait`, ...), before B serves them. A test allows a skill to name only served tools or tools listed in design.md | The skill can be written now and fails its test if design and skill drift. It tells the session to use only what its catalog lists |
 | 2026-12-18 | No warning about a hand-added `fio` MCP server | Codex's `mcp get` also reports plugin servers, so the check gave false positives. The README says to remove the hand-added one |
+| 2026-12-18 | `read_token` (init) and the helper (every connect) use the same rules: an `"admin": "<token>"` pair on one line, else the whole file trimmed; token characters `[A-Za-z0-9._~+/=-]`. A test runs both on the same files and requires agreement | Fresh review: they disagreed on non-url-safe tokens and multi-line JSON, so init could pass and every connect fail |
+| 2026-12-18 | The helper also refuses a token file others can read, on every connect | Fresh review: init checked the mode only once |
+| 2026-12-18 | `--dry-run` does not call the node | A call writes an Activity event; a dry run changes nothing |
 | 2026-12-18 | Reviews by a fresh Claude reviewer while Codex usage is out (Josh, 2026-12-18) | |
 
 ## Backend agnostic
 
 Josh, 2026-12-18 (design.md via PR 182): fio works with one backend only.
 
-- The plugin and skills name no provider. The leader skill says a review
-  goes to a persona on another backend when the node has one, else a fresh
-  session of the same backend, reported as such.
+- The plugin and skills name no provider, and pick no reviewer or backend
+  (see "Open items").
 - `mix fio.init` installs into whichever outside clients are on PATH; one is
   enough. Which client holds the leader seat is unrelated to which backends
   the node runs.
@@ -43,14 +45,20 @@ Josh, 2026-12-18 (design.md via PR 182): fio works with one backend only.
   do not check providers. Backend availability belongs in `system_doctor`
   (package B).
 
+## Open items
+
+| Item | State |
+|---|---|
+| Standing rules (alternate providers, cross-provider review, other standing instructions) | Tied to Josh's Policy discussion (2026-12-18). The plugin hard-codes none. The seam is one section of the leader skill, "Standing rules": call `policy_check` when the node has `policy_*` tools, else no default rule, follow the user and ask. When Policy settles, only that section changes |
+
 ## Report back: what the skill had to explain that tools should make obvious
 
 - Whether the node can run agents at all. Today a session only learns it by
   noticing no `agents_*` tools. `nodes_self` lists facilities, which helps;
   `system_doctor` should also say which backends are usable.
-- Which persona is a different backend. The skill tells the session to
-  compare backends; `agents_persona_list` should return each persona's
-  backend so this is one call.
+- Which persona or backend to use for writing and reviewing. The skill can
+  only defer to `policy_check`; until Policy exists the session has to ask.
+  `agents_persona_list` should also return each persona's backend.
 - That `agents_job_wait` can return a still running job. The result should
   say so plainly (a `done: false` or a status the session cannot misread).
 - What the leader itself started. There is no "jobs I started" view;

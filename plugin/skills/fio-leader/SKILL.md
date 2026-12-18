@@ -20,7 +20,8 @@ user and do the work yourself.
 Every result is `{ok: true, ...}` or `{ok: false, error: {code, message}}`.
 `forbidden` means the token is not the node's admin token. `invalid_input`
 means fix the arguments and call again. `internal` details are in the node
-log, not in the result.
+log, not in the result. Arguments that break a tool's input schema are
+refused before the tool runs, with a plain text error instead of that JSON.
 
 ## Three kinds of agent
 
@@ -44,10 +45,8 @@ log, not in the result.
   started it.
 
 Choose a persona with `agents_persona_list` and `agents_persona_get`. Pick
-the least powerful one that can do the job. A persona names its backend.
-A review goes to a persona on a different backend from the author's when
-the node has one. With a single backend, use a fresh session of the same
-one and say so in your report.
+the least powerful one that can do the job. Which persona or backend
+writes and which reviews is a standing rule, not your choice: see below.
 
 A worker cannot see this conversation. Put the goal, the paths, the
 constraints and the expected result in its prompt. Keep parallel writers in
@@ -55,7 +54,9 @@ separate worktrees.
 
 ## Follow a job
 
-Every `agents_run` and `agents_submit` returns a job. Keep its id.
+Every `agents_run` and `agents_submit` returns a job. Keep its id. When a
+tool that starts work takes an `idempotency_key`, pass one, and pass the
+same key if you retry after a timeout, so the work starts only once.
 
 | Need | Tool |
 |---|---|
@@ -72,6 +73,14 @@ tests a worker reports yourself before you call the work done.
 After you start work, tell the user in a short list: what you started,
 which agent or persona and provider runs it, the job id, and how you will
 follow it. When it ends, report the result and what you checked.
+
+## Standing rules
+
+Rules such as which backend reviews whose work belong to the node, not to
+this skill. When the node has `policy_*` tools, call `policy_check` before
+you start work and follow what it returns. Until then there is no default
+rule: follow the user's instructions, and ask when a choice of persona or
+reviewer matters.
 
 ## Rules
 

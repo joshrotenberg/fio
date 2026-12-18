@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Fio.Init do
     * `--host claude|codex|both` - which clients. Default both, skipping any
       not on PATH.
     * `--dry-run` - print what would be written and run, change nothing.
+      It reads the token file but does not call the node.
     * `--no-check` - skip the call to the node before installing. By default
       init calls `nodes_self` with the token and refuses a token that is not
       the node's admin token.
@@ -62,7 +63,10 @@ defmodule Mix.Tasks.Fio.Init do
     url = Mix.Tasks.Fio.Check.valid_url!(opts[:url] || Plugin.default_url())
     token_file = token_file!(opts[:token_file])
     token = Mix.Tasks.Fio.Check.token!(token_file)
-    if Keyword.get(opts, :check, true), do: check!(deps[:check], url, token)
+
+    if Keyword.get(opts, :check, true) and !opts[:dry_run],
+      do: check!(deps[:check], url, token)
+
     root = root!(Keyword.get(deps, :root, File.cwd!()))
     node = [url: url, token_file: token_file]
 
@@ -93,8 +97,9 @@ defmodule Mix.Tasks.Fio.Init do
     dir = Path.join([deps[:data_home], "fio", "marketplace", host])
     helper = Path.join([dir, "plugin", Plugin.helper()])
 
-    if String.match?(helper, ~r/[\s'"\\]/),
-      do: Mix.raise("the marketplace path #{dir} must not contain spaces or quotes")
+    # The clients may run the helper through a shell: keep its path plain.
+    unless String.match?(helper, ~r{\A[A-Za-z0-9._/-]+\z}),
+      do: Mix.raise("the marketplace path #{dir} may use only letters, digits, . _ / and -")
 
     files = Plugin.files(host, root, [helper_path: helper] ++ node)
     check_directory!(dir)
