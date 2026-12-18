@@ -47,7 +47,8 @@ defmodule Fio.Agents.Feed do
     interval = Keyword.get(opts, :interval, config(:interval, 5_000))
     {epoch, position} = :persistent_term.get(@key, {nil, nil})
 
-    {:ok, %{epoch: epoch, position: position, interval: interval, sub: nil}, {:continue, :poll}}
+    {:ok, %{epoch: epoch, position: position, interval: interval, sub: nil, retry: nil},
+     {:continue, :poll}}
   end
 
   @impl true
@@ -57,8 +58,8 @@ defmodule Fio.Agents.Feed do
   def handle_info(:poll, s), do: {:noreply, s |> subscribe() |> poll() |> schedule()}
 
   def handle_info(:resubscribe, s) do
-    s = subscribe(s)
-    if s.sub == nil, do: Process.send_after(self(), :resubscribe, 500)
+    s = subscribe(%{s | retry: nil})
+    s = if s.sub == nil, do: retry(s), else: s
     {:noreply, poll(s)}
   end
 
@@ -66,10 +67,8 @@ defmodule Fio.Agents.Feed do
   def handle_info({:job_change, _stale, _change}, s), do: {:noreply, s}
 
   # The agent server's jobs process went away: subscribe again once it is back.
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{sub: ref} = s) do
-    Process.send_after(self(), :resubscribe, 500)
-    {:noreply, %{s | sub: nil}}
-  end
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{sub: ref} = s),
+    do: {:noreply, retry(%{s | sub: nil})}
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, s), do: {:noreply, s}
 
@@ -93,6 +92,12 @@ defmodule Fio.Agents.Feed do
 
   defp subscribe(s), do: s
 
+  # One pending resubscribe at most, however often the server goes down.
+  defp retry(%{retry: nil} = s),
+    do: %{s | retry: Process.send_after(self(), :resubscribe, 500)}
+
+  defp retry(s), do: s
+
   # The change right after the position is reported as it is. Anything else
   # is read from the change feed, which handles gaps, runs and resyncs.
   defp changed(s, %{"cursor" => cursor} = change) do
@@ -106,11 +111,15 @@ defmodule Fio.Agents.Feed do
     end
   end
 
+  # A failed read keeps the position; the next gap catches it up. The job
+  # table can vanish under a read while the server restarts (an error, not
+  # an exit).
   defp report_now(s, change) do
     report(change)
     step(s)
   catch
     :exit, _ -> s
+    :error, _ -> s
   end
 
   defp schedule(s) do
@@ -122,7 +131,7 @@ defmodule Fio.Agents.Feed do
     s |> locate() |> read(pages)
   catch
     # The agent server is busy or restarting: keep the position, try again.
-    :exit, reason ->
+    kind, reason when kind in [:exit, :error] ->
       Logger.debug("agents feed: #{inspect(reason)}; trying again")
       {epoch, position} = :persistent_term.get(@key, {s.epoch, s.position})
       %{s | epoch: epoch, position: position}

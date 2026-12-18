@@ -175,6 +175,9 @@ defmodule Fio.AgentsFeedTest do
       end
     end)
 
+    # Subscribed again, so the next change comes by message.
+    wait_until(fn -> :sys.get_state(Feed).sub != nil end)
+
     %{"job" => %{"id" => second}} =
       payload!(
         call_tool("agents_submit", %{"agent" => name, "prompt" => "y", "wait_seconds" => 5})
@@ -224,7 +227,7 @@ defmodule Fio.AgentsFeedTest do
     :ok = Supervisor.terminate_child(Fio.Supervisor, Feed)
 
     ids =
-      for i <- 1..100 do
+      for i <- 1..150 do
         %{"job" => %{"id" => id}} =
           payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "n#{i}"}))
 
