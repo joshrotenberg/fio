@@ -45,6 +45,7 @@
 | 2026-12-18 | Restart test: stop the agent server with a job running, stop the agent processes, start the server again; the job is `lost`, reported, not replayed; the named agent has its session id | Brief B step 8 |
 | 2026-12-18 | `claude-builder` seed: `allowed_tools` Edit inside its working directory (Write is checked against Edit rules), Bash for git and mix (plus their rtk-rewritten forms); everything else still asks and is refused unattended. Not a sandbox: git and mix can run any command, and the node user's Claude Code settings add allow rules. `codex-builder` keeps `workspace_write`. An agent without a `working_dir` runs in `<data_dir>/agents/work`, never in the node's own directory | Josh, 2026-12-18 (leader's card); the done-check builder could not edit or commit. Config only until Policy owns it |
 | 2026-12-18 | Kind and parent are labels `fio.kind`, `fio.parent` on named agents; a kind or parent update is a labels-only update (no restart) and drops any older `agents_meta` row; reads prefer labels, then the row | gen_agent_server labels (196) |
+| 2026-12-18 | Lineage: `parent_job` on `agents_submit` and `agents_run`; `parent_job`, `root_job`, `depth` on jobs, list entries and the scoped projection; delegation limits pass through from config | gen_agent_server lineage (197) |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C

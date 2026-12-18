@@ -22,7 +22,9 @@ defmodule Fio.Agents.Runtime do
     :max_ephemeral,
     :job_ttl_ms,
     :max_jobs,
-    :max_pending
+    :max_pending,
+    :max_delegation_depth,
+    :max_delegation_children
   ]
 
   @doc "The gen_agent_server instance name every facade call is addressed to."

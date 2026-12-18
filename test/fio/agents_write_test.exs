@@ -294,6 +294,56 @@ defmodule Fio.AgentsWriteTest do
     end
   end
 
+  describe "lineage" do
+    test "a job delegated from a running job records parent, root and depth" do
+      lead = start!(%{"persona" => "claude-builder"})
+      worker = start!(%{"persona" => "claude-builder"})
+
+      %{"job" => %{"id" => root}} =
+        payload!(call_tool("agents_submit", %{"agent" => lead, "prompt" => "slow:1500"}))
+
+      %{"job" => child} =
+        payload!(
+          call_tool("agents_submit", %{
+            "agent" => worker,
+            "prompt" => "x",
+            "parent_job" => root,
+            "wait_seconds" => 5
+          })
+        )
+
+      assert %{"parent_job" => ^root, "root_job" => ^root, "depth" => 1} = child
+
+      %{"job" => task} =
+        payload!(
+          call_tool("agents_run", %{
+            "persona" => "claude-builder",
+            "prompt" => "y",
+            "parent_job" => root,
+            "wait_seconds" => 5
+          })
+        )
+
+      assert %{"parent_job" => ^root, "depth" => 1} = task
+
+      %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"agent" => worker}))
+      assert [%{"parent_job" => ^root, "root_job" => ^root, "depth" => 1}] = jobs
+    end
+
+    test "a parent_job that is not running is invalid_input" do
+      worker = start!(%{"persona" => "claude-builder"})
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool("agents_submit", %{
+                   "agent" => worker,
+                   "prompt" => "x",
+                   "parent_job" => "job_nope"
+                 })
+               )
+    end
+  end
+
   describe "idempotency" do
     test "a repeated submit with the same key returns the first job, read fresh" do
       name = start!(%{"persona" => "claude-builder"})

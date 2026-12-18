@@ -45,7 +45,8 @@ defmodule Fio.Agents do
   @statuses ~w(queued running completed failed cancelled interrupted lost)
   @active ~w(queued running)
   # What a scoped caller sees of a job an admin created.
-  @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd)
+  @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd
+                     parent_job root_job depth)
 
   @read [:admin, :scoped]
   # fio's labels on agents.
@@ -396,6 +397,12 @@ defmodule Fio.Agents do
   }
   @wait %{"type" => "integer", "minimum" => 0, "maximum" => 600}
   @kind %{"type" => "string", "enum" => ["leader", "owner", "task"]}
+  @parent_job %{
+    "type" => "string",
+    "description" =>
+      "The running job this one is delegated from. The job records parent_job, root_job " <>
+        "and depth; the node's delegation limits apply."
+  }
   @parent %{
     "type" => ["string", "null"],
     "description" =>
@@ -728,6 +735,7 @@ defmodule Fio.Agents do
         "prompt" => %{"type" => "string"},
         "wait_seconds" => @wait,
         "label" => %{"type" => "string", "description" => "Short label to find the job later."},
+        "parent_job" => @parent_job,
         "idempotency_key" => @idempotency_key
       },
       "required" => ["agent", "prompt"]
@@ -739,7 +747,9 @@ defmodule Fio.Agents do
   @spec submit(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def submit(%{"agent" => name, "prompt" => prompt} = args, caller) do
     start = fn ->
-      opts = [label: args["label"], actor: role(caller), server: Runtime.server()]
+      opts =
+        [label: args["label"], actor: role(caller), server: Runtime.server()]
+        |> put_parent_job(args)
 
       case GenAgentServer.submit(name, prompt, opts) do
         {:ok, id} -> {:ok, %{"job_id" => id}}
@@ -779,6 +789,7 @@ defmodule Fio.Agents do
         "options" => @options,
         "wait_seconds" => @wait,
         "label" => %{"type" => "string"},
+        "parent_job" => @parent_job,
         "parent" => @parent,
         "idempotency_key" => @idempotency_key
       },
@@ -799,6 +810,8 @@ defmodule Fio.Agents do
         actor: role(caller),
         server: Runtime.server()
       ]
+
+      opts = put_parent_job(opts, args)
 
       case GenAgentServer.run(prompt, opts) do
         {:ok, id} ->
@@ -1008,7 +1021,9 @@ defmodule Fio.Agents do
       job |> Map.take(@runner_visible) |> Map.merge(meta)
     else
       job
-      |> Map.take(~w(id agent status label prompt submitted_at finished_at progress))
+      |> Map.take(
+        ~w(id agent status label prompt submitted_at finished_at progress parent_job root_job depth)
+      )
       |> Map.update("progress", nil, &(&1 && Map.take(&1, ~w(events tool_calls last_activity))))
       |> Map.merge(meta)
     end
@@ -1038,6 +1053,11 @@ defmodule Fio.Agents do
 
   defp filter_parent(jobs, nil), do: jobs
   defp filter_parent(jobs, parent), do: Enum.filter(jobs, &(&1["parent"] == parent))
+
+  defp put_parent_job(opts, %{"parent_job" => id}) when is_binary(id),
+    do: Keyword.put(opts, :parent_job, id)
+
+  defp put_parent_job(opts, _args), do: opts
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
@@ -1179,6 +1199,12 @@ defmodule Fio.Agents do
 
   defp tagged(:backend_start_failed, reason, caller),
     do: {:error, :unavailable, "the agent could not be started" <> detail(reason, caller)}
+
+  defp tagged(:delegation_limit, {_, what, max}, _caller),
+    do: {:error, :limit_reached, "delegation limit reached: #{what} at most #{max}"}
+
+  defp tagged(:invalid_parent_job, {_, why}, _caller),
+    do: {:error, :invalid_input, "parent_job is not a running job here (#{why})"}
 
   defp tagged(:invalid_labels, {_, {:value, @parent_label}}, _caller),
     do:

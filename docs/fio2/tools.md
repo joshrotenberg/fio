@@ -1153,6 +1153,10 @@ Input:
       "description": "Short label to find the job later.",
       "type": "string"
     },
+    "parent_job": {
+      "description": "The running job this one is delegated from. The job records parent_job, root_job and depth; the node's delegation limits apply.",
+      "type": "string"
+    },
     "prompt": {
       "type": "string"
     },
@@ -1223,6 +1227,10 @@ Input:
         "string",
         "null"
       ]
+    },
+    "parent_job": {
+      "description": "The running job this one is delegated from. The job records parent_job, root_job and depth; the node's delegation limits apply.",
+      "type": "string"
     },
     "persona": {
       "description": "Persona name.",
