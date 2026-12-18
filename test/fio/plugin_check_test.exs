@@ -44,4 +44,19 @@ defmodule Fio.Plugin.CheckTest do
              {"nodes", ["nodes_self"]}
            ]
   end
+
+  test "mix fio.check says when the token cannot start agents" do
+    report = fn tools, access ->
+      ExUnit.CaptureIO.capture_io(fn ->
+        Mix.Tasks.Fio.Check.print(@url, %{
+          "node" => %{"name" => "n", "version" => "0", "access" => access},
+          "tools" => tools
+        })
+      end)
+    end
+
+    assert report.(~w(nodes_self agents_job_get), "admin") =~ "No agents_run"
+    refute report.(~w(nodes_self agents_run), "admin") =~ "No agents_run"
+    assert report.(~w(nodes_self), "runner") =~ "not the admin token"
+  end
 end

@@ -21,7 +21,7 @@ description: Use when the user asks to check the fio connection, whether this se
    - the node's name and version from `nodes_self`;
    - the `fio` tools in your catalog, grouped by facility (the part of the
      name before the first underscore), one line per facility;
-   - whether `agents_*` tools are present, since without them the node
-     cannot run agents yet.
+   - whether `agents_run` is present, since without it the node cannot
+     start agents.
 
 Do not start any work as part of the check.

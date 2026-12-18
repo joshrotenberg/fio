@@ -11,8 +11,8 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| D1: init, plugin, skills, check, notes | `fio2/plugin-d1` | #185, draft |
-| D2: verify "done when" once B's `agents_*` tools land; adjust skill names to what B ships | | waiting on B |
+| D1: init, plugin, skills, check, notes | `fio2/plugin-d1` | #185, merged |
+| D2: done-when verified after B2; skill test requires served tools; check requires `agents_run` | `fio2/plugin-d2` | draft PR |
 
 ## Decisions
 
@@ -30,6 +30,9 @@
 | 2026-12-18 | `read_token` (init) and the helper (every connect) use the same rules: an `"admin": "<token>"` pair on one line, else the whole file trimmed; token characters `[A-Za-z0-9._~+/=-]`. A test runs both on the same files and requires agreement | Fresh review: they disagreed on non-url-safe tokens and multi-line JSON, so init could pass and every connect fail |
 | 2026-12-18 | The helper also refuses a token file others can read, on every connect | Fresh review: init checked the mode only once |
 | 2026-12-18 | `--dry-run` does not call the node | A call writes an Activity event; a dry run changes nothing |
+| 2026-12-18 | Skill test: a tool a skill names must be served, unless its facility is not served yet and design.md lists it (`owners_ask`, `tasks_start`, `policy_check` today) | Coordinator, after B2 merged: no planned names for facilities that exist |
+| 2026-12-18 | `fio-check` and `mix fio.check` treat a missing `agents_run` as "cannot start agents", not any missing `agents_*` | Between B1 and B2 a node had agents read tools and could not start work |
+| 2026-12-18 | The leader skill passes `parent: "leader"` to `agents_run` and lists its work with `agents_job_list` and `parent: "leader"` | B2 records kind and parent; this answers "what did I start" with one call |
 | 2026-12-18 | Reviews by a fresh Claude reviewer while Codex usage is out (Josh, 2026-12-18) | |
 
 ## Backend agnostic
@@ -71,14 +74,19 @@ Josh, 2026-12-18 (design.md via PR 182): fio works with one backend only.
 ## Next session needs to know
 
 - Read `docs/fio2/README.md`, `design.md`, Brief D in `briefs.md`.
-- Verified on 2026-12-18 against a dev node: init installs into isolated
-  `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, both clients list `nodes_self` and
-  `activity_tail` from the plugin's server, and a fresh `claude -p "Check the
-  fio connection."` with only the plugin reported node, access and tools. A
-  fresh "list fio's agents and run a task" reported that the node has no
-  agents tools and did not fall back to another agent runner.
-- "Done when" (a fresh session lists agents and runs a task through fio)
-  needs B. When B merges: rerun those two prompts, and make the skill test
-  require that every tool the leader skill names is served.
+- **Done when is met** (2026-12-18, main at 22f1ba0 plus D2): a fresh
+  `claude -p "List fio's agents, then run a small task through fio: ask an
+  agent to summarize in one sentence what a fio node is."` with only the
+  plugin listed no agents and four personas, ran the task with `agents_run`
+  as `claude-reviewer` with `parent: "leader"`, waited on job
+  `job_b20a31096663` (completed, about 7 s) and reported the answer.
+  `agents_job_list` shows the job with kind `task`, parent `leader`.
+- Found while verifying, for the agents owner: `agents_job_list` with
+  `view: "summary"` and a `parent` filter returns nothing, because summary
+  entries carry no `agent` field, so `with_job_meta` finds no kind or parent
+  (`lib/fio/agents.ex`, `job_list` and `with_job_meta`). The default full
+  view works, and the skill uses it.
+- Not verified with Codex as the outside client (Codex usage is out until
+  next week). Its plugin install and MCP connection were verified in D1.
 - GitHub Actions is blocked by billing; record local check results in each
   PR body.

@@ -39,11 +39,12 @@ defmodule Fio.PluginTest do
       end
     end
 
-    # A skill may name a tool the design lists before a facility serves it
-    # (the leader skill names the agents tools package B adds). Nothing else.
-    test "skills name only tools that are served or in design.md" do
+    # A skill names only served tools. The one exception is a tool of a
+    # facility the node does not serve yet, as long as design.md lists it.
+    test "skills name only served tools, or design.md tools of facilities not built yet" do
       served = Enum.map(Fio.Facilities.tools(), & &1.name)
-      known = served ++ design_tools()
+      built = Enum.map(Fio.Facilities.all(), & &1.name)
+      planned = Enum.reject(design_tools(), &(namespace(&1) in built))
 
       for path <- Path.wildcard("plugin/skills/*/SKILL.md") do
         named =
@@ -53,7 +54,8 @@ defmodule Fio.PluginTest do
           |> Enum.map(&Enum.join(&1, "_"))
           |> Enum.uniq()
 
-        assert named -- known == [], "#{path} names unknown tools: #{inspect(named -- known)}"
+        unknown = named -- (served ++ planned)
+        assert unknown == [], "#{path} names tools that are not served: #{inspect(unknown)}"
       end
 
       leader = File.read!("plugin/skills/fio-leader/SKILL.md")
@@ -62,6 +64,8 @@ defmodule Fio.PluginTest do
           do: assert(leader =~ "`#{tool}`")
     end
   end
+
+  defp namespace(tool), do: tool |> String.split("_", parts: 2) |> hd()
 
   # Facility namespaces from design.md's facilities table, such as `agents_*`.
   defp namespaces do
