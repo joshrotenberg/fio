@@ -99,6 +99,25 @@ defmodule Fio.AgentsWriteTest do
       assert Meta.for_agents([name]) == %{}
     end
 
+    test "a run agent's kind and parent stay in fio's row, so its jobs keep them" do
+      %{"job" => %{"id" => id, "agent" => agent}} =
+        payload!(
+          call_tool("agents_run", %{
+            "persona" => "claude-builder",
+            "prompt" => "slow:1000",
+            "parent" => "p1",
+            "wait_seconds" => 0
+          })
+        )
+
+      assert %{"agent" => %{"kind" => "task", "parent" => "p2"}} =
+               payload!(call_tool("agents_agent_update", %{"agent" => agent, "parent" => "p2"}))
+
+      payload!(call_tool("agents_job_wait", %{"job_id" => id, "wait_seconds" => 10}))
+      %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"parent" => "p2"}))
+      assert [%{"id" => ^id, "kind" => "task", "parent" => "p2"}] = jobs
+    end
+
     test "a parent that cannot be a label is invalid_input" do
       assert %{"error" => %{"code" => "invalid_input"}} =
                payload!(

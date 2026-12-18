@@ -559,16 +559,24 @@ defmodule Fio.Agents do
   @spec agent_update(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_update(%{"agent" => name} = args, caller) do
     meta? = Map.has_key?(args, "kind") or Map.has_key?(args, "parent")
-    current = current_meta(name)
+    agent = read_agent(name)
+    current = if agent, do: Map.take(agent, ~w(kind parent)), else: %{}
 
-    if meta? and current["kind"] == nil and not Map.has_key?(args, "kind") do
-      {:error, :invalid_input, "agent #{inspect(name)} has no kind yet; set kind too"}
-    else
-      do_update(name, args, meta?, current, caller)
+    cond do
+      meta? and current["kind"] == nil and not Map.has_key?(args, "kind") ->
+        {:error, :invalid_input, "agent #{inspect(name)} has no kind yet; set kind too"}
+
+      # A run agent's labels would live only as long as it does; its jobs
+      # are listed after it is gone, so its kind and parent stay in fio's row.
+      meta? and agent["ephemeral"] == true ->
+        update_run_agent(name, args, current, caller)
+
+      true ->
+        do_update(name, args, meta?, agent, caller)
     end
   end
 
-  defp do_update(name, args, meta?, current, caller) do
+  defp do_update(name, args, meta?, agent, caller) do
     # Only the fields this tool declares reach the server.
     changes =
       Map.take(
@@ -576,30 +584,60 @@ defmodule Fio.Agents do
         ~w(persona backend options replace_options runner_access reset_session force)
       )
 
-    # Kind and parent are labels; a labels-only update does not restart.
-    changes =
-      if meta?,
-        do:
-          Map.put(changes, "labels", %{
-            @kind_label => Map.get(args, "kind", current["kind"]),
-            @parent_label => Map.get(args, "parent", current["parent"])
-          }),
-        else: changes
-
+    changes = if meta?, do: Map.put(changes, "labels", label_changes(args, agent)), else: changes
     server = [server: Runtime.server()]
+    result = GenAgentServer.update_agent(name, changes, server)
 
-    reply(GenAgentServer.update_agent(name, changes, server), caller, fn _ ->
-      if meta?, do: Meta.delete(name)
+    reply(result, caller, fn _ ->
+      # An older row goes once the labels are on disk.
+      if meta? and persisted?(result), do: Meta.delete(name)
       {:ok, agent} = GenAgentServer.get_agent(name, server)
       %{"agent" => agent |> List.wrap() |> with_meta() |> hd()}
     end)
   end
 
-  # Kind and parent as fio reads them now: labels, else an older fio row.
-  defp current_meta(name) do
+  # Only the keys asked for, so concurrent updates of kind and of parent do
+  # not undo each other. An agent known only from an older row gets its kind
+  # carried over.
+  defp label_changes(args, agent) do
+    labels = (agent && agent["labels"]) || %{}
+
+    %{}
+    |> put_present(args, "kind", @kind_label)
+    |> put_present(args, "parent", @parent_label)
+    |> then(fn changes ->
+      if labels[@kind_label] == nil and not Map.has_key?(changes, @kind_label),
+        do: Map.put(changes, @kind_label, agent && agent["kind"]),
+        else: changes
+    end)
+  end
+
+  defp put_present(changes, args, key, label) do
+    if Map.has_key?(args, key), do: Map.put(changes, label, args[key]), else: changes
+  end
+
+  defp update_run_agent(name, args, current, caller) do
+    :ok =
+      Meta.put!(
+        name,
+        Map.get(args, "kind", current["kind"]),
+        Map.get(args, "parent", current["parent"])
+      )
+
+    case read_agent(name) do
+      nil -> error({:error, {:unknown_agent, name}}, caller)
+      agent -> {:ok, %{"agent" => agent}}
+    end
+  end
+
+  defp persisted?({:ok, _, opts}) when is_list(opts), do: Keyword.get(opts, :persisted, true)
+  defp persisted?(_result), do: true
+
+  # The agent with fio's kind and parent, or nil.
+  defp read_agent(name) do
     case GenAgentServer.get_agent(name, server: Runtime.server()) do
-      {:ok, agent} -> agent |> List.wrap() |> with_meta() |> hd() |> Map.take(~w(kind parent))
-      _ -> %{}
+      {:ok, agent} -> agent |> List.wrap() |> with_meta() |> hd()
+      _ -> nil
     end
   end
 
@@ -984,9 +1022,12 @@ defmodule Fio.Agents do
     names = agents |> Enum.filter(&is_binary/1) |> Enum.uniq()
     rows = Meta.for_agents(names)
 
+    # Labels only for names without a row; listing agents asks each one for
+    # its status, so skip it when nothing needs it.
     live =
-      GenAgentServer.list_agents(server: Runtime.server())
-      |> Map.new(&{&1["name"], &1})
+      if Enum.all?(names, &Map.has_key?(rows, &1)),
+        do: %{},
+        else: GenAgentServer.list_agents(server: Runtime.server()) |> Map.new(&{&1["name"], &1})
 
     jobs
     |> Enum.zip(agents)
@@ -1139,10 +1180,13 @@ defmodule Fio.Agents do
   defp tagged(:backend_start_failed, reason, caller),
     do: {:error, :unavailable, "the agent could not be started" <> detail(reason, caller)}
 
-  defp tagged(:invalid_labels, _reason, _caller),
+  defp tagged(:invalid_labels, {_, {:value, @parent_label}}, _caller),
     do:
       {:error, :invalid_input,
        "parent must be at most 256 bytes of text without control characters"}
+
+  defp tagged(:invalid_labels, reason, caller),
+    do: {:error, :invalid_input, "the agent's labels cannot be saved" <> detail(reason, caller)}
 
   defp tagged(_tag, reason, caller),
     do: {:error, :internal, "request failed" <> detail(reason, caller)}
