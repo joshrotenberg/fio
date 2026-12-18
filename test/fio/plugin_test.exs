@@ -5,6 +5,9 @@ defmodule Fio.PluginTest do
 
   @moduletag :tmp_dir
 
+  # Backticked words in the skills that are arguments or error codes, not tools.
+  @non_tool_words ~w(idempotency_key invalid_input)
+
   defp read_json(path), do: path |> File.read!() |> JSON.decode!()
 
   defp write_private(path, contents) do
@@ -39,21 +42,31 @@ defmodule Fio.PluginTest do
       end
     end
 
-    # A skill may name a tool the design lists before a facility serves it
-    # (the leader skill names the agents tools package B adds). Nothing else.
-    test "skills name only tools that are served or in design.md" do
+    # A skill names only served tools. The one exception is a tool of a
+    # facility the node does not serve yet, as long as design.md lists it.
+    test "skills name only served tools, or design.md tools of facilities not built yet" do
       served = Enum.map(Fio.Facilities.tools(), & &1.name)
-      known = served ++ design_tools()
+      built = Enum.map(Fio.Facilities.all(), & &1.name)
+      planned = Enum.reject(design_tools(), &(namespace(&1) in built))
+
+      assert "agents" in namespaces()
 
       for path <- Path.wildcard("plugin/skills/*/SKILL.md") do
-        named =
-          ~r/`([a-z]+)_([a-z_]+)`/
+        {named, other} =
+          ~r/`([a-z]+_[a-z_]+)`/
           |> Regex.scan(File.read!(path), capture: :all_but_first)
-          |> Enum.filter(fn [ns, _] -> ns in namespaces() end)
-          |> Enum.map(&Enum.join(&1, "_"))
+          |> List.flatten()
           |> Enum.uniq()
+          |> Enum.split_with(&(namespace(&1) in namespaces()))
 
-        assert named -- known == [], "#{path} names unknown tools: #{inspect(named -- known)}"
+        assert named != [], "#{path} names no tools"
+        unknown = named -- (served ++ planned)
+        assert unknown == [], "#{path} names tools that are not served: #{inspect(unknown)}"
+
+        # Anything else in backticks with an underscore is an argument or an
+        # error code, never a misspelled tool such as `agent_run`.
+        stray = other -- @non_tool_words
+        assert stray == [], "#{path} names unknown tools or words: #{inspect(stray)}"
       end
 
       leader = File.read!("plugin/skills/fio-leader/SKILL.md")
@@ -62,6 +75,26 @@ defmodule Fio.PluginTest do
           do: assert(leader =~ "`#{tool}`")
     end
   end
+
+  # Arguments and result fields the leader skill tells a session to use.
+  test "the arguments and fields the leader skill uses exist on those tools" do
+    leader = File.read!("plugin/skills/fio-leader/SKILL.md")
+
+    for {tool, side, field} <- [
+          {"agents_run", :input, "parent"},
+          {"agents_run", :input, "persona"},
+          {"agents_run", :input, "idempotency_key"},
+          {"agents_submit", :input, "idempotency_key"},
+          {"agents_job_list", :input, "parent"},
+          {"agents_job_wait", :output, "done"}
+        ] do
+      assert leader =~ field
+      %{^side => schema} = Enum.find(Fio.Facilities.tools(), &(&1.name == tool))
+      assert Map.has_key?(schema["properties"] || %{}, field), "#{tool} has no #{side} #{field}"
+    end
+  end
+
+  defp namespace(tool), do: tool |> String.split("_", parts: 2) |> hd()
 
   # Facility namespaces from design.md's facilities table, such as `agents_*`.
   defp namespaces do

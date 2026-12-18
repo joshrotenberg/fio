@@ -66,8 +66,8 @@ defmodule Mix.Tasks.Fio.Check do
     if node["access"] != "admin",
       do: shell.info("This token is not the admin token. The leader seat needs the admin token.")
 
-    unless Enum.any?(tools, &String.starts_with?(&1, "agents_")),
-      do: shell.info("No agents_* tools: this node cannot run agents yet.")
+    unless "agents_run" in tools,
+      do: shell.info("No agents_run: this token cannot start agents on this node.")
 
     :ok
   end
