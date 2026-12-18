@@ -17,7 +17,7 @@
 | 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
 | 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
 | 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, merged |
-| Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; changes under "Unreleased", no release |
+| Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, merged; changes under "Unreleased", no release |
 
 ## Decisions
 
