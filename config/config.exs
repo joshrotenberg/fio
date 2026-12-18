@@ -23,6 +23,9 @@ config :fio,
 config :fio, Fio.Agents,
   base: %{"backend" => "claude"},
   max_concurrent: 4,
+  # Idempotency keys are kept this long after the start they name, then
+  # pruned (checked hourly); a repeat after that starts the work again.
+  requests: [ttl_ms: :timer.hours(24), prune_every_ms: :timer.hours(1)],
   personas: %{
     "claude-builder" => %{
       "backend" => "claude",
