@@ -99,7 +99,7 @@ defmodule Fio.AgentsWriteTest do
       assert Meta.for_agents([name]) == %{}
     end
 
-    test "a run agent's kind and parent stay in fio's row, so its jobs keep them" do
+    test "a run's job carries kind and parent as labels; fio keeps no row" do
       %{"job" => %{"id" => id, "agent" => agent}} =
         payload!(
           call_tool("agents_run", %{
@@ -110,68 +110,39 @@ defmodule Fio.AgentsWriteTest do
           })
         )
 
-      # While it runs it carries kind and parent as labels.
       {:ok, live} = GenAgentServer.get_agent(agent, server: Runtime.server())
       assert live["labels"] == %{"fio.kind" => "task", "fio.parent" => "p1"}
 
-      assert agent in Enum.map(
-               GenAgentServer.list_agents(
-                 labels: %{"fio.parent" => "p1"},
-                 server: Runtime.server()
-               ),
-               & &1["name"]
-             )
-
-      assert %{"agent" => %{"kind" => "task", "parent" => "p2"}} =
+      # Fixed at the run: the job keeps what its agent had.
+      assert %{"error" => %{"code" => "invalid_input"}} =
                payload!(call_tool("agents_agent_update", %{"agent" => agent, "parent" => "p2"}))
 
       payload!(call_tool("agents_job_wait", %{"job_id" => id, "wait_seconds" => 10}))
-      %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"parent" => "p2"}))
-      assert [%{"id" => ^id, "kind" => "task", "parent" => "p2"}] = jobs
+      assert Meta.for_agents([agent]) == %{}
+
+      # The agent is gone; the job still says what it was.
+      %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"parent" => "p1"}))
+      assert [%{"id" => ^id, "kind" => "task", "parent" => "p1"}] = jobs
+
+      %{"jobs" => jobs} =
+        payload!(call_tool("agents_job_list", %{"parent" => "p1", "view" => "summary"}))
+
+      assert [%{"id" => ^id, "kind" => "task"}] = jobs
     end
 
-    test "a bad parent on a run, or on a run agent's update, changes nothing" do
-      rows = Fio.Repo.aggregate(Meta, :count)
-      long = String.duplicate("x", 300)
+    test "a bad parent on a run is invalid_input and starts nothing" do
+      before = length(GenAgentServer.list_agents(server: Runtime.server()))
 
       assert %{"error" => %{"code" => "invalid_input"}} =
                payload!(
                  call_tool("agents_run", %{
                    "persona" => "claude-builder",
                    "prompt" => "x",
-                   "parent" => long
+                   "parent" => String.duplicate("x", 300)
                  })
                )
 
-      assert Fio.Repo.aggregate(Meta, :count) == rows
-
-      %{"job" => %{"id" => id, "agent" => agent}} =
-        payload!(
-          call_tool("agents_run", %{
-            "persona" => "claude-builder",
-            "prompt" => "slow:1000",
-            "parent" => "p1"
-          })
-        )
-
-      assert %{"error" => %{"code" => "invalid_input"}} =
-               payload!(call_tool("agents_agent_update", %{"agent" => agent, "parent" => long}))
-
-      assert %{^agent => %{"parent" => "p1"}} = Meta.for_agents([agent])
-
-      # Once the run is over its agent is gone: not_found, row unchanged.
-      payload!(call_tool("agents_job_wait", %{"job_id" => id, "wait_seconds" => 10}))
-
-      assert %{"error" => %{"code" => "not_found"}} =
-               payload!(
-                 call_tool("agents_agent_update", %{
-                   "agent" => agent,
-                   "kind" => "task",
-                   "parent" => "p3"
-                 })
-               )
-
-      assert %{^agent => %{"parent" => "p1"}} = Meta.for_agents([agent])
+      assert length(GenAgentServer.list_agents(server: Runtime.server())) == before
     end
 
     test "a parent that cannot be a label is invalid_input" do
@@ -248,8 +219,22 @@ defmodule Fio.AgentsWriteTest do
       assert job["status"] == "completed"
       assert job["result"]["text"] =~ "review it"
 
-      assert %{"kind" => "task", "parent" => "leader"} =
-               Meta.for_agents([job["agent"]])[job["agent"]]
+      # The scoped caller started it, so it sees its kind and parent.
+      assert job["labels"] == %{"fio.kind" => "task", "fio.parent" => "leader"}
+
+      for view <- ["full", "summary"] do
+        %{"jobs" => jobs} =
+          payload!(
+            call_tool("agents_job_list", %{"parent" => "leader", "view" => view}, access: :scoped)
+          )
+
+        assert job["id"] in Enum.map(jobs, & &1["id"])
+      end
+
+      %{"job" => admin_view} =
+        payload!(call_tool("agents_job_get", %{"job_id" => job["id"]}))
+
+      assert admin_view["labels"] == %{"fio.kind" => "task", "fio.parent" => "leader"}
     end
 
     test "scoped run must name a persona" do

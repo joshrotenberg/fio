@@ -23,7 +23,7 @@
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 52e034a (labels on run) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to b51649c (job labels) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
 | 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
 | 2026-12-18 | No task store yet | Tasks is stage two |
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
@@ -48,6 +48,7 @@
 | 2026-12-18 | Lineage: `parent_job` on `agents_submit` and `agents_run`; `parent_job`, `root_job`, `depth` on jobs, list entries and the scoped projection; delegation limits pass through from config | gen_agent_server lineage (197) |
 | 2026-12-18 | Scoped principals: named scoped tokens from `config :fio, Fio.MCP, principals:` (token and scope), checked at boot; agents calls pass the principal's `GenAgentServer.Scope`; visibility and full records follow the scope (own jobs = created by the principal); monitor and agent_message refused to principals; idempotency keys per principal. The shared scoped token keeps its runner behaviour | gen_agent_server scoped principals (198) |
 | 2026-12-18 | `Fio.Agents.Feed` subscribes to job changes (`subscribe_job_changes`); the change right after its position is appended from the message, anything else is caught up from `job_changes`; a fallback read every 5 s; resubscribes 500 ms after the agent server's jobs process goes down. A busy feed loses nothing (messages queue); only a feed that was down can skip | gen_agent_server job change subscription (199) |
+| 2026-12-18 | Job kind and parent come from the job's labels (a snapshot at submit), shown only where `job_labels_visible?` allows; run agents' kind and parent are fixed at the run; fio writes no `agents_meta` rows for runs | gen_agent_server job labels (203) |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -60,7 +61,7 @@
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
 | Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
 | A job accepted or settled is on disk before the call returns | The job log writer is asynchronous: an abrupt stop can lose an accepted job or a settled result | Nothing yet; written down. Ask: a synchronous (or acknowledged) write for acceptance and settlement |
-| Labels on agents | Labels on agents (196) and on `run` (202), but job records carry none | Run agents get labels while they exist; `agents_meta` keeps their kind and parent for their jobs afterwards (rows not pruned yet). Ask: the agent's labels copied onto its jobs |
+| Labels on agents | Done upstream: agents (196), run (202), job labels (203) | `agents_meta` now only for agents and jobs from before labels; no new rows. Could be dropped with a migration once old jobs have expired |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, never pruned yet; a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
 | Job changes pushed to a listener, and lost jobs from recovery in that feed | Done upstream (199): `subscribe_job_changes`; the feed subscribes | Still relies on the cursor format `<epoch>:<position>` to read a new run from position 0 |
