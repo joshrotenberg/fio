@@ -330,6 +330,84 @@ defmodule Fio.AgentsWriteTest do
       assert [%{"parent_job" => ^root, "root_job" => ^root, "depth" => 1}] = jobs
     end
 
+    test "a finished parent, or a bad one on run, is invalid_input and starts nothing" do
+      lead = start!(%{"persona" => "claude-builder"})
+
+      %{"job" => %{"id" => done, "status" => "completed"}} =
+        payload!(
+          call_tool("agents_submit", %{"agent" => lead, "prompt" => "x", "wait_seconds" => 5})
+        )
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool("agents_submit", %{
+                   "agent" => lead,
+                   "prompt" => "y",
+                   "parent_job" => done
+                 })
+               )
+
+      rows = Fio.Repo.aggregate(Meta, :count)
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool("agents_run", %{
+                   "persona" => "claude-builder",
+                   "prompt" => "z",
+                   "parent_job" => "job_nope"
+                 })
+               )
+
+      assert Fio.Repo.aggregate(Meta, :count) == rows
+    end
+
+    test "a scoped caller cannot delegate from an admin's job" do
+      shared = start!(%{"persona" => "claude-builder", "runner_access" => true})
+
+      %{"job" => %{"id" => admin_job}} =
+        payload!(call_tool("agents_submit", %{"agent" => shared, "prompt" => "slow:1500"}))
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool(
+                   "agents_submit",
+                   %{"agent" => shared, "prompt" => "x", "parent_job" => admin_job},
+                   access: :scoped
+                 )
+               )
+    end
+
+    test "a scoped caller sees a lineage link only to a job it can see" do
+      private = start!(%{"persona" => "claude-builder"})
+      shared = start!(%{"persona" => "claude-builder", "runner_access" => true})
+
+      %{"job" => %{"id" => root}} =
+        payload!(call_tool("agents_submit", %{"agent" => private, "prompt" => "slow:1500"}))
+
+      %{"job" => %{"id" => child}} =
+        payload!(
+          call_tool("agents_submit", %{
+            "agent" => shared,
+            "prompt" => "x",
+            "parent_job" => root,
+            "wait_seconds" => 5
+          })
+        )
+
+      %{"job" => seen} =
+        payload!(call_tool("agents_job_get", %{"job_id" => child}, access: :scoped))
+
+      assert seen["depth"] == 1
+      refute Map.get(seen, "parent_job")
+      refute Map.get(seen, "root_job")
+
+      %{"jobs" => jobs} =
+        payload!(call_tool("agents_job_list", %{"agent" => shared}, access: :scoped))
+
+      assert [entry] = jobs
+      refute Map.get(entry, "parent_job")
+    end
+
     test "a parent_job that is not running is invalid_input" do
       worker = start!(%{"persona" => "claude-builder"})
 

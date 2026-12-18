@@ -45,8 +45,7 @@ defmodule Fio.Agents do
   @statuses ~w(queued running completed failed cancelled interrupted lost)
   @active ~w(queued running)
   # What a scoped caller sees of a job an admin created.
-  @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd
-                     parent_job root_job depth)
+  @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd depth)
 
   @read [:admin, :scoped]
   # fio's labels on agents.
@@ -745,7 +744,13 @@ defmodule Fio.Agents do
 
   @doc "Submits a prompt to a named agent."
   @spec submit(map(), Fio.Facility.caller()) :: Fio.Facility.result()
-  def submit(%{"agent" => name, "prompt" => prompt} = args, caller) do
+  def submit(args, caller) do
+    if parent_job_allowed?(args, caller),
+      do: do_submit(args, caller),
+      else: {:error, :invalid_input, "parent_job is not a running job here (unknown)"}
+  end
+
+  defp do_submit(%{"agent" => name, "prompt" => prompt} = args, caller) do
     start = fn ->
       opts =
         [label: args["label"], actor: role(caller), server: Runtime.server()]
@@ -800,7 +805,13 @@ defmodule Fio.Agents do
 
   @doc "Runs a one-off task."
   @spec run(map(), Fio.Facility.caller()) :: Fio.Facility.result()
-  def run(%{"prompt" => prompt} = args, caller) do
+  def run(args, caller) do
+    if parent_job_allowed?(args, caller),
+      do: do_run(args, caller),
+      else: {:error, :invalid_input, "parent_job is not a running job here (unknown)"}
+  end
+
+  defp do_run(%{"prompt" => prompt} = args, caller) do
     start = fn ->
       opts = [
         persona: args["persona"],
@@ -1004,7 +1015,9 @@ defmodule Fio.Agents do
 
     if GenAgentServer.job_created_by(job["id"], opts) == :runner do
       code = GenAgentServer.job_error_code(job["id"], opts)
+
       %{job | "error" => job["error"] && (code || "backend_error"), "error_info" => nil}
+      |> runner_links()
     else
       Map.take(job, @runner_visible)
     end
@@ -1026,7 +1039,19 @@ defmodule Fio.Agents do
       )
       |> Map.update("progress", nil, &(&1 && Map.take(&1, ~w(events tool_calls last_activity))))
       |> Map.merge(meta)
+      |> then(&if(role == :runner, do: runner_links(&1), else: &1))
     end
+  end
+
+  # A scoped caller sees a lineage link only when it can see the job it
+  # points at, as gen_agent_server does for runners.
+  defp runner_links(job) do
+    Enum.reduce(~w(parent_job root_job), job, fn key, acc ->
+      case acc[key] do
+        id when is_binary(id) -> if visible?(id, :runner), do: acc, else: Map.put(acc, key, nil)
+        _ -> acc
+      end
+    end)
   end
 
   # Each job gets its agent's kind and parent.
@@ -1058,6 +1083,15 @@ defmodule Fio.Agents do
     do: Keyword.put(opts, :parent_job, id)
 
   defp put_parent_job(opts, _args), do: opts
+
+  # A scoped caller may delegate only from a job a scoped caller started, so
+  # it cannot attach work to an admin's job or use up its delegation budget.
+  defp parent_job_allowed?(%{"parent_job" => id}, caller) when is_binary(id) do
+    role(caller) == :admin or
+      GenAgentServer.job_created_by(id, server: Runtime.server()) == :runner
+  end
+
+  defp parent_job_allowed?(_args, _caller), do: true
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
