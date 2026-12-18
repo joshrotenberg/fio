@@ -15,9 +15,9 @@
 | 1: labels on agents | `feat/agent-labels` | genagent/gen_agent_server#196, merged |
 | 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, merged |
 | 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
-| 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, draft, reviewed |
-| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, review running |
-| Release prep: version bump and changelog | not started | no tag or Hex publish until Josh says so |
+| 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
+| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, reviewed, findings applied |
+| Release prep: changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; stays 0.7.0 (never released); no tag or Hex publish until Josh says so |
 
 ## Decisions
 
@@ -49,8 +49,30 @@
   The repo has no credo or dialyzer.
 - Every PR body has "Tool surface", "Review" and "Local checks" sections and
   updates README.md in the same PR. No version bump, tag or Hex publish: a
-  release is Josh's call. #196 and #197 are unreleased.
-- Not covered by #198, open for Josh: project roots, per-operation grants,
-  history and memory grants, live revocation without restart, scope-aware
-  monitor, usage and tasks, and the plain runner token still reaching a
-  principal's run agents.
+  release is Josh's call. Nothing since v0.6.0 is released; 0.7.0 was never
+  tagged or published, so #201 keeps that number.
+
+## Open items
+
+Parts of #153 not covered by #198:
+
+- Project roots and per-operation grants.
+- History and memory grants.
+- Live revocation without a restart (scopes are read at start).
+- Scope-aware `monitor`, `usage`, the task tools, `agent_message` and
+  `hook_event`. Scoped principals are refused these with
+  `scope_unsupported` until then.
+
+Known limits:
+
+- The plain runner token can still reach a principal's `run` agents.
+- Session agent detection keys on the session agent being busy, not on the
+  caller. The principal token must stay with the session agent only, and
+  delegation depth is effectively 1 under inference.
+- A new principal given an old principal's name inherits its jobs (full
+  details).
+- A session report an agent sent to a manager that then crashed is lost: the
+  relaunch resumes the last saved session id (#200).
+- Behaviour change in #200: `GenAgent.stop(name)` with GenAgent's default
+  supervisor no longer stops a server agent; use
+  `GenAgentServer.stop_agent/2` or `GenAgent.stop(name, GenAgentServer.Agents)`.
