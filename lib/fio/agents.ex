@@ -957,9 +957,17 @@ defmodule Fio.Agents do
   end
 
   # Each job gets its agent's kind and parent.
+  # Summary entries carry no agent, so it is read from the full job.
   defp with_job_meta(jobs) do
-    meta = jobs |> Enum.map(& &1["agent"]) |> Enum.filter(&is_binary/1) |> Meta.for_agents()
-    Enum.map(jobs, &Map.merge(&1, meta[&1["agent"]] || %{"kind" => nil, "parent" => nil}))
+    opts = [server: Runtime.server()]
+    agents = Enum.map(jobs, &full_job(&1, opts)["agent"])
+    meta = agents |> Enum.filter(&is_binary/1) |> Meta.for_agents()
+
+    jobs
+    |> Enum.zip(agents)
+    |> Enum.map(fn {job, agent} ->
+      Map.merge(job, meta[agent] || %{"kind" => nil, "parent" => nil})
+    end)
   end
 
   defp filter_parent(jobs, nil), do: jobs
