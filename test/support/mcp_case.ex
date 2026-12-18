@@ -28,6 +28,12 @@ defmodule Fio.MCPCase do
   end
 
   @doc "The test token for an access level."
+  def token({:principal, name}),
+    do:
+      Application.fetch_env!(:fio, Fio.MCP)[:principals]
+      |> Map.fetch!(name)
+      |> Map.fetch!("token")
+
   def token(access), do: Application.fetch_env!(:fio, Fio.MCP)[:tokens] |> Map.fetch!(access)
 
   @doc "The Host value the endpoint accepts by default."

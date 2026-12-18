@@ -41,6 +41,8 @@ defmodule Fio.Agents do
   require Logger
 
   alias Fio.Agents.{Meta, Requests, Runtime}
+  alias Fio.MCP.Tokens
+  alias GenAgentServer.Scope
 
   @statuses ~w(queued running completed failed cancelled interrupted lost)
   @active ~w(queued running)
@@ -300,32 +302,37 @@ defmodule Fio.Agents do
   @spec job_list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def job_list(args, caller) do
     role = role(caller)
+    access = access(caller)
     limit = int(args, "limit", 20)
     # A scoped caller's list is filtered after the read, so read the most.
     read_limit = if role == :runner or args["parent"], do: 200, else: limit
 
-    opts = [
-      agent: args["agent"],
-      status: args["status"],
-      limit: read_limit,
-      server: Runtime.server()
-    ]
+    opts =
+      with_scope(
+        [
+          agent: args["agent"],
+          status: args["status"],
+          limit: read_limit,
+          server: Runtime.server()
+        ],
+        caller
+      )
 
     jobs =
       case Map.get(args, "view", "full") do
         "summary" ->
-          opts |> GenAgentServer.list_job_summaries(role) |> visible(role)
+          opts |> GenAgentServer.list_job_summaries(role) |> visible(access)
 
         "full" ->
           opts
           |> Keyword.put(:actor, role)
           |> GenAgentServer.list_jobs()
-          |> visible(role)
+          |> visible(access)
       end
       |> with_job_meta()
       |> filter_parent(args["parent"])
       |> Enum.take(limit)
-      |> Enum.map(&list_entry(&1, role, args))
+      |> Enum.map(&list_entry(&1, access, args))
 
     {:ok, %{"jobs" => jobs}}
   end
@@ -346,7 +353,8 @@ defmodule Fio.Agents do
   def monitor(args, caller) do
     opts = Keyword.put(read_opts(caller), :limit, int(args, "limit", 10))
 
-    case GenAgentServer.monitor(opts) do
+    case if(opts[:scope], do: :scope_unsupported, else: GenAgentServer.monitor(opts)) do
+      :scope_unsupported -> scope_unsupported("monitor")
       snapshot when is_map(snapshot) -> {:ok, snapshot}
       {:error, :invalid_limit} -> {:error, :invalid_input, "limit must be from 1 to 50"}
     end
@@ -682,7 +690,8 @@ defmodule Fio.Agents do
   @doc "Notifies an agent of an event."
   @spec agent_notify(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_notify(%{"agent" => name, "event" => event}, caller) do
-    result = GenAgentServer.notify(name, event, actor: role(caller), server: Runtime.server())
+    opts = with_scope([actor: role(caller), server: Runtime.server()], caller)
+    result = GenAgentServer.notify(name, event, opts)
     reply(result, caller)
   end
 
@@ -712,6 +721,12 @@ defmodule Fio.Agents do
   @doc "Sends a message to a running agent."
   @spec agent_message(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_message(%{"agent" => name, "text" => text} = args, caller) do
+    if scope(caller),
+      do: scope_unsupported("agent_message"),
+      else: message(name, text, args, caller)
+  end
+
+  defp message(name, text, args, caller) do
     result =
       GenAgentServer.message(name, text,
         from: args["from"],
@@ -755,6 +770,7 @@ defmodule Fio.Agents do
       opts =
         [label: args["label"], actor: role(caller), server: Runtime.server()]
         |> put_parent_job(args)
+        |> with_scope(caller)
 
       case GenAgentServer.submit(name, prompt, opts) do
         {:ok, id} -> {:ok, %{"job_id" => id}}
@@ -822,7 +838,7 @@ defmodule Fio.Agents do
         server: Runtime.server()
       ]
 
-      opts = put_parent_job(opts, args)
+      opts = opts |> put_parent_job(args) |> with_scope(caller)
 
       case GenAgentServer.run(prompt, opts) do
         {:ok, id} ->
@@ -869,11 +885,12 @@ defmodule Fio.Agents do
   @doc "Cancels a job."
   @spec job_cancel(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def job_cancel(%{"job_id" => id}, caller) do
-    role = role(caller)
+    access = access(caller)
 
-    if visible?(id, role) do
-      result = GenAgentServer.cancel(id, actor: role, server: Runtime.server())
-      reply(result, caller, &%{"job" => project(&1, role)})
+    if visible?(id, access) do
+      opts = with_scope([actor: role(caller), server: Runtime.server()], caller)
+      result = GenAgentServer.cancel(id, opts)
+      reply(result, caller, &%{"job" => project(&1, access)})
     else
       error({:error, {:unknown_job, id}}, caller)
     end
@@ -915,10 +932,39 @@ defmodule Fio.Agents do
   defp role(%{"access" => "admin"}), do: :admin
   defp role(_caller), do: :runner
 
-  defp read_opts(caller), do: [server: Runtime.server(), role: role(caller)]
+  defp read_opts(caller), do: with_scope([server: Runtime.server(), role: role(caller)], caller)
+
+  # Who the caller is for visibility and projection: admin, the shared scoped
+  # token (gen_agent_server's runner) or a named principal's scope.
+  defp access(caller), do: scope(caller) || role(caller)
+
+  # A named scoped principal's gen_agent_server scope; nil for admin and for
+  # the shared scoped token. A principal whose scope cannot be built reaches
+  # nothing (Runtime refuses to start with one, so this is a guard).
+  defp scope(%{"access" => "scoped", "principal" => name})
+       when is_binary(name) and name not in ["", "scoped"] do
+    with %{} = config <- Tokens.scope(name),
+         {:ok, scope} <- Scope.new(name, config) do
+      scope
+    else
+      _ -> %Scope{name: name}
+    end
+  end
+
+  defp scope(_caller), do: nil
+
+  defp with_scope(opts, caller) do
+    case scope(caller) do
+      nil -> opts
+      scope -> Keyword.put(opts, :scope, scope)
+    end
+  end
+
+  defp scope_unsupported(tool),
+    do: {:error, :forbidden, "#{tool} is not available to scoped principals yet"}
 
   defp read_job(id, seconds, args, caller) do
-    role = role(caller)
+    role = access(caller)
     view = if Map.get(args, "view") == "summary", do: :summary, else: :full
     opts = [server: Runtime.server()]
 
@@ -961,6 +1007,9 @@ defmodule Fio.Agents do
   # caller can reach now, or it was a one-off run a runner started.
   defp visible?(_id, :admin), do: true
 
+  defp visible?(id, %Scope{} = scope),
+    do: GenAgentServer.job_visible_to_scope?(id, scope, server: Runtime.server())
+
   defp visible?(id, :runner) do
     case GenAgentServer.get_job(id, server: Runtime.server()) do
       {:ok, job} -> visible([job], :runner) != []
@@ -969,6 +1018,9 @@ defmodule Fio.Agents do
   end
 
   defp visible(jobs, :admin), do: jobs
+
+  defp visible(jobs, %Scope{} = scope),
+    do: Enum.filter(jobs, &visible?(&1["id"], scope))
 
   defp visible(jobs, :runner) do
     opts = [server: Runtime.server()]
@@ -984,7 +1036,7 @@ defmodule Fio.Agents do
 
       not GenAgentServer.job_hidden_from_runners?(id, opts) and
         (MapSet.member?(reachable, full["agent"]) or
-           (full["ephemeral"] == true and GenAgentServer.job_created_by(id, opts) == :runner))
+           (full["ephemeral"] == true and shared_runner_job?(id)))
     end)
   end
 
@@ -1010,14 +1062,14 @@ defmodule Fio.Agents do
   # Ported from GenAgentServer.MCP.Helpers.project_job/2.
   defp project(job, :admin), do: job
 
-  defp project(job, :runner) do
+  defp project(job, access) do
     opts = [server: Runtime.server()]
 
-    if GenAgentServer.job_created_by(job["id"], opts) == :runner do
+    if own?(job["id"], access) do
       code = GenAgentServer.job_error_code(job["id"], opts)
 
       %{job | "error" => job["error"] && (code || "backend_error"), "error_info" => nil}
-      |> runner_links()
+      |> runner_links(access)
     else
       Map.take(job, @runner_visible)
     end
@@ -1026,11 +1078,10 @@ defmodule Fio.Agents do
   # Ported from GenAgentServer.MCP.Helpers.list_entry/2 and brief/1.
   defp list_entry(job, _role, %{"view" => "summary"}), do: job
 
-  defp list_entry(job, role, _args) do
+  defp list_entry(job, access, _args) do
     meta = Map.take(job, ~w(kind parent))
 
-    if role == :runner and
-         GenAgentServer.job_created_by(job["id"], server: Runtime.server()) != :runner do
+    if access != :admin and not own?(job["id"], access) do
       job |> Map.take(@runner_visible) |> Map.merge(meta)
     else
       job
@@ -1039,20 +1090,27 @@ defmodule Fio.Agents do
       )
       |> Map.update("progress", nil, &(&1 && Map.take(&1, ~w(events tool_calls last_activity))))
       |> Map.merge(meta)
-      |> then(&if(role == :runner, do: runner_links(&1), else: &1))
+      |> then(&if(access == :admin, do: &1, else: runner_links(&1, access)))
     end
   end
 
   # A scoped caller sees a lineage link only when it can see the job it
   # points at, as gen_agent_server does for runners.
-  defp runner_links(job) do
+  defp runner_links(job, access) do
     Enum.reduce(~w(parent_job root_job), job, fn key, acc ->
-      if hidden_link?(acc[key]), do: Map.put(acc, key, nil), else: acc
+      if hidden_link?(acc[key], access), do: Map.put(acc, key, nil), else: acc
     end)
   end
 
-  defp hidden_link?(id) when is_binary(id), do: not visible?(id, :runner)
-  defp hidden_link?(_id), do: false
+  defp hidden_link?(id, access) when is_binary(id), do: not visible?(id, access)
+  defp hidden_link?(_id, _access), do: false
+
+  # Whether a non-admin caller started the job, and so gets its full record:
+  # for the shared scoped token, any runner-started job; for a principal, its own.
+  defp own?(id, :runner), do: shared_runner_job?(id)
+
+  defp own?(id, %Scope{name: name}),
+    do: GenAgentServer.job_private(id, :principal, server: Runtime.server()) == name
 
   # Each job gets its agent's kind and parent.
   # Summary entries carry no agent, so it is read from the full job.
@@ -1086,12 +1144,31 @@ defmodule Fio.Agents do
 
   # A scoped caller may delegate only from a job a scoped caller started, so
   # it cannot attach work to an admin's job or use up its delegation budget.
+  # A named principal likewise only from its own jobs, or a job of its
+  # session agent (which gen_agent_server also sets as parent by itself).
   defp parent_job_allowed?(%{"parent_job" => id}, caller) when is_binary(id) do
-    role(caller) == :admin or
-      GenAgentServer.job_created_by(id, server: Runtime.server()) == :runner
+    case access(caller) do
+      :admin -> true
+      :runner -> shared_runner_job?(id)
+      %Scope{} = scope -> own?(id, scope) or session_job?(id, scope)
+    end
   end
 
   defp parent_job_allowed?(_args, _caller), do: true
+
+  # Started through the shared scoped token: by a runner, not by a principal.
+  defp shared_runner_job?(id) do
+    opts = [server: Runtime.server()]
+
+    GenAgentServer.job_created_by(id, opts) == :runner and
+      is_nil(GenAgentServer.job_private(id, :principal, opts))
+  end
+
+  defp session_job?(_id, %Scope{session_agent: nil}), do: false
+
+  defp session_job?(id, %Scope{session_agent: agent}) do
+    match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
+  end
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true

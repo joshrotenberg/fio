@@ -27,6 +27,7 @@
 | 2026-12-18 | MCP is served inside the Phoenix endpoint at `/mcp` with `snodo_plug`, mounted before `Plug.Parsers` (`Fio.MCP.Gate`) | One port for screens and tools; custode does the same |
 | 2026-12-18 | Host, Origin and bearer checks ported from gen_agent_server's `RequestGate` into `Fio.MCP.Gate`; snodo's own Host/Origin checks get the same lists | "as gen_agent_server does" (Brief A step 5) |
 | 2026-12-18 | Tokens: config, else `FIO_*_TOKEN`, else `<data_dir>/tokens.json` created on first start (0600) | Survives restarts; nothing to set up on the laptop |
+| 2026-12-18 | Scoped principals (from the agents owner): `config :fio, Fio.MCP, principals:` adds named scoped tokens; `Tokens.access_for/2` returns `{:ok, access, principal}` and the gate passes the principal to the caller; every token must differ | Package C scoped principals |
 | 2026-12-18 | Errors over MCP are `isError` results whose text is `{ok:false,error:{code,message}}`, not structured content | snodo sends no structured content with an error result and MCP checks no schema on errors. design.md Conventions updated |
 | 2026-12-18 | Access: the MCP policy only filters `tools/list`; a call from a level that may not use a tool gets fio's `forbidden` shape from `Fio.Facility.Call` | One error shape (Codex review of PR 2) |
 | 2026-12-18 | Schemas may use only keywords snodo's Basic validator enforces, plus annotations; others fail at compile time. `ok` is reserved in output schemas | Nothing advertised that is not enforced (Codex review of PR 2) |

@@ -4,6 +4,9 @@ defmodule Fio.Agents.Runtime do
   # agent state and job log in the node's data directory. Configuration is
   # `config :fio, Fio.Agents` (see config/config.exs).
 
+  alias Fio.MCP.Tokens
+  alias GenAgentServer.Scope
+
   require Logger
 
   @server Fio.AgentServer
@@ -119,6 +122,7 @@ defmodule Fio.Agents.Runtime do
     File.chmod!(Path.dirname(paths.state), 0o700)
     File.mkdir_p!(paths.work)
 
+    check_principals!()
     config = config()
     available = available(config)
 
@@ -137,5 +141,18 @@ defmodule Fio.Agents.Runtime do
       )
 
     GenAgentServer.child_spec(opts)
+  end
+
+  # A scoped principal whose scope gen_agent_server would refuse stops the
+  # node at boot, instead of quietly reaching nothing.
+  defp check_principals! do
+    for name <- Map.keys(Tokens.principals()) do
+      case Scope.new(name, Tokens.scope(name)) do
+        {:ok, _} -> :ok
+        {:error, reason} -> raise ArgumentError, "principal #{name}: #{reason}"
+      end
+    end
+
+    :ok
   end
 end

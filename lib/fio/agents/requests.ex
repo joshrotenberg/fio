@@ -8,9 +8,9 @@ defmodule Fio.Agents.Requests do
   # caller then reads the current state through its own access level, so a
   # repeat never returns a stale snapshot or someone else's view.
   #
-  # Keys are scoped by access level: a scoped caller cannot reach an admin's
-  # key. (Until scoped access lands upstream, every scoped caller shares one
-  # scope.)
+  # Keys are scoped by access level and, for a named scoped principal, by
+  # principal: a scoped caller cannot reach an admin's or another principal's
+  # key. Callers of the shared scoped token share one key space.
   use Ecto.Schema
 
   import Ecto.Query, only: [from: 2]
@@ -43,7 +43,7 @@ defmodule Fio.Agents.Requests do
   def once(nil, _caller, _tool, _args, start, present), do: with_ok(start.(), present)
 
   def once(key, caller, tool, args, start, present) do
-    scoped = "#{caller["access"]}:#{key}"
+    scoped = key_scope(caller) <> ":" <> key
     fingerprint = fingerprint(tool, args)
 
     case claim(scoped, tool, fingerprint) do
@@ -138,4 +138,10 @@ defmodule Fio.Agents.Requests do
 
   defp canonical(list) when is_list(list), do: Enum.map(list, &canonical/1)
   defp canonical(other), do: other
+
+  defp key_scope(%{"access" => access, "principal" => p})
+       when is_binary(p) and p not in ["", access],
+       do: "#{access}/#{p}"
+
+  defp key_scope(caller), do: to_string(caller["access"])
 end

@@ -46,6 +46,7 @@
 | 2026-12-18 | `claude-builder` seed: `allowed_tools` Edit inside its working directory (Write is checked against Edit rules), Bash for git and mix (plus their rtk-rewritten forms); everything else still asks and is refused unattended. Not a sandbox: git and mix can run any command, and the node user's Claude Code settings add allow rules. `codex-builder` keeps `workspace_write`. An agent without a `working_dir` runs in `<data_dir>/agents/work`, never in the node's own directory | Josh, 2026-12-18 (leader's card); the done-check builder could not edit or commit. Config only until Policy owns it |
 | 2026-12-18 | Kind and parent are labels `fio.kind`, `fio.parent` on named agents; a kind or parent update is a labels-only update (no restart) and drops any older `agents_meta` row; reads prefer labels, then the row | gen_agent_server labels (196) |
 | 2026-12-18 | Lineage: `parent_job` on `agents_submit` and `agents_run`; `parent_job`, `root_job`, `depth` on jobs, list entries and the scoped projection; delegation limits pass through from config | gen_agent_server lineage (197) |
+| 2026-12-18 | Scoped principals: named scoped tokens from `config :fio, Fio.MCP, principals:` (token and scope), checked at boot; agents calls pass the principal's `GenAgentServer.Scope`; visibility and full records follow the scope (own jobs = created by the principal); monitor and agent_message refused to principals; idempotency keys per principal. The shared scoped token keeps its runner behaviour | gen_agent_server scoped principals (198) |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -54,7 +55,7 @@
 |---|---|---|
 | Runner projection of jobs (metadata only for admin jobs, error codes only) from the facade | Lives in `GenAgentServer.MCP.Helpers` (`project_job`, `list_entry`, `brief`); `get_job`/`await` ignore role | Ported into `Fio.Agents` using the `@doc false` facade functions `job_created_by`, `job_error_code`, `job_hidden_from_runners?`. Ask: a `role:` option on `get_job`, `await` and `list_jobs` |
 | Safe error text for runners | `runner_describe` is private to `MCP.Helpers` | fio writes its own messages from the error tag and never passes backend text |
-| More than one restricted principal | One runner principal (issue 153) | Every scoped caller is the same runner subject and sees all runner-created work |
+| More than one restricted principal | Done upstream (198); named principals from config (this change) | The shared scoped token still sees all runner-created work; give owners principals |
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
 | Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
 | A job accepted or settled is on disk before the call returns | The job log writer is asynchronous: an abrupt stop can lose an accepted job or a settled result | Nothing yet; written down. Ask: a synchronous (or acknowledged) write for acceptance and settlement |

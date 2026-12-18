@@ -64,7 +64,14 @@ defmodule Fio.Facility.Call do
     :telemetry.execute(
       [:fio, :tool, :call],
       %{duration: System.monotonic_time() - start},
-      %{tool: tool.name, facility: tool.facility, access: caller["access"], ok: ok?, code: code}
+      %{
+        tool: tool.name,
+        facility: tool.facility,
+        access: caller["access"],
+        principal: caller["principal"],
+        ok: ok?,
+        code: code
+      }
     )
 
     result =
@@ -77,7 +84,7 @@ defmodule Fio.Facility.Call do
 
   # A failed append is logged and never fails the tool call it describes.
   defp record(tool, caller, code) do
-    summary = "#{tool.name} by #{caller["access"]}: #{code || "ok"}"
+    summary = "#{tool.name} by #{who(caller)}: #{code || "ok"}"
 
     case Fio.Activity.append(%{
            facility: tool.facility,
@@ -193,4 +200,10 @@ defmodule Fio.Facility.Call do
 
   defp log(tool, what, detail),
     do: Logger.error("tool #{tool.name} #{what}#{if detail != "", do: ": " <> detail, else: ""}")
+
+  # A named principal shows as "scoped cars"; level tokens as the level.
+  defp who(%{"access" => access, "principal" => p}) when is_binary(p) and p not in ["", access],
+    do: "#{access} #{p}"
+
+  defp who(caller), do: to_string(caller["access"])
 end
