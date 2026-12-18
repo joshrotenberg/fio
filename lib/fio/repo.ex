@@ -13,15 +13,16 @@ defmodule Fio.Repo do
   Switches the database to WAL from a single connection before the pool
   starts.
 
-  Each pool connection sets `journal_mode` when it opens, and exqlite applies
-  `busy_timeout` only afterwards. On a fresh database the switch to WAL takes
-  an exclusive lock, so the connections that lose the race fail with
-  "database is locked" and reconnect. WAL is stored in the file, so once it
-  is set here the pool's own `journal_mode` pragma changes nothing and takes
-  no write lock. Closing this connection also checkpoints any WAL left by a
-  crash. `config.exs` also sets `busy_timeout` as a custom pragma, which
-  exqlite applies before `journal_mode`, for the short read each connection
-  still makes and for paths that start the repo without this step.
+  Each pool connection sets `journal_mode` when it opens. On a fresh
+  database the switch to WAL starts as a read and then needs an exclusive
+  lock; SQLite does not run the busy handler for that upgrade, since waiting
+  could deadlock, so the connections that lose the race fail at once with
+  "database is locked" and reconnect. No busy timeout prevents this. WAL is
+  stored in the file, so once it is set here the pool's own `journal_mode`
+  pragma changes nothing and needs no write lock. Closing this connection
+  also checkpoints any WAL left by a crash. Paths that start the repo without
+  `Fio.Application` (a bare `mix ecto.migrate` on a missing file) can still
+  log the error once.
   """
   @spec prepare!(keyword()) :: :ok
   def prepare!(config \\ Application.fetch_env!(:fio, __MODULE__)) do
@@ -40,7 +41,8 @@ defmodule Fio.Repo do
   defp file_backed?(":memory:"), do: false
 
   defp file_backed?("file:" <> rest),
-    do: not (String.starts_with?(rest, ":memory:") or rest =~ ~r/[?&]mode=memory(&|$)/)
+    do:
+      not (String.starts_with?(rest, ":memory:") or rest =~ ~r/[?&](mode=memory|vfs=memdb)(&|$)/)
 
   defp file_backed?(path) when is_binary(path), do: true
 
@@ -57,8 +59,9 @@ defmodule Fio.Repo do
       :ok = Sqlite3.set_busy_timeout(db, 5000)
 
       case query_one(db, "PRAGMA main.journal_mode = WAL") do
-        "wal" -> :ok
-        mode -> raise "#{database} could not enter WAL mode; SQLite kept #{inspect(mode)}"
+        {:ok, "wal"} -> :ok
+        {:ok, mode} -> raise "#{database} could not enter WAL mode; SQLite kept #{inspect(mode)}"
+        {:error, reason} -> raise "could not set WAL on #{database}: #{inspect(reason)}"
       end
     after
       Sqlite3.close(db)
@@ -76,13 +79,16 @@ defmodule Fio.Repo do
   defp directory(path), do: Path.dirname(path)
 
   defp query_one(db, sql) do
-    {:ok, stmt} = Sqlite3.prepare(db, sql)
-
-    try do
-      {:row, [value]} = Sqlite3.step(db, stmt)
-      value
-    after
-      Sqlite3.release(db, stmt)
+    with {:ok, stmt} <- Sqlite3.prepare(db, sql) do
+      try do
+        case Sqlite3.step(db, stmt) do
+          {:row, [value]} -> {:ok, value}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, other}
+        end
+      after
+        Sqlite3.release(db, stmt)
+      end
     end
   end
 end
