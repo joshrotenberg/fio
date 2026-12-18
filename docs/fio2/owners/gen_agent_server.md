@@ -13,10 +13,11 @@
 | Slice | Branch | State |
 |---|---|---|
 | 1: labels on agents | `feat/agent-labels` | genagent/gen_agent_server#196, merged |
-| 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, draft |
-| 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, draft, stacked on #197 |
-| 4: job change subscription (package B ask) | not started | passes LAYERING |
-| 5: agents supervised under the server (package B ask) | not started | passes LAYERING |
+| 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, merged |
+| 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
+| 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, draft, reviewed |
+| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, review running |
+| Release prep: version bump and changelog | not started | no tag or Hex publish until Josh says so |
 
 ## Decisions
 
@@ -32,6 +33,10 @@
 | 2026-12-18 | Scoped principals cannot use `agent_message`, `hook_event`, `monitor`, `usage` or the task tools yet | They read server-wide data with no scope filter |
 | 2026-12-18 | Reviews use a fresh Claude reviewer (`claude -p`, no shared context), not Codex | Codex unavailable until next week |
 | 2026-12-18 | Package B's job change subscription and agent supervision both pass LAYERING and become slices 4 and 5 | Any multi-agent host needs push job changes and agents that follow the server's lifecycle; gen_agent already offers `child_spec/2` with a caller-owned task supervisor, so no gen_agent change is needed |
+| 2026-12-18 | The plain runner token sees jobs created by scoped principals as metadata only | Review of #198; principal jobs are new, so no existing runner behaviour changed |
+| 2026-12-18 | Session agent inference keys on "the session agent is busy", not on the caller; the principal token must stay with the session agent only | Review of #198; documented in the README, delegation depth is effectively 1 under inference |
+| 2026-12-18 | Job change subscription is in-VM only (`subscribe_job_changes`), admin only, no MCP tool; the ref is a monitor alias of the Jobs process | MCP over HTTP has no push channel here; the alias drops late messages after unsubscribe (review of #199) |
+| 2026-12-18 | Agents run under `<server>.Agents` with prompt tasks under `<server>.AgentTasks`; a new manager stops the previous manager's agents before boot | Agents stop with the server, so an in-VM restart relaunches them instead of quarantining them. `GenAgent.stop(name)` with the default supervisor no longer stops them |
 
 ## Next session needs to know
 
