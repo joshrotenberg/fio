@@ -14,7 +14,7 @@
 | PR 1: fresh tree, Phoenix app, CI | `fio2/a-skeleton` | #175, merged |
 | PR 2: node identity, facility template, MCP endpoint, `nodes_self`, tool reference | `fio2/a-template` | #176, merged |
 | PR 3: Activity, fake-backend test setup, live tail page | `fio2/a-activity` | #177, open |
-| PR 4: one-command laptop release | `fio2/a-release` | planned |
+| PR 4: one-command laptop release | `fio2/a-release` | open |
 
 ## Decisions
 
@@ -40,6 +40,8 @@
 | 2026-12-18 | `activity_tail` is admin only until scoped access can filter what an owner sees | Design: owners must not read other owners' work |
 | 2026-12-18 | Fake-backend setup = `claude` and `codex` stand-ins first on PATH for the whole test suite (set in `config/test.exs` before the app starts, checked in `test_helper.exs`), recording calls and printing canned replies | No gen_agent dependency in A; B adds `GenAgent.Backends.Mock` on top |
 | 2026-12-18 | Tests that call tools over MCP use a shared sandbox (not async) | Tool calls run in snodo executor tasks outside the test's process tree |
+| 2026-12-18 | Release: `scripts/fio` builds when sources changed and runs `bin/fio start`; all state in `FIO_DATA_DIR` (default `~/.fio`): `fio.db`, `tokens.json`, `secret_key_base`, generated on first start | One command, nothing to set on the laptop; on a Sprite, point `FIO_DATA_DIR` at the persistent disk |
+| 2026-12-18 | `rel/env.sh.eex` exports `PHX_SERVER=true`; migrations run at start in a release | The release is the server |
 | 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |
 | 2026-12-18 | fio 1's untracked local files (data, dist, node_modules, fio.token, CLAUDE.md, editor caches) moved to `~/Code/github.com/joshrotenberg/fio-1-local-2026-12-18/` on the laptop | Not in git; kept so nothing was deleted |
 

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Boots the assembled release from a copy outside the checkout, with a fresh
+# data directory, and checks the page, the vendored JS, an MCP nodes_self
+# call, and that the call reached Activity. Exits non-zero on any failure.
+set -eu
+cd "$(dirname "$0")/.."
+port=${SMOKE_PORT:-4799}
+work=$(mktemp -d)
+trap '"$work/fio/bin/fio" stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+
+MIX_ENV=prod mix do deps.get --only prod + release --overwrite --quiet
+cp -R _build/prod/rel/fio "$work/fio"
+
+export FIO_DATA_DIR="$work/data" PORT="$port" FIO_NODE_NAME=smoke RELEASE_NODE="fio_smoke_$$"
+"$work/fio/bin/fio" daemon
+
+base="http://localhost:$port"
+for _ in $(seq 1 60); do curl -fs -o /dev/null "$base/" && break; sleep 1; done
+
+fail() { echo "release smoke: $1" >&2; exit 1; }
+
+curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
+for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
+  curl -fs -o /dev/null "$base$js" || fail "$js not served"
+done
+
+token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["admin"])' "$FIO_DATA_DIR/tokens.json")
+mcp() {
+  curl -fs "$base/mcp" -H "Authorization: Bearer $token" -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' -H 'mcp-protocol-version: 2025-11-25' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":{}}}"
+}
+
+mcp nodes_self | grep -q '"name":"smoke"' || fail "nodes_self did not answer"
+mcp activity_tail | grep -q 'nodes_self by admin: ok' || fail "nodes_self call missing from activity"
+
+[ "$(stat -f %Lp "$FIO_DATA_DIR/tokens.json" 2>/dev/null || stat -c %a "$FIO_DATA_DIR/tokens.json")" = 600 ] || fail "tokens.json is not 0600"
+
+echo "release smoke: ok"

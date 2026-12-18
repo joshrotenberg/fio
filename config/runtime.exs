@@ -40,9 +40,11 @@ config :fio,
       default_node_name.()
 
 # Where the node keeps its files: FIO_DATA_DIR, else ~/.fio for a release.
+release_data_dir = Path.expand(System.get_env("FIO_DATA_DIR") || "~/.fio")
+
 cond do
-  data_dir = System.get_env("FIO_DATA_DIR") -> config :fio, data_dir: data_dir
-  config_env() == :prod -> config :fio, data_dir: Path.expand("~/.fio")
+  System.get_env("FIO_DATA_DIR") -> config :fio, data_dir: release_data_dir
+  config_env() == :prod -> config :fio, data_dir: release_data_dir
   true -> :ok
 end
 
@@ -79,28 +81,43 @@ if config_env() == :dev do
 end
 
 if config_env() == :prod do
-  database_path =
-    System.get_env("DATABASE_PATH") ||
-      raise """
-      environment variable DATABASE_PATH is missing.
-      For example: /etc/fio/fio.db
-      """
+  # Everything the node keeps lives in its data directory (default ~/.fio):
+  # the database, the MCP tokens and the cookie signing secret. Nothing else
+  # needs to be set to start a release on the laptop.
+  data_dir = release_data_dir
 
   config :fio, Fio.Repo,
-    database: database_path,
+    database: System.get_env("DATABASE_PATH") || Path.join(data_dir, "fio.db"),
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
-  # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs and config/test.exs but you
-  # want to use a different value for prod and you most likely don't want
-  # to check this value into version control, so we use an environment
-  # variable instead.
+  # SECRET_KEY_BASE, else a secret generated once into the data directory
+  # (mode 0600, the directory made 0700 when it is created).
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
-      raise """
-      environment variable SECRET_KEY_BASE is missing.
-      You can generate one by calling: mix phx.gen.secret
-      """
+      (
+        path = Path.join(data_dir, "secret_key_base")
+
+        unless File.exists?(path) do
+          unless File.dir?(data_dir) do
+            File.mkdir_p!(data_dir)
+            File.chmod!(data_dir, 0o700)
+          end
+
+          tmp = path <> ".#{System.unique_integer([:positive])}.tmp"
+          File.write!(tmp, "", [:exclusive])
+          File.chmod!(tmp, 0o600)
+          File.write!(tmp, :crypto.strong_rand_bytes(48) |> Base.encode64())
+
+          case :file.make_link(tmp, path) do
+            :ok -> :ok
+            {:error, :eexist} -> :ok
+          end
+
+          File.rm(tmp)
+        end
+
+        path |> File.read!() |> String.trim()
+      )
 
   # Laptop default: http://localhost:PORT on loopback. For a node behind a
   # TLS proxy (a Sprite), set PHX_HOST to its public name and FIO_BIND=0.0.0.0

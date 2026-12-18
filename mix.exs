@@ -16,7 +16,10 @@ defmodule Fio.MixProject do
         plt_add_apps: [:mix, :ex_unit]
       ],
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
-      listeners: [Phoenix.CodeReloader]
+      listeners: [Phoenix.CodeReloader],
+      releases: [
+        fio: [include_executables_for: [:unix], applications: [runtime_tools: :permanent]]
+      ]
     ]
   end
 

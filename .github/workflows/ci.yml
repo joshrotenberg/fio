@@ -67,6 +67,28 @@ jobs:
       - run: mix fio.tools --check
       - run: mix dialyzer
 
+  # Builds the release, boots it from a copy outside the checkout with a
+  # fresh data directory, and calls nodes_self over MCP.
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            deps
+            _build
+          key: mix-release-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock') }}
+          restore-keys: mix-release-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
+
+      - run: scripts/release-smoke
+
   commit-lint:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
