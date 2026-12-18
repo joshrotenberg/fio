@@ -22,6 +22,7 @@ All three are agent sessions. The rules are defaults, not walls.
 - An owner can do work itself or start a task.
 - You talk to the leader in the main conversation and to an owner in its own thread. A task reports to whoever started it.
 - Claude and Codex are both available for every kind. A persona names the provider, so “the reviewer is the other provider” is a rule about personas.
+- **Backend agnostic** (Josh, 2026-12-18). fio must work with Claude only, Codex only, or any single gen\_agent backend. Nothing in a facility names a provider: providers appear only in personas and in configuration. A feature that needs two providers, such as “the reviewer is the other provider”, falls back to the same provider in a fresh session, and the health check says which backends are available. Features a backend cannot support are reported as unavailable, not hidden failures.
 
 ### The leader, outside or inside
 
@@ -278,6 +279,15 @@ In the order I’d take them. Each is one owner-sized job for fio, reviewed by t
 At the end of M1, on your laptop, before any Sprite is involved. From then on the work is done by agents that fio runs, led by your ordinary session with the fio plugin. That is early on purpose: custode’s design note 010 counted about eight restarts that never became a daily driver, and the surest guard is that fio is in daily use, on itself, before most of it exists.
 
 The second handover is M4, when fio’s own leader replaces the outside session.
+
+## Later (not scheduled)
+
+Ideas from Josh (2026-12-18) that the facility and backend shapes must not rule out. None of them is in a package yet.
+
+| Idea | What it means for the design now |
+| --- | --- |
+| REST API backends (OpenAI, Anthropic) for tasks, maybe owners | A persona names a backend, not only a command line tool. Nothing assumes a session has a working directory, a checkout or a CLI login. The leader may stay CLI only |
+| Model facilities, such as [TypeSafe's Jev](https://typesafe.ai/blog/jev-1-16) for in-software decisions | A facility may wrap an outside model as tools that any session can call when useful, within a spend budget per caller. Budgets and spend go through System, so such a facility needs no special path. This is an external facility, so it waits until the "nothing external" rule is lifted |
 
 ## Open questions
 
