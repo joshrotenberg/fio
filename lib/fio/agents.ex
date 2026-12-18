@@ -1047,12 +1047,12 @@ defmodule Fio.Agents do
   # points at, as gen_agent_server does for runners.
   defp runner_links(job) do
     Enum.reduce(~w(parent_job root_job), job, fn key, acc ->
-      case acc[key] do
-        id when is_binary(id) -> if visible?(id, :runner), do: acc, else: Map.put(acc, key, nil)
-        _ -> acc
-      end
+      if hidden_link?(acc[key]), do: Map.put(acc, key, nil), else: acc
     end)
   end
+
+  defp hidden_link?(id) when is_binary(id), do: not visible?(id, :runner)
+  defp hidden_link?(_id), do: false
 
   # Each job gets its agent's kind and parent.
   # Summary entries carry no agent, so it is read from the full job.
