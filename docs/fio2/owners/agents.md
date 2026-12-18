@@ -23,7 +23,7 @@
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 29ee481 (per-call job store deadline) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 75389bc (runner job visibility) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
 | 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
 | 2026-12-18 | No task store yet | Tasks is stage two |
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
@@ -60,7 +60,7 @@
 | Safe error text for runners | `runner_describe` is private to `MCP.Helpers` | fio writes its own messages from the error tag and never passes backend text |
 | More than one restricted principal | Done upstream (198); named principals from config (this change) | The shared scoped token still sees all runner-created work; give owners principals |
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
-| Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
+| Runners must not see jobs of ordinary agents closed to them | Done upstream (205): `runner_job_visibility: :reachable` (default) hides them from list, summary, get and cancel | fio uses upstream's filtering; its own filter is gone |
 | A job accepted or settled is on disk before the call returns | Done upstream (204): submit and run return after the acceptance write; `job_store_unavailable` on a failed or stalled write | Mapped to `unavailable` ("not accepted; nothing is running") |
 | Labels on agents | Done upstream: agents (196), run (202), job labels (203) | `agents_meta` now only for agents and jobs from before labels; no new rows. Could be dropped with a migration once old jobs have expired |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, pruned hourly of keys older than `requests: [ttl_ms:]` (24 h); a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |

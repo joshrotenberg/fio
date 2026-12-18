@@ -320,13 +320,12 @@ defmodule Fio.Agents do
     jobs =
       case Map.get(args, "view", "full") do
         "summary" ->
-          opts |> GenAgentServer.list_job_summaries(role) |> visible(access)
+          GenAgentServer.list_job_summaries(opts, role)
 
         "full" ->
           opts
           |> Keyword.put(:actor, role)
           |> GenAgentServer.list_jobs()
-          |> visible(access)
       end
       |> with_job_meta(access)
       |> filter_parent(args["parent"])
@@ -978,43 +977,17 @@ defmodule Fio.Agents do
 
   defp settled(_status, job, _seconds), do: %{"job" => job, "done" => true}
 
-  # Which jobs a scoped caller may see. gen_agent_server hides only the jobs
-  # of task agents from runners, so fio adds: the job ran on an agent the
-  # caller can reach now, or it was a one-off run a runner started.
+  # Which jobs a caller may see, by gen_agent_server's rules: a runner its
+  # own jobs and jobs on an agent launch it reaches now
+  # (runner_job_visibility, :reachable by default); a scope its own jobs, its
+  # session agent's and those on agents it reaches. Lists come filtered.
   defp visible?(_id, :admin), do: true
 
   defp visible?(id, %Scope{} = scope),
     do: GenAgentServer.job_visible_to_scope?(id, scope, server: Runtime.server())
 
-  defp visible?(id, :runner) do
-    case GenAgentServer.get_job(id, server: Runtime.server()) do
-      {:ok, job} -> visible([job], :runner) != []
-      _ -> false
-    end
-  end
-
-  defp visible(jobs, :admin), do: jobs
-
-  defp visible(jobs, %Scope{} = scope),
-    do: Enum.filter(jobs, &visible?(&1["id"], scope))
-
-  defp visible(jobs, :runner) do
-    opts = [server: Runtime.server()]
-
-    reachable =
-      MapSet.new(
-        GenAgentServer.list_agents(server: Runtime.server(), role: :runner),
-        & &1["name"]
-      )
-
-    Enum.filter(jobs, fn %{"id" => id} = job ->
-      full = full_job(job, opts)
-
-      not GenAgentServer.job_hidden_from_runners?(id, opts) and
-        (MapSet.member?(reachable, full["agent"]) or
-           (full["ephemeral"] == true and shared_runner_job?(id)))
-    end)
-  end
+  defp visible?(id, :runner),
+    do: not GenAgentServer.job_hidden_from_runners?(id, server: Runtime.server())
 
   # Summary entries carry no agent; read the full job for them.
   defp full_job(%{"agent" => _} = job, _opts), do: job
