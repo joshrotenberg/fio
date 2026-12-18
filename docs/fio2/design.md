@@ -94,7 +94,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - `agents_persona_list` entries are `{name, extends, backend, available, description}`: `backend` is the one the persona resolves to (its own, an ancestor's or the base layer's) and `available` says whether this node runs that backend.
 - `agents_job_get` and `agents_job_wait` return `{job, done}`, `done` true once the job is settled. A wait that times out on a queued or running job adds a `message` saying it is still running; the caller waits again.
 - `agents_job_list` entries carry their agent's `kind` and `parent`, and the list takes a `parent` filter, so a leader sees each owner's jobs together.
-- Job changes go to Activity: one event per change, facility `agents`, kind `job_<status>` (`job_queued`, `job_running`, `job_completed`, `job_failed`, `job_cancelled`, `job_interrupted`, `job_lost`), subject the agent, ref the job id. If the feed falls behind what gen\_agent\_server keeps, one `job_changes_skipped` event says so; `agents_job_list` still has every job.
+- Job changes go to Activity: one event per change, facility `agents`, kind `job_<status>` (`job_queued`, `job_running`, `job_completed`, `job_failed`, `job_cancelled`, `job_interrupted`, `job_lost`), subject the agent, ref the job id. fio subscribes to gen\_agent\_server's job changes and reads the change feed only to catch up (after a gap, a restart of the feed or a new run of the agent server) and every 5 s as a fallback. If it misses more than gen\_agent\_server keeps, which takes a feed that was down, one `job_changes_skipped` event says so; `agents_job_list` still has every job.
 - Restart: named agents come back with their conversations. A job cut off by the restart is marked `lost`, reported once in Activity as lost and not replayed, and never run again.
 - `agents_agent_start`, `agents_submit` and `agents_run` take an `idempotency_key`. A repeat with the same arguments returns the first result; the same key with other arguments is a `conflict`.
 - Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, plus the common ones.
@@ -112,6 +112,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Record: Owner `{id, name, kind: repo | project | topic, subject, checkouts, persona, agent, state, node}`.
 - Tools: `owners_create`, `owners_get`, `owners_list`, `owners_update`, `owners_pause`, `owners_resume`, `owners_retire`, `owners_ask` (send a prompt to the owner and get a job back).
 - An owner’s agent is started on first use and resumed after a restart, which gen\_agent\_server already does.
+- Open: whether each owner gets its own scoped principal, minted when the owner is created (token handed to the owner's agent, scope selecting `fio.parent` = the owner, `session_agent` = the owner's agent so its delegations are children of its current job), and how the token reaches the agent and is rotated. Until settled, principals come from config only.
 
 ### Tasks
 

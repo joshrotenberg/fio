@@ -47,6 +47,7 @@
 | 2026-12-18 | Kind and parent are labels `fio.kind`, `fio.parent` on named agents; a kind or parent update is a labels-only update (no restart) and drops any older `agents_meta` row; reads prefer labels, then the row | gen_agent_server labels (196) |
 | 2026-12-18 | Lineage: `parent_job` on `agents_submit` and `agents_run`; `parent_job`, `root_job`, `depth` on jobs, list entries and the scoped projection; delegation limits pass through from config | gen_agent_server lineage (197) |
 | 2026-12-18 | Scoped principals: named scoped tokens from `config :fio, Fio.MCP, principals:` (token and scope), checked at boot; agents calls pass the principal's `GenAgentServer.Scope`; visibility and full records follow the scope (own jobs = created by the principal); monitor and agent_message refused to principals; idempotency keys per principal. The shared scoped token keeps its runner behaviour | gen_agent_server scoped principals (198) |
+| 2026-12-18 | `Fio.Agents.Feed` subscribes to job changes (`subscribe_job_changes`); the change right after its position is appended from the message, anything else is caught up from `job_changes`; a fallback read every 5 s; resubscribes 500 ms after the agent server's jobs process goes down. A busy feed loses nothing (messages queue); only a feed that was down can skip | gen_agent_server job change subscription (199) |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -62,7 +63,7 @@
 | Labels on agents | Labels on agents (196); `run` takes none | Named agents: labels `fio.kind` and `fio.parent`. Run agents and agents from before labels: `agents_meta` rows (run rows not pruned yet). Ask: `:labels` on `run` |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, never pruned yet; a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
-| Job changes pushed to a listener, and lost jobs from recovery in that feed | `job_changes` is pull only; recovery marks jobs lost before any reader has a cursor | `Fio.Agents.Feed` polls every 500 ms and rewinds the cursor to position 0 of the run (`<epoch>:0`), which relies on the cursor format. Changes of the old run not yet read when the server stops (up to one poll interval) are not reported. Ask: a subscription, or a documented "from the start of this run" cursor |
+| Job changes pushed to a listener, and lost jobs from recovery in that feed | Done upstream (199): `subscribe_job_changes`; the feed subscribes | Still relies on the cursor format `<epoch>:<position>` to read a new run from position 0 |
 | Agents stopped with the server | Done upstream (gen_agent_server 200, in 01a8932): agents stop with the server and relaunch after an in-VM restart | The restart test no longer stops agents itself |
 | Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
 
