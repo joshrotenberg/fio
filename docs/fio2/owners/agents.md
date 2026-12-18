@@ -50,6 +50,7 @@
 | 2026-12-18 | `Fio.Agents.Feed` subscribes to job changes (`subscribe_job_changes`); the change right after its position is appended from the message, anything else is caught up from `job_changes`; a fallback read every 5 s; resubscribes 500 ms after the agent server's jobs process goes down. A busy feed loses nothing (messages queue); only a feed that was down can skip | gen_agent_server job change subscription (199) |
 | 2026-12-18 | Job kind and parent come from the job's labels (a snapshot at submit), shown only where `job_labels_visible?` allows; run agents' kind and parent are fixed at the run; fio writes no `agents_meta` rows for runs | gen_agent_server job labels (203) |
 | 2026-12-18 | `Fio.Agents.RequestsPruner` deletes stored idempotency keys older than `requests: [ttl_ms:]` (24 h from the start they name, as the table has no settle time) every `prune_every_ms` (1 h); claims in flight follow the stale-claim rule | Leader's choice after the C swaps |
+| 2026-12-18 | Runner job visibility follows gen_agent_server (`:reachable`): the shared scoped token keeps every job it started, even after the agent closes to runners; jobs of earlier launches of a recreated agent are hidden | Replaces fio's own filter, which kept only ephemeral runs |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C

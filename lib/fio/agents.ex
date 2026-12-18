@@ -303,8 +303,9 @@ defmodule Fio.Agents do
     role = role(caller)
     access = access(caller)
     limit = int(args, "limit", 20)
-    # A scoped caller's list is filtered after the read, so read the most.
-    read_limit = if role == :runner or args["parent"], do: 200, else: limit
+    # gen_agent_server filters by visibility before its limit; only the
+    # parent filter runs after the read, so read the most for it.
+    read_limit = if args["parent"], do: 200, else: limit
 
     opts =
       with_scope(

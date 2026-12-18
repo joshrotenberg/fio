@@ -65,8 +65,33 @@ defmodule Fio.AgentsRunnerJobsTest do
       )
 
     assert id in listed(:scoped, "full")
+    assert id in listed(:scoped, "summary")
 
     assert %{"job" => %{"id" => ^id}} =
              payload!(call_tool("agents_job_get", %{"job_id" => id}, access: :scoped))
+  end
+
+  test "a runner keeps its own submitted job after the agent closes to runners" do
+    agent = start!(%{"runner_access" => true})
+
+    %{"job" => %{"id" => own}} =
+      payload!(
+        call_tool(
+          "agents_submit",
+          %{"agent" => agent, "prompt" => "x", "wait_seconds" => 5},
+          access: :scoped
+        )
+      )
+
+    admin_job = job!(agent)
+
+    assert %{"ok" => true} =
+             payload!(
+               call_tool("agents_agent_update", %{"agent" => agent, "runner_access" => false})
+             )
+
+    seen = listed(:scoped, "full")
+    assert own in seen
+    refute admin_job in seen
   end
 end
