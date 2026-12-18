@@ -757,7 +757,7 @@ defmodule Fio.Agents do
         |> put_parent_job(args)
         |> with_scope(caller)
 
-      started(outcome(fn -> GenAgentServer.submit(name, prompt, opts) end), caller)
+      started(GenAgentServer.submit(name, prompt, opts), caller)
     end
 
     Requests.once(
@@ -823,7 +823,7 @@ defmodule Fio.Agents do
 
       opts = opts |> put_parent_job(args) |> with_scope(caller)
 
-      started(outcome(fn -> GenAgentServer.run(prompt, opts) end), caller)
+      started(GenAgentServer.run(prompt, opts), caller)
     end
 
     Requests.once(
@@ -1176,8 +1176,8 @@ defmodule Fio.Agents do
     match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
   end
 
-  # A call into the job scheduler that timed out or exited: it may still
-  # take effect once the scheduler catches up (a stalled job store holds it).
+  # A cancel whose call into the job scheduler exits: gen_agent_server still
+  # has a wait on the cancel path, so it may take effect later.
   defp outcome(call) do
     call.()
   catch
@@ -1185,7 +1185,6 @@ defmodule Fio.Agents do
   end
 
   defp started({:ok, id}, _caller), do: {:ok, %{"job_id" => id}}
-  defp started(:unknown, _caller), do: unknown_outcome()
   defp started(error, caller), do: error(error, caller)
 
   defp cancelled(:unknown, _access, _caller),
@@ -1195,14 +1194,6 @@ defmodule Fio.Agents do
 
   defp cancelled(result, access, caller),
     do: reply(result, caller, &%{"job" => project(&1, access)})
-
-  # The idempotency key stays claimed (Requests keeps a :keep_claim result),
-  # so a retry within the stale-claim window is told to wait, not run twice.
-  defp unknown_outcome,
-    do:
-      {:keep_claim, :unavailable,
-       "the job scheduler did not answer, so the outcome is unknown; check agents_job_list " <>
-         "before trying again"}
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
