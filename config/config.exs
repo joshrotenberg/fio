@@ -29,15 +29,18 @@ config :fio, Fio.Agents,
       "description" =>
         "Claude, writes code: edits files and runs commands in its working directory.",
       # Unattended: file edits inside its working directory, and git and mix
-      # commands. Anything else still asks, and an unattended turn cannot
-      # answer, so it is refused. Policy will own these rules (design PR 186).
-      # The rtk forms: on a machine whose Claude Code hook rewrites commands
-      # through rtk, rules are matched against the rewritten command.
+      # commands; anything else asks, and an unattended turn cannot answer, so
+      # it is refused. This is a convenience, not a sandbox: git (config,
+      # hooks, pager) and mix (run, tasks from an edited mix.exs) can run any
+      # command, and the allow rules of the node user's own Claude Code
+      # settings add to these. Policy will own these rules (design PR 186).
+      # Write is checked against Edit rules, so Edit covers both. The rtk
+      # forms: where a Claude Code hook rewrites commands through rtk, rules
+      # match the rewritten command.
       "options" => %{
         "permission_mode" => "accept_edits",
         "allowed_tools" => [
           "Edit(./**)",
-          "Write(./**)",
           "Bash(git *)",
           "Bash(mix *)",
           "Bash(rtk git *)",

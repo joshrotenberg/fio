@@ -36,4 +36,20 @@ defmodule Fio.Agents.RuntimeTest do
     config = [personas: %{"m" => %{"backend" => "mock"}}]
     assert %{"m" => _} = Runtime.seeds(config, ["mock"])[:personas]
   end
+
+  test "an agent without a working directory gets the node's work directory" do
+    assert Runtime.with_work_dir(%{"backend" => "claude"}, "/w") ==
+             %{"backend" => "claude", "options" => %{"working_dir" => "/w"}}
+
+    named = %{"options" => %{"working_dir" => "/mine", "model" => "m"}}
+    assert Runtime.with_work_dir(named, "/w") == named
+
+    name = "wd-#{System.unique_integer([:positive])}"
+    server = [server: Runtime.server()]
+    {:ok, _} = GenAgentServer.start_agent(name, Keyword.put(server, :persona, "claude-builder"))
+    on_exit(fn -> GenAgentServer.stop_agent(name, server) end)
+    {:ok, agent} = GenAgentServer.get_agent(name, server)
+    assert agent["effective_options"]["working_dir"] == Runtime.paths().work
+    assert File.dir?(Runtime.paths().work)
+  end
 end
