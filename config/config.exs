@@ -9,6 +9,9 @@ import Config
 
 config :fio,
   ecto_repos: [Fio.Repo],
+  # Facilities this node serves. Each is one module using Fio.Facility; its
+  # tools appear over MCP and in docs/fio2/tools.md.
+  facilities: [Fio.Nodes],
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint

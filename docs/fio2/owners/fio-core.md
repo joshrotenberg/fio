@@ -11,8 +11,8 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| PR 1: fresh tree, Phoenix app, CI | `fio2/a-skeleton` | open |
-| PR 2: node identity, facility template, MCP endpoint, `nodes_self`, tool reference | `fio2/a-template` | next |
+| PR 1: fresh tree, Phoenix app, CI | `fio2/a-skeleton` | #175, open |
+| PR 2: node identity, facility template, MCP endpoint, `nodes_self`, tool reference | `fio2/a-template` | open, held for Josh's review of the MCP surface |
 | PR 3: Activity, fake-backend test setup, live tail page | `fio2/a-activity` | planned |
 | PR 4: one-command laptop release | `fio2/a-release` | planned |
 
@@ -24,9 +24,27 @@
 | 2026-12-18 | Elixir 1.20.5, OTP 29.2, Phoenix 1.8.19, LiveView 1.2, pinned in `.tool-versions` | Latest stable on 2026-12-18 |
 | 2026-12-18 | Default port 4747 | Keeps clear of 4000 (other Phoenix apps) and 4790 (gen_agent_server) |
 | 2026-12-18 | No Node and no asset pipeline: daisyUI 5 and Tailwind 4 browser build from CDN, Phoenix and LiveView JS served from the hex packages | Ported from custode's `lib/custode_web/layouts.ex` |
+| 2026-12-18 | MCP is served inside the Phoenix endpoint at `/mcp` with `snodo_plug`, mounted before `Plug.Parsers` (`Fio.MCP.Gate`) | One port for screens and tools; custode does the same |
+| 2026-12-18 | Host, Origin and bearer checks ported from gen_agent_server's `RequestGate` into `Fio.MCP.Gate`; snodo's own Host/Origin checks get the same lists | "as gen_agent_server does" (Brief A step 5) |
+| 2026-12-18 | Tokens: config, else `FIO_*_TOKEN`, else `<data_dir>/tokens.json` created on first start (0600) | Survives restarts; nothing to set up on the laptop |
+| 2026-12-18 | Errors over MCP are `isError` results whose text is `{ok:false,error:{code,message}}`, not structured content | snodo sends no structured content with an error result and MCP checks no schema on errors. design.md Conventions updated |
+| 2026-12-18 | Access: the MCP policy only filters `tools/list`; a call from a level that may not use a tool gets fio's `forbidden` shape from `Fio.Facility.Call` | One error shape (Codex review of PR 2) |
+| 2026-12-18 | Schemas may use only keywords snodo's Basic validator enforces, plus annotations; others fail at compile time. `ok` is reserved in output schemas | Nothing advertised that is not enforced (Codex review of PR 2) |
+| 2026-12-18 | The template validates the success payload against the declared output schema itself, so a bad payload is an `internal` error result and not a JSON-RPC failure | One place for shapes |
+| 2026-12-18 | Tool reference is one file, `docs/fio2/tools.md`, from `mix fio.tools`; CI runs `--check` in the dev-env job | Josh reviews the MCP surface regularly. design.md Docs row updated |
+| 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |
 | 2026-12-18 | fio 1's untracked local files (data, dist, node_modules, fio.token, CLAUDE.md, editor caches) moved to `~/Code/github.com/joshrotenberg/fio-1-local-2026-12-18/` on the laptop | Not in git; kept so nothing was deleted |
 
 ## Next session needs to know
+
+- A facility is one module: `use Fio.Facility`, `tool verb, ...` next to the
+  function, list it in `config :fio, :facilities`. `Fio.Facility.Call` is the
+  only place that checks access and shapes results; do not shape results in
+  facilities. `test/support/sample_facility.ex` exercises every path.
+- Test tools over the real endpoint with `use Fio.MCPCase` (`call_tool/3`,
+  `list_tools/1`, `payload!/1`).
+- Every PR that changes a tool or schema regenerates `docs/fio2/tools.md` and
+  has a "Tool surface" section in its body.
 
 - Read `docs/fio2/README.md`, then `design.md`, then Brief A in `briefs.md`.
 - Every PR gets a Codex review on its diff before it is marked ready. The
