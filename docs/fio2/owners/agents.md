@@ -16,7 +16,8 @@
 | B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | #179, merged |
 | B2: write tools, kind and parent, idempotency, leader reads | `fio2/b-agents-write` | #183, merged |
 | B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184, merged |
-| B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | draft PR |
+| B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | #191, merged |
+| Done-check | `fio2/b-done-check` | passed 2026-12-18, see below |
 
 ## Decisions
 
@@ -60,6 +61,23 @@
 | Job changes pushed to a listener, and lost jobs from recovery in that feed | `job_changes` is pull only; recovery marks jobs lost before any reader has a cursor | `Fio.Agents.Feed` polls every 500 ms and rewinds the cursor to position 0 of the run (`<epoch>:0`), which relies on the cursor format. Changes of the old run not yet read when the server stops (up to one poll interval) are not reported. Ask: a subscription, or a documented "from the start of this run" cursor |
 | Agents stopped with the server | Agent processes run under gen_agent's global `GenAgent.AgentSupervisor`, outside `Fio.AgentServer`'s tree. If the server restarts inside a running VM, the old agents are still registered and every seed is quarantined as `already_started` | Not handled in fio; a whole node restart is fine because the VM ends. The restart test stops the agents itself. Ask: start agents under the server's own supervisor, or adopt or stop live ones on boot |
 | Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
+
+## Done-check, 2026-12-18
+
+Run against a dev node of main (port 4791, its own data dir), calling `/mcp` with the admin token from a script, as any session would.
+
+| Step | Result |
+|---|---|
+| `system_doctor` | pass: backends claude and codex, both logged in |
+| `agents_persona_list` | four personas, each with its backend and `available: true` |
+| Claude task: `agents_agent_start` dc-builder (claude-builder, parent done-check), `agents_submit` "add sub/2 to calc.ex" | Ran. The agent added `sub/2` once it was allowed to edit (see the finding below) |
+| Codex review: `agents_run` codex-reviewer, reasoning effort low, idempotency key | Ran once: "sub/2 correctly returns a - b. No issues found" |
+| Restart mid-job: a long Claude turn running, the node's BEAM killed with `kill -9`, node started again | The job is `lost` (`done: true`), Activity has one `job_lost` event saying it was not replayed, dc-builder came back with the same session id and, asked without tools, named the function and branch from before the restart |
+| `agents_job_list` with `parent: done-check`, summary view | All six jobs, owner and task kinds, the lost one among them |
+
+Finding: the `claude-builder` seed (`permission_mode: accept_edits`) could not edit `calc.ex` or run `git` in a fresh repository outside a trusted project; the agent reported that approval was needed. Adding `allowed_tools: ["Edit", "Write"]` let it edit; `"Bash(git:*)"` let it create a branch but not run `git add`. A builder that runs unattended needs its tool allowances set. Which tools to allow is a standing rule, so it belongs with Policy (design PR 186) or in the persona config Josh chooses; fio's facility code is unchanged.
+
+Codex jobs report no model and no cost (`model: null`, `cost_usd: null`); token usage is reported.
 
 ## Next session needs to know
 
