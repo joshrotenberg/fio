@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fio 2 task run trace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#F4F5F7;display:flex;flex-direction:column;overflow:hidden">
+  <header style="display:flex;align-items:center;gap:8px;padding:14px 12px;background:#FBFBFC;border-bottom:1px solid #E1E3E8">
+    <a href="E-Thread.dc.html" style="display:flex;align-items:center;gap:6px;height:44px;padding:0 8px;font-size:15px;color:#16181D"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>adrs dogfood</a>
+    <span style="margin-left:auto;font-size:12px;font-weight:600;color:#B4500A;padding-right:8px">needs you · merge</span>
+  </header>
+  <div style="padding:16px 18px 10px;display:flex;flex-direction:column;gap:10px">
+    <h1 style="margin:0;font-size:20px">#434 serde_json bump</h1>
+    <div style="font-size:13px;color:#5B6170">One task, three runs. Each run read the same context.</div>
+    <div style="display:flex;gap:4px;padding:3px;border-radius:10px;background:#E8EAEE">
+      <sc-for list="{{ runs }}" as="r" hint-placeholder-count="3">
+        <button onClick="{{ r.pick }}" style="flex:1;min-height:48px;border:0;border-radius:8px;background:{{ r.bg }};color:#16181D;font-size:12px;line-height:1.3;padding:4px"><b>{{ r.label }}</b><br><span style="color:#5B6170">{{ r.sub }}</span></button>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="flex:1;overflow:auto;padding:4px 18px 12px;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px">
+      <span style="padding:3px 9px;border-radius:999px;border:1px solid #16181D;background:{{ chipBg }};color:{{ chipFg }}">{{ who }}</span>
+      <span style="padding:3px 9px;border-radius:999px;background:#fff;border:1px solid #E1E3E8">{{ place }}</span>
+      <span style="padding:3px 9px;border-radius:999px;background:#fff;border:1px solid #E1E3E8">{{ time }}</span>
+    </div>
+    <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.5"><div style="font-size:11px;font-weight:600;color:#5B6170">STARTED WITH</div>{{ startedWith }}</div>
+    <div style="display:flex;flex-direction:column">
+      <sc-for list="{{ steps }}" as="s" hint-placeholder-count="4">
+        <div style="display:flex;gap:10px">
+          <div style="display:flex;flex-direction:column;align-items:center;width:12px"><span style="width:10px;height:10px;border-radius:5px;background:{{ s.dot }};margin-top:5px;flex:none"></span><span style="flex:1;width:2px;background:#E1E3E8"></span></div>
+          <div style="flex:1;padding-bottom:12px"><div style="font-family:'JetBrains Mono',monospace;font-size:12px">{{ s.cmd }}</div><div style="font-size:12.5px;color:#4A4F5C;line-height:1.45">{{ s.out }}</div></div>
+        </div>
+      </sc-for>
+    </div>
+    <div style="background:#EEF7F1;border:1px solid #B5DCC4;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.5"><div style="font-size:11px;font-weight:600;color:#1F5B3A">WROTE TO SHARED CONTEXT</div>{{ wrote }}</div>
+  </div>
+
+  <div style="padding:12px 16px 22px;border-top:1px solid #E1E3E8;background:#FBFBFC;display:flex;gap:8px">
+    <button style="flex:1;height:44px;border-radius:12px;border:1px solid #C9CDD6;background:#fff;font-size:14px">Show the diff</button>
+    <button style="flex:1;height:44px;border-radius:12px;border:0;background:#16181D;color:#fff;font-size:14px;font-weight:600">Merge</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { run: 1 }; }
+  renderVals() {
+    const ok = '#1F7A4D', info = '#2448C8', warn = '#B4500A';
+    const runs = [
+      { label: '1 Build', sub: 'Claude', who: 'Claude', place: 'Sprite (leader)', time: '2:20 PM · 4 min',
+        startedWith: "The task, the owner's plan (rev 3) and 2 decisions.",
+        steps: [ { cmd: 'cargo update -p serde_json', out: '1.0.128 to 1.0.134', dot: ok }, { cmd: 'cargo test --locked', out: '212 passed', dot: ok }, { cmd: 'gh pr create', out: 'adrs #434, closes #431 #432 #433', dot: ok } ],
+        wrote: 'History: built #434, tests green, PR open.' },
+      { label: '2 Review', sub: 'Codex', who: 'Codex', place: "Josh's laptop", time: '2:31 PM · 3 min',
+        startedWith: "The task, the same plan and decisions, plus run 1's steps and diff. No re-briefing.",
+        steps: [ { cmd: 'read diff', out: 'Cargo.toml, Cargo.lock', dot: info }, { cmd: 'cargo tree -d', out: 'itoa also moves to 1.0.14', dot: warn }, { cmd: 'verdict', out: 'Approve with one minor note', dot: ok } ],
+        wrote: 'Finding: Cargo.lock also bumps itoa; say so in the PR.' },
+      { label: '3 Amend', sub: 'Claude', who: 'Claude', place: 'Sprite (leader)', time: '2:36 PM · 1 min',
+        startedWith: "The task, the plan, and Codex's finding from run 2.",
+        steps: [ { cmd: 'gh pr edit 434', out: 'PR body now mentions itoa', dot: ok }, { cmd: 'decision/ask', out: 'Merge adrs #434?', dot: warn } ],
+        wrote: 'History: PR amended, waiting on merge decision.' }
+    ];
+    const cur = runs[this.state.run];
+    return { ...cur, chipBg: cur.who === 'Claude' ? '#16181D' : '#fff', chipFg: cur.who === 'Claude' ? '#fff' : '#16181D',
+      runs: runs.map((r, i) => ({ label: r.label, sub: r.sub, bg: i === this.state.run ? '#fff' : 'transparent', pick: () => this.setState({ run: i }) })) };
+  }
+}
+</script>
+</body>
+</html>
