@@ -47,7 +47,7 @@ defmodule Fio.MCP.TokensTest do
       runner: String.duplicate("r", 20)
     }
 
-    assert Tokens.access_for(tokens, String.duplicate("s", 20)) == {:ok, :scoped}
+    assert Tokens.access_for(tokens, String.duplicate("s", 20)) == {:ok, :scoped, "scoped"}
     assert Tokens.access_for(tokens, "x") == :error
   end
 end

@@ -52,9 +52,10 @@ defmodule Fio.MCP.Gate do
     with {:ok, conn} <- authority(conn),
          :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
          :ok <- check_origin(get_req_header(conn, "origin"), state.allowed_origins),
-         {:ok, access} <- authenticate(get_req_header(conn, "authorization"), state.tokens) do
+         {:ok, access, principal} <-
+           authenticate(get_req_header(conn, "authorization"), state.tokens) do
       conn
-      |> assign(:mcp_auth, %{access: access, principal: Atom.to_string(access)})
+      |> assign(:mcp_auth, %{access: access, principal: principal})
       |> SnodoPlug.call(state.snodo)
     else
       :forbidden ->
@@ -131,7 +132,7 @@ defmodule Fio.MCP.Gate do
 
   defp authenticate(["Bearer " <> given], tokens) do
     case Tokens.access_for(tokens, String.trim(given)) do
-      {:ok, access} -> {:ok, access}
+      {:ok, access, principal} -> {:ok, access, principal}
       :error -> :unauthorized
     end
   end

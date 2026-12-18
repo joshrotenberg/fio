@@ -45,6 +45,17 @@ config :fio, Fio.MCP,
     admin: "test-admin-token-0000000000",
     scoped: "test-scoped-token-000000000",
     runner: "test-runner-token-000000000"
+  },
+  # A scoped principal: reaches runner_access agents labelled as its tasks,
+  # and may run the claude-builder persona.
+  principals: %{
+    "owner-a" => %{
+      "token" => "test-owner-a-token-00000000",
+      "scope" => %{
+        "agent_labels" => %{"fio.parent" => "owner-a"},
+        "personas" => ["claude-builder"]
+      }
+    }
   }
 
 # No test reaches a provider: `claude` and `codex` on PATH are stand-ins, set
