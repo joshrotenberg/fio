@@ -1143,12 +1143,8 @@ defmodule Fio.Agents do
   defp labels_visible?(_id, :admin), do: true
   defp labels_visible?(nil, _access), do: false
 
-  # Also a run the shared scoped token started itself: it gave those labels,
-  # though gen_agent_server shows runners only labels of runner_access agents.
   defp labels_visible?(id, :runner),
-    do:
-      GenAgentServer.job_labels_visible?(id, actor: :runner, server: Runtime.server()) or
-        shared_runner_job?(id)
+    do: GenAgentServer.job_labels_visible?(id, actor: :runner, server: Runtime.server())
 
   defp labels_visible?(id, %Scope{} = scope),
     do: GenAgentServer.job_labels_visible?(id, scope: scope, server: Runtime.server())
