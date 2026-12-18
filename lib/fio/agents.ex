@@ -61,6 +61,10 @@ defmodule Fio.Agents do
   }
   @object %{"type" => "object"}
 
+  @doc "The names of the agent backends this node can run, sorted."
+  @spec backends() :: [String.t()]
+  def backends, do: Runtime.enabled_backends()
+
   # ------------------------------------------------------------ personas
 
   tool(:persona_list,

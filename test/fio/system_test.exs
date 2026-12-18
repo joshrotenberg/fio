@@ -1,0 +1,134 @@
+defmodule Fio.SystemTest do
+  use Fio.MCPCase
+
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
+  import Phoenix.LiveViewTest
+
+  alias Fio.System.ProviderCheck
+
+  @endpoint FioWeb.Endpoint
+
+  setup do
+    Fio.FakeProviders.reset()
+    :persistent_term.erase({Fio.System, :doctor})
+
+    on_exit(fn ->
+      System.delete_env("FIO_FAKE_PROVIDER_EXIT")
+      System.delete_env("FIO_FAKE_PROVIDER_SLEEP")
+    end)
+
+    :ok
+  end
+
+  defp logged_in! do
+    Fio.FakeProviders.reply("claude", ~s({"loggedIn": true, "authMethod": "fake"}))
+    Fio.FakeProviders.reply("codex", "Logged in using a fake\n")
+  end
+
+  defp check(payload, name), do: Enum.find(payload["checks"], &(&1["name"] == name))
+
+  test "passes when every backend is installed and logged in" do
+    logged_in!()
+
+    assert %{"ok" => true, "status" => "pass", "backends" => ["claude", "codex"]} =
+             payload = payload!(call_tool("system_doctor"))
+
+    assert %{"status" => "pass", "message" => "logged in"} =
+             check(payload, "backend:claude")
+
+    assert %{"status" => "pass"} = check(payload, "backend:codex")
+    # The checks asked the tools for login status and never started a turn.
+    assert ["claude", "auth", "status", "--json"] in Fio.FakeProviders.calls()
+    assert ["codex", "login", "status"] in Fio.FakeProviders.calls()
+  end
+
+  test "a logged-out provider fails the check and the whole status" do
+    logged_in!()
+    Fio.FakeProviders.reply("claude", ~s({"loggedIn": false}))
+
+    payload = payload!(call_tool("system_doctor", %{}, access: :scoped))
+    assert payload["status"] == "fail"
+    assert %{"status" => "fail", "message" => message} = check(payload, "backend:claude")
+    assert message =~ "logged out"
+  end
+
+  test "a non-zero exit from the status command fails the check" do
+    logged_in!()
+    System.put_env("FIO_FAKE_PROVIDER_EXIT", "1")
+
+    payload = payload!(call_tool("system_doctor"))
+    assert %{"status" => "fail"} = check(payload, "backend:codex")
+    assert %{"status" => "fail"} = check(payload, "backend:claude")
+  end
+
+  test "a backend without a check is unknown, not failing" do
+    logged_in!()
+    original = Application.get_env(:fio, Fio.System)
+
+    Application.put_env(:fio, Fio.System,
+      provider_checks: %{"claude" => Fio.System.Checks.Claude}
+    )
+
+    on_exit(fn -> Application.put_env(:fio, Fio.System, original) end)
+
+    payload = payload!(call_tool("system_doctor"))
+    assert payload["status"] == "pass"
+    assert %{"status" => "unknown"} = check(payload, "backend:codex")
+  end
+
+  test "backends left out by enabled_backends are not checked" do
+    logged_in!()
+    original = Application.get_env(:fio, Fio.Agents)
+    Application.put_env(:fio, Fio.Agents, Keyword.put(original, :enabled_backends, ["claude"]))
+    on_exit(fn -> Application.put_env(:fio, Fio.Agents, original) end)
+
+    payload = payload!(call_tool("system_doctor"))
+    assert %{"status" => "pass", "backends" => ["claude"]} = payload
+    refute check(payload, "backend:codex")
+  end
+
+  test "the codex check reports its logged-in line" do
+    logged_in!()
+    Fio.FakeProviders.reply("codex", "WARNING: something\nLogged in using ChatGPT\ntrailer\n")
+
+    assert %{"message" => "Logged in using ChatGPT"} =
+             check(payload!(call_tool("system_doctor")), "backend:codex")
+  end
+
+  test "a status command that hangs is killed at the timeout" do
+    System.put_env("FIO_FAKE_PROVIDER_SLEEP", "30")
+
+    assert {:timeout, message} =
+             ProviderCheck.run("claude", ["auth", "status"], 300)
+
+    assert message =~ "did not answer"
+    pid = Path.join(System.fetch_env!("FIO_FAKE_PROVIDER_DIR"), "claude.pid") |> File.read!()
+    # kill -0 fails once the process is gone.
+    assert {_, status} = System.cmd("kill", ["-0", String.trim(pid)], stderr_to_stdout: true)
+    assert status != 0
+  end
+
+  test "runner callers cannot call it" do
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(call_tool("system_doctor", %{}, access: :runner))
+  end
+
+  test "the activity page shows a failing check in an alert" do
+    logged_in!()
+    Fio.FakeProviders.reply("codex", "")
+    System.put_env("FIO_FAKE_PROVIDER_EXIT", "1")
+
+    conn = build_conn()
+    {:ok, view, _html} = live(conn, "/activity")
+    assert render_async(view) =~ "Health check failing"
+    assert has_element?(view, "#doctor-failing")
+    assert has_element?(view, "#doctor-backend\\:codex")
+  end
+
+  test "the activity page shows no alert when everything passes" do
+    logged_in!()
+    {:ok, view, _html} = live(build_conn(), "/activity")
+    render_async(view)
+    refute has_element?(view, "#doctor-failing")
+  end
+end

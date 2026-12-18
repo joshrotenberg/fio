@@ -34,7 +34,7 @@ config :phoenix,
 # Node identity and MCP tokens for tests. The data directory is per run.
 config :fio,
   node_name: "test-node",
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.Test.Sample],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.System, Fio.Test.Sample],
   data_dir: Path.join(System.tmp_dir!(), "fio-test-#{System.os_time()}")
 
 config :fio, Fio.MCP,
