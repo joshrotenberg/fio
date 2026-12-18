@@ -210,6 +210,8 @@ The mockups still say “stream” where this doc says “owner”. I’ll renam
 
 The build has two stages. In stage one, outside sessions build the skeleton and the agents facility. In stage two, fio builds the rest of itself, with your ordinary Claude or Codex session as its leader.
 
+The build itself runs in fio's shape (Josh, 2026-12-18): the project session is the leader, each subject has a long-running local session as its owner, and reviews and spikes are tasks. Once the agents facility can hold an owner, that owner moves into fio with its notes. The handoff brief has the steps.
+
 ### Stage one: built by outside sessions
 
 | Package | Scope | Needs | Done when |

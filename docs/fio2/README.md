@@ -28,6 +28,39 @@ and keep it moving:
 Tell Josh when A is done, when M1 is done, and whenever a brief turns out to
 be wrong. Otherwise keep going.
 
+## Work the way fio will work
+
+Josh's idea, 2026-12-18: run the build itself in fio's shape, so the move
+into fio is a change of host and not a change of method.
+
+| fio role | During bootstrap |
+|---|---|
+| Leader | You, the project session |
+| Owner | One long-running local session per subject, started by you. Each keeps its own notes and is the only one that works on its subject |
+| Task | A short session an owner or you start for one thing: a review, a spike, a check. It reports back and ends |
+
+Suggested owners to start with: `fio-core` (package A, then the conventions
+and Activity), `agents` (package B), `gen_agent_server` (package C, in that
+repository), `plugin` (package D), `screens` (package E). Reviews by the
+other provider are tasks.
+
+Each owner keeps a short notes file in the repository under
+`docs/fio2/owners/<name>.md`: what it is responsible for, what is in flight,
+decisions it made, and what the next session needs to know. This is the
+owner's context, and it is what moves.
+
+Moving an owner into fio, once the agents facility can hold it:
+
+1. The owner brings its notes file up to date and stops.
+2. A named agent for it is started in fio with the right persona and working
+   directory, and is given the notes file as its brief.
+3. The local session is retired. From then on you reach that owner through
+   fio's tools.
+
+Move `agents` first, since it is the facility that makes the move possible,
+then the others as they become quiet enough to hand over. When the Owners
+and Context facilities exist, the notes files move into them.
+
 ## What is in this folder
 
 | File | What it is | Status |
