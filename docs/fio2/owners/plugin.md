@@ -12,7 +12,7 @@
 | Slice | Branch | State |
 |---|---|---|
 | D1: init, plugin, skills, check, notes | `fio2/plugin-d1` | #185, merged |
-| D2: done-when verified after B2; skill test requires served tools; check requires `agents_run` | `fio2/plugin-d2` | draft PR |
+| D2: done-when verified after B2; skill test requires served tools; check requires `agents_run` | `fio2/plugin-d2` | #190, draft |
 
 ## Decisions
 
