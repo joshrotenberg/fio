@@ -23,10 +23,10 @@
 | 8: `runner_labels` for runs (package B ask) | none | No PR: the server already gives a run's caller visibility of its labels |
 | 9: acknowledged, synced job acceptance and settlement (package B ask) | `feat/durable-job-writes` | genagent/gen_agent_server#204, merged; follow-up fix #206 moved the store wait out of the scheduler, merged; remaining timeout windows in #209 |
 | Project standard: credo, dialyxir, quality gate, CI, guides | `chore/credo-dialyzer-findings`, `chore/project-standard-tooling` | genagent/gen_agent_server#207 and #208, merged |
-| Releases with release-please | `chore/release-please` | genagent/gen_agent_server#210, merged; release PR #211 merged and `v0.7.0` tagged; not on Hex |
+| Releases with release-please | `chore/release-please` | genagent/gen_agent_server#210, merged; release PR #211 merged and `v0.7.0` tagged at `086cfb1`; not on Hex |
 | 10: runner job visibility (package B ask) | `feat/runner-job-visibility` | genagent/gen_agent_server#205, merged (breaking); fio main pins its merge `75389bc` |
-| 11: public runner projection, `actor: :runner` on reads | `feat/runner-view` | genagent/gen_agent_server#212, draft; fresh Claude review applied, CI green |
-| 12: `job_changes` cursor documented as stable | `docs/job-changes-cursor` | genagent/gen_agent_server#213, draft; fresh Claude review applied, CI green |
+| 11: public runner projection, `actor: :runner` on reads | `feat/runner-view` | genagent/gen_agent_server#212, merged |
+| 12: `job_changes` cursor documented as stable | `docs/job-changes-cursor` | genagent/gen_agent_server#213, merged |
 
 ## Decisions
 
@@ -76,7 +76,11 @@
 - No version bump, release PR merge, tag or Hex publish: a release is
   Josh's call. fio pins gen_agent_server by git ref and package B owns the
   pin. fio main pins `75389bc` (#205), which includes everything through
-  slice 10; #212 and #213 are not in it yet.
+  slice 10. The next pin target is
+  `5e60803286e6e62d7117605ed0c95acd1ab508e3` (#213 merge, current main),
+  which adds slices 11 and 12. Package B's list is done.
+- release-please keeps an open release PR on gen_agent_server (next: 0.8.0).
+  Leave it alone: merging it tags a release, which is Josh's call.
 
 ## Open items
 
