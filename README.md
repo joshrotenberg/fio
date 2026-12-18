@@ -11,18 +11,48 @@ fio 1 (TypeScript) is parked unchanged on the `fio-1` branch.
 
 Toolchain: Elixir and Erlang/OTP as pinned in `.tool-versions`.
 
+As a release, the way the node runs day to day (builds when the sources
+changed, then starts in the foreground):
+
+```bash
+scripts/fio
+```
+
+For development, with code reloading:
+
 ```bash
 mix setup
 mix phx.server
 ```
 
-The node listens on http://localhost:4747 (`PORT` changes it).
+Either way the node is at http://localhost:4747: the live activity page at
+`/`, MCP at `/mcp`.
+
+| Setting | Release default | Notes |
+|---|---|---|
+| `FIO_DATA_DIR` | `~/.fio` | Database, MCP tokens and cookie secret (created 0700/0600). Dev uses `./data` |
+| `FIO_NODE_NAME` | short host name | Dev uses `laptop`. Prefix of every record id |
+| `PORT` | 4747 | |
+| `FIO_BIND` | `127.0.0.1` | Set to `0.0.0.0` or `::` behind a proxy |
+| `PHX_HOST` | unset (`http://localhost:PORT`) | Public name for a node behind a TLS proxy; the URL becomes `https://PHX_HOST` |
+| `FIO_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` with the port | Comma list; entries without a port accept any port |
+| `FIO_ALLOWED_ORIGINS` | none | Comma list of origins allowed to call `/mcp` |
+| `SECRET_KEY_BASE`, `DATABASE_PATH` | generated / `FIO_DATA_DIR/fio.db` | Override only if needed |
+| `RELEASE_DISTRIBUTION` | `none` | No Erlang distribution, so no cookie-controlled channel. Stop the node with Ctrl-C; `sname` brings back `bin/fio remote` and `stop` |
+
+The data directory must be private to your user (0700, files 0600); the node
+refuses to start otherwise.
+
+`scripts/release-smoke` boots the built release from a copy outside the
+checkout with a fresh data directory and checks the page, the vendored JS and
+an MCP `nodes_self` call. CI runs it.
 
 ## Connect a session over MCP
 
 The node serves MCP at `http://localhost:4747/mcp`. On first start it writes
 one bearer token per access level (admin, scoped, runner) to
 `data/tokens.json` (dev) or `~/.fio/tokens.json` (release), mode 0600.
+For a release, use `~/.fio/tokens.json` in the command below.
 `FIO_ADMIN_TOKEN`, `FIO_SCOPED_TOKEN` and `FIO_RUNNER_TOKEN` override it.
 
 ```bash

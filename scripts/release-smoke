@@ -1,0 +1,60 @@
+#!/bin/sh
+# Boots the assembled release from a copy outside the checkout, with a fresh
+# data directory, and checks the page, the vendored JS, an MCP nodes_self
+# call and that it reached Activity. Then restarts it on the same data and
+# checks that tokens, the signing secret and the event survived. Exits
+# non-zero on any failure.
+set -eu
+cd "$(dirname "$0")/.."
+port=${SMOKE_PORT:-4799}
+work=$(mktemp -d)
+pid=""
+stop() { [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null; pid=""; }
+trap 'stop; rm -rf "$work"' EXIT
+
+MIX_ENV=prod mix do deps.get --only prod + release --overwrite --quiet
+cp -R _build/prod/rel/fio "$work/fio"
+
+# Only this run's settings: nothing inherited can point at a real node.
+unset DATABASE_PATH SECRET_KEY_BASE FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN \
+  FIO_ALLOWED_HOSTS FIO_ALLOWED_ORIGINS FIO_BIND PHX_HOST RELEASE_DISTRIBUTION
+export FIO_DATA_DIR="$work/data" PORT="$port" FIO_NODE_NAME=smoke
+base="http://localhost:$port"
+fail() { echo "release smoke: $1" >&2; exit 1; }
+
+boot() {
+  (cd "$work" && exec "$work/fio/bin/fio" start) > "$work/log" 2>&1 &
+  pid=$!
+  for _ in $(seq 1 60); do curl -fs -o /dev/null "$base/" && return 0; sleep 1; done
+  cat "$work/log" >&2
+  fail "node did not start"
+}
+
+mode() { python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$1"; }
+admin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["admin"])' "$FIO_DATA_DIR/tokens.json"; }
+mcp() {
+  curl -fs "$base/mcp" -H "Authorization: Bearer $1" -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' -H 'mcp-protocol-version: 2025-11-25' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":{}}}"
+}
+
+boot
+curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
+for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
+  curl -fs -o /dev/null "$base$js" || fail "$js not served"
+done
+token=$(admin)
+mcp "$token" nodes_self | grep -q '"name":"smoke"' || fail "nodes_self did not answer"
+mcp "$token" activity_tail | grep -q 'nodes_self by admin: ok' || fail "nodes_self call missing from activity"
+[ "$(mode "$FIO_DATA_DIR")" = 700 ] || fail "data dir is not 0700"
+[ "$(mode "$FIO_DATA_DIR/tokens.json")" = 600 ] || fail "tokens.json is not 0600"
+[ "$(mode "$FIO_DATA_DIR/secret_key_base")" = 600 ] || fail "secret_key_base is not 0600"
+secret=$(cat "$FIO_DATA_DIR/secret_key_base")
+curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/" | grep -q 403 || fail "unlisted Host was not refused"
+
+stop
+boot
+[ "$(cat "$FIO_DATA_DIR/secret_key_base")" = "$secret" ] || fail "signing secret changed on restart"
+mcp "$token" activity_tail | grep -q 'nodes_self by admin: ok' || fail "token or activity lost on restart"
+
+echo "release smoke: ok"
