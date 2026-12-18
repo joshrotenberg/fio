@@ -63,7 +63,7 @@ defmodule Fio.Agents do
 
   @doc "The names of the agent backends this node can run, sorted."
   @spec backends() :: [String.t()]
-  def backends, do: GenAgentServer.backends(server: Runtime.server()) |> Enum.sort()
+  def backends, do: Runtime.enabled_backends()
 
   # ------------------------------------------------------------ personas
 

@@ -58,8 +58,11 @@ defmodule Fio.System do
         {{:ok, check}, _} ->
           check
 
-        {{:exit, _}, name} ->
+        {{:exit, :timeout}, name} ->
           %{"name" => "backend:#{name}", "status" => "fail", "message" => "check timed out"}
+
+        {{:exit, _}, name} ->
+          %{"name" => "backend:#{name}", "status" => "fail", "message" => "check crashed"}
       end)
 
     results =
@@ -75,6 +78,26 @@ defmodule Fio.System do
 
     status = if Enum.any?(results, &(&1["status"] == "fail")), do: "fail", else: "pass"
     {:ok, %{"status" => status, "backends" => backends, "checks" => results}}
+  end
+
+  @doc """
+  The last doctor result if it is younger than `max_age` milliseconds, else a
+  fresh one. For screens, so open tabs share one run instead of each running
+  provider commands.
+  """
+  @spec cached(non_neg_integer()) :: Fio.Facility.result()
+  def cached(max_age \\ 60_000) do
+    now = Elixir.System.monotonic_time(:millisecond)
+
+    case :persistent_term.get({__MODULE__, :doctor}, nil) do
+      {at, result} when now - at < max_age ->
+        result
+
+      _ ->
+        result = doctor()
+        :persistent_term.put({__MODULE__, :doctor}, {now, result})
+        result
+    end
   end
 
   defp backend_check(name, nil),

@@ -8,7 +8,8 @@ defmodule Fio.System.Checks.Codex do
   def check do
     case ProviderCheck.run("codex", ["login", "status"]) do
       {:ok, out, 0} ->
-        {:pass, out |> String.split("\n", trim: true) |> List.last() |> Kernel.||("logged in")}
+        line = out |> String.split("\n", trim: true) |> Enum.find(&(&1 =~ ~r/logged in/i))
+        {:pass, String.trim(line || "logged in")}
 
       {:ok, _out, status} ->
         {:fail, "codex is logged out (login status exited #{status}): run `codex login`"}

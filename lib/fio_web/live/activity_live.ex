@@ -7,6 +7,8 @@ defmodule FioWeb.ActivityLive do
   use FioWeb, :live_view
 
   @limit 100
+  # How often an open page re-reads the health check.
+  @doctor_every 300_000
 
   @impl true
   def mount(_params, _session, socket) do
@@ -23,26 +25,33 @@ defmodule FioWeb.ActivityLive do
      |> stream(:events, Enum.reverse(events), limit: @limit)}
   end
 
-  # The health check runs provider commands, so it runs after the page is up.
+  # The health check runs provider commands, so it runs after the page is up,
+  # from a result shared by every open page, and again every few minutes.
   defp doctor(socket) do
     if connected?(socket),
-      do: start_async(socket, :doctor, fn -> Fio.System.doctor() end),
+      do: start_async(socket, :doctor, fn -> Fio.System.cached() end),
       else: socket
   end
 
   @impl true
-  def handle_async(:doctor, {:ok, {:ok, %{"checks" => checks}}}, socket),
-    do: {:noreply, assign(socket, failing: Enum.filter(checks, &(&1["status"] == "fail")))}
+  def handle_async(:doctor, result, socket) do
+    Process.send_after(self(), :doctor, @doctor_every)
 
-  def handle_async(:doctor, _failed, socket),
-    do:
-      {:noreply,
-       assign(socket, failing: [%{"name" => "doctor", "message" => "health check failed to run"}])}
+    failing =
+      case result do
+        {:ok, {:ok, %{"checks" => checks}}} -> Enum.filter(checks, &(&1["status"] == "fail"))
+        _ -> [%{"name" => "doctor", "message" => "health check failed to run"}]
+      end
+
+    {:noreply, assign(socket, failing: failing)}
+  end
 
   # A broadcast means "something changed": re-read the tail in seq order, so
   # out-of-order broadcasts from concurrent appends cannot reorder or evict
   # rows.
   @impl true
+  def handle_info(:doctor, socket), do: {:noreply, doctor(socket)}
+
   def handle_info({:activity, _event}, socket) do
     {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => @limit})
 

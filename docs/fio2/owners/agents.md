@@ -39,6 +39,7 @@
 | 2026-12-18 | No provider or reviewer choice in the facility: personas are identity, the caller picks one | Design PR 182 and Josh's Policy decisions (PR 186) |
 | 2026-12-18 | `system_doctor` lives in a new `Fio.System` facility (admin and scoped). One check per available backend, configured by backend name in `config :fio, Fio.System, provider_checks:`; Claude asks `claude auth status --json`, Codex `codex login status`; no check means `unknown`. The smoke page runs it after mount and shows failing checks in a red alert | Brief B step 6; backend-agnostic rule (PR 182) |
 | 2026-12-18 | The fake provider stub writes its log line in one write | Concurrent doctor checks interleaved its lines |
+| 2026-12-18 | `system_doctor` checks only the backends `:enabled_backends` keeps (same list as the seeds); a status command over its timeout has its OS process killed; the smoke page reads a result shared by open pages (60 s) and re-checks every 5 minutes; check messages say "logged in" without the auth method; checks use the tool on the node's PATH and its environment, not a persona's binary or env | Fresh Claude review of B3 |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C

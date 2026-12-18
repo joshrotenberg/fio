@@ -8,6 +8,9 @@ log="${FIO_FAKE_PROVIDER_LOG:?FIO_FAKE_PROVIDER_LOG not set}"
 line="$name"
 for arg in "$@"; do line="$line$(printf '\t%s' "$arg")"; done
 printf '%s\n' "$line" >> "$log"
+printf '%s\n' "$$" > "${FIO_FAKE_PROVIDER_DIR}/${name}.pid"
+# A hang, for timeout tests: exec keeps the pid, so killing it ends the sleep.
+if [ -n "$FIO_FAKE_PROVIDER_SLEEP" ]; then exec sleep "$FIO_FAKE_PROVIDER_SLEEP"; fi
 reply="${FIO_FAKE_PROVIDER_DIR}/${name}.reply"
 if [ -f "$reply" ]; then
   cat "$reply"

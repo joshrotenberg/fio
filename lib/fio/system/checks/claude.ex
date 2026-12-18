@@ -9,8 +9,8 @@ defmodule Fio.System.Checks.Claude do
     case ProviderCheck.run("claude", ["auth", "status", "--json"]) do
       {:ok, out, 0} ->
         case Jason.decode(out) do
-          {:ok, %{"loggedIn" => true} = s} ->
-            {:pass, "logged in (#{s["authMethod"] || "unknown method"})"}
+          {:ok, %{"loggedIn" => true}} ->
+            {:pass, "logged in"}
 
           {:ok, %{"loggedIn" => false}} ->
             {:fail, "claude is logged out: run `claude auth login`"}
