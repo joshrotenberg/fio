@@ -22,6 +22,7 @@ All three are agent sessions. The rules are defaults, not walls.
 - An owner can do work itself or start a task.
 - You talk to the leader in the main conversation and to an owner in its own thread. A task reports to whoever started it.
 - Claude and Codex are both available for every kind. A persona names the provider, so “the reviewer is the other provider” is a rule about personas.
+- **Backend agnostic** (Josh, 2026-12-18). fio must work with Claude only, Codex only, or any single gen\_agent backend. Nothing in a facility names a provider: providers appear only in personas and in configuration. A feature that needs two providers, such as “the reviewer is the other provider”, falls back to the same provider in a fresh session, and the health check says which backends are available. Features a backend cannot support are reported as unavailable, not hidden failures.
 
 ### The leader, outside or inside
 
