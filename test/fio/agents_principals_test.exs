@@ -186,4 +186,36 @@ defmodule Fio.AgentsPrincipalsTest do
     {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => 20})
     assert Enum.any?(events, &(&1["summary"] =~ "agents_agent_list by scoped owner-a"))
   end
+
+  test "job kind and parent follow gen_agent_server's label visibility" do
+    mine = start!(%{"runner_access" => true, "kind" => "task", "parent" => "owner-a"})
+
+    %{"job" => %{"id" => own}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => mine, "prompt" => "x", "wait_seconds" => 5},
+          access: @owner
+        )
+      )
+
+    %{"job" => %{"id" => admin_job}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => mine, "prompt" => "y", "wait_seconds" => 5})
+      )
+
+    %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"agent" => mine}, access: @owner))
+    by_id = Map.new(jobs, &{&1["id"], &1})
+
+    # Its own job: labels visible. An admin's job on its agent: not.
+    assert %{"kind" => "task", "parent" => "owner-a"} = by_id[own]
+    assert %{"kind" => nil, "parent" => nil} = by_id[admin_job]
+
+    %{"job" => seen} = payload!(call_tool("agents_job_get", %{"job_id" => own}, access: @owner))
+    assert seen["labels"]["fio.parent"] == "owner-a"
+
+    # The shared scoped token: the agent had runner_access, so labels show.
+    %{"jobs" => jobs} =
+      payload!(call_tool("agents_job_list", %{"agent" => mine}, access: :scoped))
+
+    assert Enum.all?(jobs, &(&1["kind"] == "task"))
+  end
 end

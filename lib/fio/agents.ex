@@ -38,8 +38,6 @@ defmodule Fio.Agents do
       :unavailable
     ]
 
-  require Logger
-
   alias Fio.Agents.{Meta, Requests, Runtime}
   alias Fio.MCP.Tokens
   alias GenAgentServer.Scope
@@ -52,6 +50,7 @@ defmodule Fio.Agents do
   @read [:admin, :scoped]
   # fio's labels on agents.
   @kind_label "fio.kind"
+  @no_meta %{"kind" => nil, "parent" => nil}
   @parent_label "fio.parent"
   @done %{"type" => "boolean", "description" => "True once the job is settled."}
   @read_only %{"readOnlyHint" => true}
@@ -329,7 +328,7 @@ defmodule Fio.Agents do
           |> GenAgentServer.list_jobs()
           |> visible(access)
       end
-      |> with_job_meta()
+      |> with_job_meta(access)
       |> filter_parent(args["parent"])
       |> Enum.take(limit)
       |> Enum.map(&list_entry(&1, access, args))
@@ -545,7 +544,7 @@ defmodule Fio.Agents do
     description:
       "Change an agent's persona, backend or options and restart it. It keeps its " <>
         "conversation unless reset_session is set or the backend changes. Changing only " <>
-        "kind or parent does not restart it.",
+        "kind or parent does not restart it; a run agent's are fixed by agents_run.",
     access: @admin,
     input: %{
       "type" => "object",
@@ -580,10 +579,10 @@ defmodule Fio.Agents do
       meta? and current["kind"] == nil and not Map.has_key?(args, "kind") ->
         {:error, :invalid_input, "agent #{inspect(name)} has no kind yet; set kind too"}
 
-      # A run agent's labels would live only as long as it does; its jobs
-      # are listed after it is gone, so its kind and parent stay in fio's row.
+      # A run's job keeps the labels its agent had at the start, so changing
+      # them later would make the agent and its job disagree.
       meta? and agent["ephemeral"] == true ->
-        update_run_agent(name, args, current, caller)
+        {:error, :invalid_input, "a run agent's kind and parent are set by agents_run"}
 
       true ->
         do_update(name, args, meta?, agent, caller)
@@ -628,31 +627,6 @@ defmodule Fio.Agents do
 
   defp put_present(changes, args, key, label) do
     if Map.has_key?(args, key), do: Map.put(changes, label, args[key]), else: changes
-  end
-
-  # Labels first, only the keys asked for (as do_update): a bad parent or a
-  # gone agent stops it before fio's row changes. The row then keeps kind and
-  # parent for the agent's jobs after the run.
-  defp update_run_agent(name, args, current, caller) do
-    labels = label_changes(args, %{"labels" => %{@kind_label => current["kind"]}})
-
-    case GenAgentServer.update_agent(name, %{"labels" => labels}, server: Runtime.server()) do
-      result when result == :ok or elem(result, 0) == :ok ->
-        :ok =
-          Meta.put!(
-            name,
-            Map.get(args, "kind", current["kind"]),
-            Map.get(args, "parent", current["parent"])
-          )
-
-        case read_agent(name) do
-          nil -> error({:error, {:unknown_agent, name}}, caller)
-          agent -> {:ok, %{"agent" => agent}}
-        end
-
-      error ->
-        error(error, caller)
-    end
   end
 
   defp persisted?({:ok, _, opts}) when is_list(opts), do: Keyword.get(opts, :persisted, true)
@@ -854,7 +828,6 @@ defmodule Fio.Agents do
 
       case GenAgentServer.run(prompt, opts) do
         {:ok, id} ->
-          record_task_agent(id, args["parent"])
           {:ok, %{"job_id" => id}}
 
         error ->
@@ -1082,6 +1055,7 @@ defmodule Fio.Agents do
 
       %{job | "error" => job["error"] && (code || "backend_error"), "error_info" => nil}
       |> runner_links(access)
+      |> then(&if(labels_visible?(job["id"], access), do: &1, else: Map.delete(&1, "labels")))
     else
       Map.take(job, @runner_visible)
     end
@@ -1124,27 +1098,61 @@ defmodule Fio.Agents do
   defp own?(id, %Scope{name: name}),
     do: GenAgentServer.job_private(id, :principal, server: Runtime.server()) == name
 
-  # Each job gets its agent's kind and parent.
-  # Summary entries carry no agent, so it is read from the full job.
-  defp with_job_meta(jobs) do
+  # Each job gets its kind and parent from its labels, a snapshot of its
+  # agent's labels at submit. A caller who may not see a job's labels gets
+  # nil, as gen_agent_server's own projection hides them. Jobs from before
+  # job labels fall back to their agent's labels or fio's row.
+  defp with_job_meta(jobs, access) do
     opts = [server: Runtime.server()]
-    agents = Enum.map(jobs, &full_job(&1, opts)["agent"])
+    fulls = Enum.map(jobs, &full_job(&1, opts))
+
+    fallback =
+      fulls
+      |> Enum.reject(&get_in(&1, ["labels", @kind_label]))
+      |> Enum.map(& &1["agent"])
+      |> legacy_meta()
+
+    jobs
+    |> Enum.zip(fulls)
+    |> Enum.map(fn {job, full} ->
+      meta =
+        cond do
+          not labels_visible?(full["id"] || job["id"], access) ->
+            @no_meta
+
+          kind = get_in(full, ["labels", @kind_label]) ->
+            %{"kind" => kind, "parent" => full["labels"][@parent_label]}
+
+          true ->
+            fallback[full["agent"]] || @no_meta
+        end
+
+      Map.merge(job, meta)
+    end)
+  end
+
+  # Kind and parent of jobs without labels, by agent name.
+  defp legacy_meta(agents) do
     names = agents |> Enum.filter(&is_binary/1) |> Enum.uniq()
     rows = Meta.for_agents(names)
 
-    # Labels only for names without a row; listing agents asks each one for
-    # its status, so skip it when nothing needs it.
+    # Listing agents asks each one for its status: only when some has no row.
     live =
       if Enum.all?(names, &Map.has_key?(rows, &1)),
         do: %{},
         else: GenAgentServer.list_agents(server: Runtime.server()) |> Map.new(&{&1["name"], &1})
 
-    jobs
-    |> Enum.zip(agents)
-    |> Enum.map(fn {job, agent} ->
-      Map.merge(job, meta_of(live[agent] || %{"name" => agent}, rows))
-    end)
+    Map.new(names, &{&1, meta_of(live[&1] || %{"name" => &1}, rows)})
   end
+
+  defp labels_visible?(_id, :admin), do: true
+  defp labels_visible?(nil, _access), do: false
+
+  defp labels_visible?(id, :runner),
+    do: GenAgentServer.job_labels_visible?(id, actor: :runner, server: Runtime.server())
+
+  defp labels_visible?(id, %Scope{} = scope),
+    do: GenAgentServer.job_labels_visible?(id, scope: scope, server: Runtime.server())
 
   defp filter_parent(jobs, nil), do: jobs
   defp filter_parent(jobs, parent), do: Enum.filter(jobs, &(&1["parent"] == parent))
@@ -1220,19 +1228,6 @@ defmodule Fio.Agents do
 
   defp labels(kind, nil), do: %{@kind_label => kind}
   defp labels(kind, parent), do: %{@kind_label => kind, @parent_label => parent}
-
-  # The throwaway agent of a run is a task. It carries kind and parent as
-  # labels while it exists; job records carry no labels, so its jobs keep
-  # them through this row after the agent is gone. A failed write is logged:
-  # the run has started and must not be reported as failed.
-  defp record_task_agent(job_id, parent) do
-    case GenAgentServer.get_job(job_id, server: Runtime.server()) do
-      {:ok, %{"agent" => agent}} when is_binary(agent) -> Meta.put!(agent, "task", parent)
-      _ -> :ok
-    end
-  rescue
-    e -> Logger.error("agents: could not record task agent of #{job_id}: #{Exception.message(e)}")
-  end
 
   # ------------------------------------------------------------- errors
 
