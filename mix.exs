@@ -35,7 +35,7 @@ defmodule Fio.MixProject do
 
   def cli do
     [
-      preferred_envs: [precommit: :test]
+      preferred_envs: [quality: :test, "quality.types": :dev]
     ]
   end
 
@@ -86,13 +86,18 @@ defmodule Fio.MixProject do
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
-      precommit: [
-        "compile --warnings-as-errors",
-        "deps.unlock --unused",
-        "format",
+      # The gate (Elixir project standard, row 14). CI runs exactly this.
+      # compile --force: an incremental compile can hide warnings in files it
+      # already built.
+      quality: [
+        "hex.audit",
+        "deps.unlock --check-unused",
+        "format --check-formatted",
+        "compile --force --warnings-as-errors",
         "credo --strict",
-        "test"
-      ]
+        "test --warnings-as-errors"
+      ],
+      "quality.types": ["fio.tools --check", "dialyzer"]
     ]
   end
 end

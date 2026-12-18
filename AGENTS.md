@@ -1,11 +1,52 @@
-This is a web application written using the Phoenix web framework.
+# fio
 
-## Project guidelines
+## Project
 
-- Use `mix precommit` alias when you are done with all changes and fix any pending issues
+fio 2: one place for Josh's work with agents, as an Elixir and Phoenix LiveView application. An app (not published to Hex). Public, MIT. `docs/fio2/design.md` is the source of truth for facilities, tool names and record shapes; change it first.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `lib/fio/` | Facilities, the agent runner glue (gen_agent_server), storage |
+| `lib/fio_web/` | Phoenix endpoint, MCP plug, LiveView screens |
+| `test/` | ExUnit tests (a fake backend; no provider calls) |
+| `docs/fio2/` | Design, briefs, generated tool reference (`tools.md`), owner notes. Internal, not published |
+| `plugin/` | The Claude Code plugin (leader skill) |
+| `scripts/` | `fio` (run a node), `release-smoke` |
+| `priv/repo/` | Ecto migrations |
+
+## Setup
+
+Elixir and OTP as pinned in `.tool-versions`. `mix setup`. Run a node with `scripts/fio` (data in `~/.fio`, MCP at `localhost:4747/mcp`).
+
+## Gates
+
+Run before every push. CI runs the same commands.
+
+    mix quality          # audit, unused deps, format, compile --force -Werror, credo --strict, tests -Werror
+    mix quality.types    # tool reference check (mix fio.tools --check), Dialyzer
+    scripts/release-smoke
+
+## Conventions
+
+- Conventional Commits for every commit subject and PR title (CI checks each commit, merge commits included).
+- No AI attribution lines in commits or PRs.
+- One slice per pull request, with tests. Tool changes regenerate `docs/fio2/tools.md` (`mix fio.tools`) and get a "Tool surface" section in the PR.
+- The Phoenix, Elixir, Ecto and LiveView guidelines below apply.
+
+## Releasing
+
+Not published to Hex. A node runs from the checkout (`scripts/fio`) or a release (`mix release`).
+
+## Phoenix and Elixir guidelines
+
+### Project guidelines
+
+- Use the `mix quality` alias when you are done with all changes and fix any pending issues
 - Use the already included and available `:req` (`Req`) library for HTTP requests, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is included by default and is the preferred HTTP client for Phoenix apps
 
-### Phoenix v1.8 guidelines
+#### Phoenix v1.8 guidelines
 
 - **Always** begin your LiveView templates with `<Layouts.app flash={@flash} ...>` which wraps all inner content
 - The `MyAppWeb.Layouts` module is aliased in the `my_app_web.ex` file, so you can use it without needing to alias it again
@@ -22,7 +63,7 @@ custom classes must fully style the input
 <!-- usage-rules-start -->
 
 <!-- phoenix:elixir-start -->
-## Elixir guidelines
+### Elixir guidelines
 
 - Elixir lists **do not support index based access via the access syntax**
 
@@ -60,13 +101,13 @@ custom classes must fully style the input
 - Elixir's builtin OTP primitives like `DynamicSupervisor` and `Registry`, require names in the child spec, such as `{DynamicSupervisor, name: MyApp.MyDynamicSup}`, then you can use `DynamicSupervisor.start_child(MyApp.MyDynamicSup, child_spec)`
 - Use `Task.async_stream(collection, callback, options)` for concurrent enumeration with back-pressure. The majority of times you will want to pass `timeout: :infinity` as option
 
-## Mix guidelines
+### Mix guidelines
 
 - Read the docs and options before using tasks (by using `mix help task_name`)
 - To debug test failures, run tests in a specific file with `mix test test/my_test.exs` or run all previously failed tests with `mix test --failed`
 - `mix deps.clean --all` is **almost never needed**. **Avoid** using it unless you have good reason
 
-## Test guidelines
+### Test guidelines
 
 - **Always use `start_supervised!/1`** to start processes in tests as it guarantees cleanup between tests
 - **Avoid** `Process.sleep/1` and `Process.alive?/1` in tests
@@ -79,7 +120,7 @@ custom classes must fully style the input
 <!-- phoenix:elixir-end -->
 
 <!-- phoenix:phoenix-start -->
-## Phoenix guidelines
+### Phoenix guidelines
 
 - Remember Phoenix router `scope` blocks include an optional alias which is prefixed for all routes within the scope. **Always** be mindful of this when creating routes within a scope to avoid duplicate module prefixes.
 
@@ -97,7 +138,7 @@ custom classes must fully style the input
 <!-- phoenix:phoenix-end -->
 
 <!-- phoenix:ecto-start -->
-## Ecto Guidelines
+### Ecto Guidelines
 
 - **Always** preload Ecto associations in queries when they'll be accessed in templates, ie a message that needs to reference the `message.user.email`
 - Remember `import Ecto.Query` and other supporting modules when you write `seeds.exs`
@@ -109,7 +150,7 @@ custom classes must fully style the input
 <!-- phoenix:ecto-end -->
 
 <!-- phoenix:html-start -->
-## Phoenix HTML guidelines
+### Phoenix HTML guidelines
 
 - Phoenix templates **always** use `~H` or .html.heex files (known as HEEx), **never** use `~E`
 - **Always** use the imported `Phoenix.Component.form/1` and `Phoenix.Component.inputs_for/1` function to build forms. **Never** use `Phoenix.HTML.form_for` or `Phoenix.HTML.inputs_for` as they are outdated
@@ -188,13 +229,13 @@ custom classes must fully style the input
 <!-- phoenix:html-end -->
 
 <!-- phoenix:liveview-start -->
-## Phoenix LiveView guidelines
+### Phoenix LiveView guidelines
 
 - **Never** use the deprecated `live_redirect` and `live_patch` functions, instead **always** use the `<.link navigate={href}>` and  `<.link patch={href}>` in templates, and `push_navigate` and `push_patch` functions LiveViews
 - **Avoid LiveComponent's** unless you have a strong, specific need for them
 - LiveViews should be named like `AppWeb.WeatherLive`, with a `Live` suffix. When you go to add LiveView routes to the router, the default `:browser` scope is **already aliased** with the `AppWeb` module, so you can just do `live "/weather", WeatherLive`
 
-### LiveView streams
+#### LiveView streams
 
 - **Always** use LiveView streams for collections for assigning regular lists to avoid memory ballooning and runtime termination with the following operations:
   - basic append of N items - `stream(socket, :messages, [new_msg])`
@@ -265,7 +306,7 @@ custom classes must fully style the input
 
 - **Never** use the deprecated `phx-update="append"` or `phx-update="prepend"` for collections
 
-### LiveView JavaScript interop
+#### LiveView JavaScript interop
 
 - Remember anytime you use `phx-hook="MyHook"` and that JS hook manages its own DOM, you **must** also set the `phx-update="ignore"` attribute
 - **Always** provide an unique DOM id alongside `phx-hook` otherwise a compiler error will be raised
@@ -273,7 +314,7 @@ custom classes must fully style the input
 LiveView hooks come in two flavors, 1) colocated js hooks for "inline" scripts defined inside HEEx,
 and 2) external `phx-hook` annotations where JavaScript object literals are defined and passed to the `LiveSocket` constructor.
 
-#### Inline colocated js hooks
+##### Inline colocated js hooks
 
 **Never** write raw embedded `<script>` tags in heex as they are incompatible with LiveView.
 Instead, **always use a colocated js hook script tag (`:type={Phoenix.LiveView.ColocatedHook}`)
@@ -296,7 +337,7 @@ when writing scripts inside the template**:
 - colocated hooks are automatically integrated into the app.js bundle
 - colocated hooks names **MUST ALWAYS** start with a `.` prefix, i.e. `.PhoneNumber`
 
-#### External phx-hook
+##### External phx-hook
 
 External JS hooks (`<div id="myhook" phx-hook="MyHook">`) must be placed in `assets/js/` and passed to the
 LiveSocket constructor:
@@ -308,7 +349,7 @@ LiveSocket constructor:
       hooks: { MyHook }
     });
 
-#### Pushing events between client and server
+##### Pushing events between client and server
 
 Use LiveView's `push_event/3` when you need to push events/data to the client for a phx-hook to handle.
 **Always** return or rebind the socket on `push_event/3` when pushing events:
@@ -341,7 +382,7 @@ Where the server handled it via:
       {:reply, %{two: 2}, socket}
     end
 
-### LiveView tests
+#### LiveView tests
 
 - `Phoenix.LiveViewTest` module and `LazyHTML` (included) for making your assertions
 - Form tests are driven by `Phoenix.LiveViewTest`'s `render_submit/2` and `render_change/2` functions
@@ -358,9 +399,9 @@ Where the server handled it via:
       matches = LazyHTML.filter(document, "your-complex-selector")
       IO.inspect(matches, label: "Matches")
 
-### Form handling
+#### Form handling
 
-#### Creating a form from params
+##### Creating a form from params
 
 If you want to create a form based on `handle_event` params:
 
@@ -376,7 +417,7 @@ You can also specify a name to nest the params:
       {:noreply, assign(socket, form: to_form(user_params, as: :user))}
     end
 
-#### Creating a form from changesets
+##### Creating a form from changesets
 
 When using changesets, the underlying data, form params, and errors are retrieved from it. The `:as` option is automatically computed too. E.g. if you have a user schema:
 
@@ -401,7 +442,7 @@ In the template, the form form assign can be passed to the `<.form>` function co
 
 Always give the form an explicit, unique DOM ID, like `id="todo-form"`.
 
-#### Avoiding form errors
+##### Avoiding form errors
 
 **Always** use a form assigned via `to_form/2` in the LiveView, and the `<.input>` component in the template. In the template **always access forms this**:
 

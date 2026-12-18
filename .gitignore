@@ -38,3 +38,7 @@ fio.token*
 
 # Node data directory (local runs)
 /data/
+
+# Claude Code local files
+.claude/settings.local.json
+.claude/worktrees/
