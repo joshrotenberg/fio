@@ -35,7 +35,7 @@ defmodule Fio.MixProject do
 
   def cli do
     [
-      preferred_envs: [quality: :test]
+      preferred_envs: [quality: :test, "quality.types": :dev]
     ]
   end
 
