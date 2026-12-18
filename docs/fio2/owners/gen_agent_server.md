@@ -15,9 +15,9 @@
 | 1: labels on agents | `feat/agent-labels` | genagent/gen_agent_server#196, merged |
 | 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, merged |
 | 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
-| 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, draft, reviewed |
-| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, review running |
-| Release prep: version bump and changelog | not started | no tag or Hex publish until Josh says so |
+| 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
+| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, reviewed |
+| Release prep: changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; stays 0.7.0 (never released); no tag or Hex publish until Josh says so |
 
 ## Decisions
 
@@ -49,7 +49,8 @@
   The repo has no credo or dialyzer.
 - Every PR body has "Tool surface", "Review" and "Local checks" sections and
   updates README.md in the same PR. No version bump, tag or Hex publish: a
-  release is Josh's call. #196 and #197 are unreleased.
+  release is Josh's call. Nothing since v0.6.0 is released; 0.7.0 was never
+  tagged or published, so #201 keeps that number.
 - Not covered by #198, open for Josh: project roots, per-operation grants,
   history and memory grants, live revocation without restart, scope-aware
   monitor, usage and tasks, and the plain runner token still reaching a
