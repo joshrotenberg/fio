@@ -17,7 +17,9 @@ defmodule FioWeb.Router do
   scope "/", FioWeb do
     pipe_through :browser
 
+    # Until the Everything screen lands, the root shows Activity.
     live "/", ActivityLive
+    live "/activity", ActivityLive
   end
 
   # Other scopes may use custom stacks.

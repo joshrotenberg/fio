@@ -37,25 +37,29 @@ defmodule FioWeb.ActivityLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
-      <div class="flex items-baseline justify-between">
-        <h1 class="text-xl font-semibold">Activity</h1>
-        <span class="text-sm opacity-60">node {@node_name}</span>
+    <Layouts.app flash={@flash} current={:activity}>
+      <Layouts.pane_header title="Activity" subtitle={"every event on node #{@node_name}"} />
+      <div class="mx-auto w-full max-w-3xl p-4">
+        <p :if={@count == 0} id="activity-empty" class="text-sm text-base-content/60">
+          Nothing yet. Call a tool, for example <code class="font-mono">nodes_self</code>, over MCP.
+        </p>
+        <div
+          id="activity"
+          phx-update="stream"
+          class={["rounded-box border border-base-300 bg-base-100", @count == 0 && "hidden"]}
+        >
+          <.list_row :for={{id, e} <- @streams.events} id={id}>
+            <:lead>
+              <span class="w-8 text-right font-mono text-xs text-base-content/50">{e["seq"]}</span>
+            </:lead>
+            <:title>{e["summary"]}</:title>
+            <:trailing>
+              <span class="text-xs text-base-content/50"><.time_stamp at={e["at"]} /></span>
+            </:trailing>
+            <:meta><span class="font-mono">{e["facility"]} · {e["kind"]}</span></:meta>
+          </.list_row>
+        </div>
       </div>
-      <p :if={@count == 0} id="activity-empty" class="opacity-60">
-        Nothing yet. Call a tool, for example <code>nodes_self</code>, over MCP.
-      </p>
-      <ul id="activity" phx-update="stream" class="list bg-base-100 rounded-box shadow-sm">
-        <li :for={{id, e} <- @streams.events} id={id} class="list-row">
-          <span class="font-mono text-xs opacity-60">{e["seq"]}</span>
-          <div>
-            <div>{e["summary"]}</div>
-            <div class="text-xs opacity-60">
-              {e["facility"]} · {e["kind"]} · {e["at"]}
-            </div>
-          </div>
-        </li>
-      </ul>
     </Layouts.app>
     """
   end
