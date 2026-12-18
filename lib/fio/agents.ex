@@ -48,6 +48,9 @@ defmodule Fio.Agents do
   @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd)
 
   @read [:admin, :scoped]
+  # fio's labels on agents.
+  @kind_label "fio.kind"
+  @parent_label "fio.parent"
   @done %{"type" => "boolean", "description" => "True once the job is settled."}
   @read_only %{"readOnlyHint" => true}
 
@@ -394,8 +397,9 @@ defmodule Fio.Agents do
   @wait %{"type" => "integer", "minimum" => 0, "maximum" => 600}
   @kind %{"type" => "string", "enum" => ["leader", "owner", "task"]}
   @parent %{
-    "type" => "string",
-    "description" => "Who started it: an agent name, or a label such as leader."
+    "type" => ["string", "null"],
+    "description" =>
+      "Who started it: an agent name, or a label such as leader. Null clears it on update."
   }
   @job_payload %{
     "type" => "object",
@@ -505,6 +509,7 @@ defmodule Fio.Agents do
           persona: args["persona"],
           backend: args["backend"],
           options: args["options"] || %{},
+          labels: labels(kind, parent),
           server: Runtime.server()
         ] ++
           if(Map.has_key?(args, "runner_access"),
@@ -513,7 +518,8 @@ defmodule Fio.Agents do
           )
 
       reply(GenAgentServer.start_agent(name, opts), caller, fn agent ->
-        :ok = Meta.put!(agent, kind, parent)
+        # A row left by an earlier agent of this name would be read instead.
+        :ok = Meta.delete(agent)
         %{"agent" => agent, "kind" => kind, "parent" => parent}
       end)
     end
@@ -524,8 +530,8 @@ defmodule Fio.Agents do
   tool(:agent_update,
     description:
       "Change an agent's persona, backend or options and restart it. It keeps its " <>
-        "conversation unless reset_session is set or the backend changes. kind and parent " <>
-        "update fio's record only.",
+        "conversation unless reset_session is set or the backend changes. Changing only " <>
+        "kind or parent does not restart it.",
     access: @admin,
     input: %{
       "type" => "object",
@@ -553,12 +559,12 @@ defmodule Fio.Agents do
   @spec agent_update(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_update(%{"agent" => name} = args, caller) do
     meta? = Map.has_key?(args, "kind") or Map.has_key?(args, "parent")
-    current = Meta.for_agents([name])[name]
+    current = current_meta(name)
 
-    if meta? and current == nil and not Map.has_key?(args, "kind") do
+    if meta? and current["kind"] == nil and not Map.has_key?(args, "kind") do
       {:error, :invalid_input, "agent #{inspect(name)} has no kind yet; set kind too"}
     else
-      do_update(name, args, meta?, current || %{}, caller)
+      do_update(name, args, meta?, current, caller)
     end
   end
 
@@ -570,23 +576,31 @@ defmodule Fio.Agents do
         ~w(persona backend options replace_options runner_access reset_session force)
       )
 
+    # Kind and parent are labels; a labels-only update does not restart.
+    changes =
+      if meta?,
+        do:
+          Map.put(changes, "labels", %{
+            @kind_label => Map.get(args, "kind", current["kind"]),
+            @parent_label => Map.get(args, "parent", current["parent"])
+          }),
+        else: changes
+
     server = [server: Runtime.server()]
 
-    result =
-      if changes == %{} and meta?,
-        do: GenAgentServer.get_agent(name, server),
-        else: GenAgentServer.update_agent(name, changes, server)
-
-    reply(result, caller, fn _ ->
-      if meta?, do: put_meta!(name, args, current)
+    reply(GenAgentServer.update_agent(name, changes, server), caller, fn _ ->
+      if meta?, do: Meta.delete(name)
       {:ok, agent} = GenAgentServer.get_agent(name, server)
       %{"agent" => agent |> List.wrap() |> with_meta() |> hd()}
     end)
   end
 
-  defp put_meta!(name, args, current) do
-    kind = Map.get(args, "kind", current["kind"])
-    :ok = Meta.put!(name, kind, Map.get(args, "parent", current["parent"]))
+  # Kind and parent as fio reads them now: labels, else an older fio row.
+  defp current_meta(name) do
+    case GenAgentServer.get_agent(name, server: Runtime.server()) do
+      {:ok, agent} -> agent |> List.wrap() |> with_meta() |> hd() |> Map.take(~w(kind parent))
+      _ -> %{}
+    end
   end
 
   tool(:agent_stop,
@@ -967,12 +981,17 @@ defmodule Fio.Agents do
   defp with_job_meta(jobs) do
     opts = [server: Runtime.server()]
     agents = Enum.map(jobs, &full_job(&1, opts)["agent"])
-    meta = agents |> Enum.filter(&is_binary/1) |> Meta.for_agents()
+    names = agents |> Enum.filter(&is_binary/1) |> Enum.uniq()
+    rows = Meta.for_agents(names)
+
+    live =
+      GenAgentServer.list_agents(server: Runtime.server())
+      |> Map.new(&{&1["name"], &1})
 
     jobs
     |> Enum.zip(agents)
     |> Enum.map(fn {job, agent} ->
-      Map.merge(job, meta[agent] || %{"kind" => nil, "parent" => nil})
+      Map.merge(job, meta_of(live[agent] || %{"name" => agent}, rows))
     end)
   end
 
@@ -997,10 +1016,26 @@ defmodule Fio.Agents do
 
   defp reply(error, caller, _shape), do: error(error, caller)
 
+  # Kind and parent from the agent's labels. An agent fio started before
+  # labels existed, or a one-off run agent (runs take no labels yet), has
+  # them in fio's table instead.
   defp with_meta(agents) do
-    meta = agents |> Enum.map(& &1["name"]) |> Enum.filter(&is_binary/1) |> Meta.for_agents()
-    Enum.map(agents, &Map.merge(&1, meta[&1["name"]] || %{"kind" => nil, "parent" => nil}))
+    names = agents |> Enum.map(& &1["name"]) |> Enum.filter(&is_binary/1)
+    rows = Meta.for_agents(names)
+    Enum.map(agents, &Map.merge(&1, meta_of(&1, rows)))
   end
+
+  defp meta_of(agent, rows) do
+    labels = agent["labels"] || %{}
+
+    case labels[@kind_label] do
+      nil -> rows[agent["name"]] || %{"kind" => nil, "parent" => nil}
+      kind -> %{"kind" => kind, "parent" => labels[@parent_label]}
+    end
+  end
+
+  defp labels(kind, nil), do: %{@kind_label => kind}
+  defp labels(kind, parent), do: %{@kind_label => kind, @parent_label => parent}
 
   # The throwaway agent of a run is a task. A failed write is logged: the run
   # has started and must not be reported as failed.
@@ -1103,6 +1138,11 @@ defmodule Fio.Agents do
 
   defp tagged(:backend_start_failed, reason, caller),
     do: {:error, :unavailable, "the agent could not be started" <> detail(reason, caller)}
+
+  defp tagged(:invalid_labels, _reason, _caller),
+    do:
+      {:error, :invalid_input,
+       "parent must be at most 256 bytes of text without control characters"}
 
   defp tagged(_tag, reason, caller),
     do: {:error, :internal, "request failed" <> detail(reason, caller)}

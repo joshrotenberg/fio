@@ -67,6 +67,49 @@ defmodule Fio.AgentsWriteTest do
       assert %{"kind" => "owner"} = Enum.find(agents, &(&1["name"] == name))
     end
 
+    test "kind and parent are labels on the agent" do
+      name = start!(%{"persona" => "claude-builder", "parent" => "lead-1"})
+      {:ok, agent} = GenAgentServer.get_agent(name, server: Runtime.server())
+      assert agent["labels"] == %{"fio.kind" => "owner", "fio.parent" => "lead-1"}
+      assert Meta.for_agents([name]) == %{}
+
+      assert %{"ok" => true} =
+               payload!(call_tool("agents_agent_update", %{"agent" => name, "parent" => nil}))
+
+      {:ok, agent} = GenAgentServer.get_agent(name, server: Runtime.server())
+      assert agent["labels"] == %{"fio.kind" => "owner"}
+    end
+
+    test "an agent from before labels keeps the kind fio recorded for it" do
+      name = uniq("old")
+
+      {:ok, _} =
+        GenAgentServer.start_agent(name, persona: "claude-builder", server: Runtime.server())
+
+      on_exit(fn -> GenAgentServer.stop_agent(name, server: Runtime.server()) end)
+      :ok = Meta.put!(name, "leader", "josh")
+
+      assert %{"agent" => %{"kind" => "leader", "parent" => "josh"}} =
+               payload!(call_tool("agents_agent_get", %{"agent" => name}))
+
+      # Setting parent alone works, from the recorded kind, and moves to labels.
+      assert %{"agent" => %{"kind" => "leader", "parent" => "other"}} =
+               payload!(call_tool("agents_agent_update", %{"agent" => name, "parent" => "other"}))
+
+      assert Meta.for_agents([name]) == %{}
+    end
+
+    test "a parent that cannot be a label is invalid_input" do
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool("agents_agent_start", %{
+                   "agent" => uniq("bad"),
+                   "persona" => "claude-builder",
+                   "parent" => String.duplicate("x", 300)
+                 })
+               )
+    end
+
     test "agent_update changes kind without restarting, and options with it" do
       name = start!(%{"persona" => "claude-builder"})
 

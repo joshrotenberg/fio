@@ -1,7 +1,9 @@
 defmodule Fio.Agents.Meta do
   @moduledoc false
-  # Kind and parent of the agents fio started, keyed by agent name. A stand-in
-  # for labels on agents in gen_agent_server (package C).
+  # Kind and parent kept by fio, keyed by agent name. Named agents carry them
+  # as labels now (fio.kind, fio.parent); this table holds them for one-off
+  # run agents, because gen_agent_server's run takes no labels yet, and for
+  # agents started before labels, until their next kind or parent update.
   use Ecto.Schema
 
   import Ecto.Query, only: [from: 2]
