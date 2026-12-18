@@ -113,21 +113,21 @@ defmodule Fio.SystemTest do
              payload!(call_tool("system_doctor", %{}, access: :runner))
   end
 
-  test "the smoke page shows a failing check in an alert" do
+  test "the activity page shows a failing check in an alert" do
     logged_in!()
     Fio.FakeProviders.reply("codex", "")
     System.put_env("FIO_FAKE_PROVIDER_EXIT", "1")
 
     conn = build_conn()
-    {:ok, view, _html} = live(conn, "/")
+    {:ok, view, _html} = live(conn, "/activity")
     assert render_async(view) =~ "Health check failing"
     assert has_element?(view, "#doctor-failing")
     assert has_element?(view, "#doctor-backend\\:codex")
   end
 
-  test "the smoke page shows no alert when everything passes" do
+  test "the activity page shows no alert when everything passes" do
     logged_in!()
-    {:ok, view, _html} = live(build_conn(), "/")
+    {:ok, view, _html} = live(build_conn(), "/activity")
     render_async(view)
     refute has_element?(view, "#doctor-failing")
   end
