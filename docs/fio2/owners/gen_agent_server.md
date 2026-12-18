@@ -19,6 +19,7 @@
 | 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, merged |
 | Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, merged; CHANGELOG lists everything since 0.6.0 under Unreleased; version stays 0.7.0, no tag or publish |
 | 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, merged |
+| 7: job labels and a `job_list` labels filter (package B ask) | `feat/job-labels` | genagent/gen_agent_server#203, draft; fresh Claude review applied, CI pending |
 
 ## Decisions
 
@@ -41,6 +42,7 @@
 | 2026-12-18 | Stay on a git dependency with no tag or Hex publish until the API settles in M2; 0.7.0 stays unreleased, changes listed under Unreleased | Josh's decision |
 | 2026-12-18 | `run` takes `labels`; a scope's label selector never matches a run agent (internal `"run"` spec key); at boot, the `"principal"` and `"run"` keys are removed from seeds and stored definitions | Labels a caller chooses must not place its run agent in another principal's reach (#202) |
 | 2026-12-18 | Run agents' labels match the `agent_list` labels filter like any agent's; they show `ephemeral: true` so a router can tell | Package B asked for it; flagged in review of #202 and documented rather than filtered; accepted by the build leader on #202 |
+| 2026-12-18 | Jobs keep a snapshot of their agent's labels from submission (saved; in full job entries and in `job_changes` entries, not the summary view or the change snapshot), with a `labels` filter on `job_list` in both views. The filter only narrows jobs the caller can already see. Over MCP, the plain runner token sees and matches labels only if the agent had `runner_access` at submission, a scoped principal only on its own jobs. In-VM, `get_job`/`list_jobs` return labels as stored and only matching follows the rule; a host that projects jobs itself checks `job_labels_visible?/2`. Older jobs carry `{}` (no key for runners) | Lets fio find a disposed run agent's jobs by label and drop `agents_meta`. Snapshots, because live labels vanish with a run agent. The `runner_access` rule so a runner never learns labels of an agent it could not read, even if the agent is opened later; the scope rule because a snapshot can predate a principal's reach (review of #203) |
 
 ## Next session needs to know
 
@@ -73,8 +75,9 @@ Known limits:
 
 - The plain runner token can still reach a principal's `run` agents.
 - Run agents' labels are chosen by their caller, so a host that routes work
-  by label with the runner token can match a principal's run agent. Its only
-  marker is `ephemeral: true` (#202).
+  by label with the runner token can match a principal's run agent and,
+  through the `job_list` labels filter, its jobs. Its only marker is
+  `ephemeral: true` (#202, #203).
 - Session agent detection keys on the session agent being busy, not on the
   caller. The principal token must stay with the session agent only, and
   delegation depth is effectively 1 under inference.
@@ -85,3 +88,6 @@ Known limits:
 - Behaviour change in #200: `GenAgent.stop(name)` with GenAgent's default
   supervisor no longer stops a server agent; use
   `GenAgentServer.stop_agent/2` or `GenAgent.stop(name, GenAgentServer.Agents)`.
+- Behaviour change in #203: `list_jobs(actor: :runner, view: :summary)` uses
+  the runner role instead of the admin projection. fio calls
+  `list_job_summaries/2` directly, so it is not affected.
