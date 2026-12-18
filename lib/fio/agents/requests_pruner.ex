@@ -8,11 +8,13 @@ defmodule Fio.Agents.RequestsPruner do
 
   alias Fio.Agents.Requests
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @impl true
   def init(opts) do
-    every = Keyword.get(opts, :every, config(:prune_every_ms, :timer.hours(1)))
+    # At least every second, so a zero or negative setting cannot spin.
+    every = max(Keyword.get(opts, :every, config(:prune_every_ms, :timer.hours(1))), 1_000)
     {:ok, %{every: every}, {:continue, :prune}}
   end
 

@@ -43,4 +43,16 @@ defmodule Fio.AgentsRequestsPruneTest do
     %{"job" => %{"id" => second}} = payload!(call_tool("agents_submit", args))
     assert second != first
   end
+
+  test "the pruner prunes at start" do
+    row("admin:pruner-old", ~s({"job_id":"j3"}), :timer.hours(25))
+
+    pid =
+      start_supervised!({Fio.Agents.RequestsPruner, every: 60_000, name: :test_pruner},
+        id: :test_pruner
+      )
+
+    _ = :sys.get_state(pid)
+    refute MapSet.member?(keys(), "admin:pruner-old")
+  end
 end
