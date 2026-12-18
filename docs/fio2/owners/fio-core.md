@@ -42,6 +42,7 @@
 | 2026-12-18 | Tests that call tools over MCP use a shared sandbox (not async) | Tool calls run in snodo executor tasks outside the test's process tree |
 | 2026-12-18 | Release: `scripts/fio` builds when sources changed and runs `bin/fio start`; all state in `FIO_DATA_DIR` (default `~/.fio`): `fio.db`, `tokens.json`, `secret_key_base`, generated on first start | One command, nothing to set on the laptop; on a Sprite, point `FIO_DATA_DIR` at the persistent disk |
 | 2026-12-18 | `rel/env.sh.eex` exports `PHX_SERVER=true` and `RELEASE_DISTRIBUTION=none` by default; migrations run at start in a release | The release is the server; no cookie-controlled BEAM channel beside loopback HTTP (Codex review of PR 4) |
+| 2026-12-18 | `Fio.Repo.prepare!` sets WAL from one connection before the pool starts | exqlite sets `busy_timeout` after `journal_mode`, so pool connections raced on a fresh db and logged "database is locked" (#181) |
 | 2026-12-18 | A release refuses to start if its data dir or `secret_key_base` is readable by group or other | Codex review of PR 4 |
 | 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |
 | 2026-12-18 | fio 1's untracked local files (data, dist, node_modules, fio.token, CLAUDE.md, editor caches) moved to `~/Code/github.com/joshrotenberg/fio-1-local-2026-12-18/` on the laptop | Not in git; kept so nothing was deleted |
