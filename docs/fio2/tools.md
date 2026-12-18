@@ -9,14 +9,25 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | Tool | Access | Description |
 |---|---|---|
 | [`activity_tail`](#activity_tail) | admin | The most recent activity events, oldest first. Each is {seq, at, node, facility, kind, subject, summary, ref}. |
-| [`agents_agent_get`](#agents_agent_get) | admin, scoped | One agent: persona, overrides, effective options, status, session id and whether its working directory exists. |
-| [`agents_agent_list`](#agents_agent_list) | admin, scoped | Named and one-off agents: persona, backend, status, queue and turns. Scoped callers see only agents open to runner access. |
-| [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
-| [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent and status. |
-| [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. |
+| [`agents_agent_get`](#agents_agent_get) | admin, scoped | One agent: persona, overrides, effective options, status, session id, whether its working directory exists, and fio's kind and parent. |
+| [`agents_agent_list`](#agents_agent_list) | admin, scoped | Named and one-off agents: persona, backend, status, queue and turns, plus fio's kind (leader, owner, task, or null) and parent. Scoped callers see only agents open to runner access. |
+| [`agents_agent_message`](#agents_agent_message) | admin, scoped | Experimental. Send information to a running agent without starting a turn, framed as a message from another agent, not from the user. The route says how it went: live (joined the running turn), context (reaches the next turn) or hook (at its next tool call). It is not an instruction; use submit for that. |
+| [`agents_agent_notify`](#agents_agent_notify) | admin, scoped | Push an external event into an agent; it reacts with a turn of its own, which shows in job_list. Returns once the event is handed to the agent. |
+| [`agents_agent_start`](#agents_agent_start) | admin | Create a named agent from a persona and option overrides. It keeps its conversation across calls and node restarts. kind defaults to owner. |
+| [`agents_agent_stop`](#agents_agent_stop) | admin | Stop and delete an agent, including one whose saved definition is invalid. |
+| [`agents_agent_update`](#agents_agent_update) | admin | Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. kind and parent update fio's record only. |
+| [`agents_job_cancel`](#agents_job_cancel) | admin, scoped | Cancel a queued job or interrupt a running one. |
+| [`agents_job_changes`](#agents_job_changes) | admin | Follow jobs without rescanning: without a cursor, a snapshot of active jobs and a cursor; with one, the changes after it ({id, status}), has_more and the next cursor. resync_required comes with a fresh snapshot when the reader fell behind. |
+| [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
+| [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent, status and parent. Each entry carries the kind and parent of its agent, so jobs group by who started them. |
+| [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. A job still running at the timeout comes back with done false and a message saying so; call again to keep waiting. |
 | [`agents_monitor`](#agents_monitor) | admin, scoped | Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health. |
+| [`agents_persona_delete`](#agents_persona_delete) | admin | Delete a persona that no agent uses and no persona extends. |
 | [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
-| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
+| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend plus its options). Each entry is {name, extends, backend, available, description}; backend is the one the persona resolves to, and available says whether this node can run it. |
+| [`agents_persona_put`](#agents_persona_put) | admin | Create or replace a persona. The backend validates the options before anything is saved. Running agents pick up a change with agent_update. |
+| [`agents_run`](#agents_run) | admin, scoped | Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options. |
+| [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 
@@ -186,11 +197,11 @@ Output:
 
 Run agent sessions: personas, named agents, jobs, one-off runs, usage.
 
-Error codes: `not_found`, `invalid_input`, `forbidden`, `internal`
+Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, `invalid_input`, `forbidden`, `internal`
 
 ### agents_persona_list
 
-Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}.
+Saved personas: reusable agent definitions (a backend plus its options). Each entry is {name, extends, backend, available, description}; backend is the one the persona resolves to, and available says whether this node can run it.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.persona_list/2`
@@ -216,11 +227,11 @@ Output:
     "personas": {
       "items": {
         "properties": {
+          "available": {
+            "type": "boolean"
+          },
           "backend": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "description": {
             "type": [
@@ -242,6 +253,7 @@ Output:
           "name",
           "extends",
           "backend",
+          "available",
           "description"
         ],
         "type": "object"
@@ -308,7 +320,7 @@ Output:
 
 ### agents_agent_list
 
-Named and one-off agents: persona, backend, status, queue and turns. Scoped callers see only agents open to runner access.
+Named and one-off agents: persona, backend, status, queue and turns, plus fio's kind (leader, owner, task, or null) and parent. Scoped callers see only agents open to runner access.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.agent_list/2`
@@ -348,7 +360,7 @@ Output:
 
 ### agents_agent_get
 
-One agent: persona, overrides, effective options, status, session id and whether its working directory exists.
+One agent: persona, overrides, effective options, status, session id, whether its working directory exists, and fio's kind and parent.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.agent_get/2`
@@ -393,7 +405,7 @@ Output:
 
 ### agents_job_get
 
-One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting.
+One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_get/2`
@@ -429,8 +441,15 @@ Output:
 ```json
 {
   "properties": {
+    "done": {
+      "description": "True once the job is settled.",
+      "type": "boolean"
+    },
     "job": {
       "type": "object"
+    },
+    "message": {
+      "type": "string"
     },
     "ok": {
       "const": true
@@ -438,7 +457,8 @@ Output:
   },
   "required": [
     "ok",
-    "job"
+    "job",
+    "done"
   ],
   "type": "object"
 }
@@ -446,7 +466,7 @@ Output:
 
 ### agents_job_wait
 
-Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get.
+Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. A job still running at the timeout comes back with done false and a message saying so; call again to keep waiting.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_wait/2`
@@ -487,8 +507,15 @@ Output:
 ```json
 {
   "properties": {
+    "done": {
+      "description": "True once the job is settled.",
+      "type": "boolean"
+    },
     "job": {
       "type": "object"
+    },
+    "message": {
+      "type": "string"
     },
     "ok": {
       "const": true
@@ -496,7 +523,8 @@ Output:
   },
   "required": [
     "ok",
-    "job"
+    "job",
+    "done"
   ],
   "type": "object"
 }
@@ -504,7 +532,7 @@ Output:
 
 ### agents_job_list
 
-Recent jobs, newest first, as brief entries. Filter by agent and status.
+Recent jobs, newest first, as brief entries. Filter by agent, status and parent. Each entry carries the kind and parent of its agent, so jobs group by who started them.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_list/2`
@@ -524,6 +552,10 @@ Input:
       "maximum": 200,
       "minimum": 1,
       "type": "integer"
+    },
+    "parent": {
+      "description": "Only jobs of agents started with this parent.",
+      "type": "string"
     },
     "status": {
       "enum": [
@@ -635,6 +667,658 @@ Input:
     "persona": {
       "description": "Persona name.",
       "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_persona_put
+
+Create or replace a persona. The backend validates the options before anything is saved. Running agents pick up a change with agent_update.
+
+- Access: admin
+- Calls: `Fio.Agents.persona_put/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "backend": {
+      "description": "claude or codex.",
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "extends": {
+      "description": "A persona to inherit from.",
+      "type": "string"
+    },
+    "options": {
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
+      "type": "object"
+    },
+    "persona": {
+      "description": "Name: lower case letters, digits, - and _.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "persona",
+    "options"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "persona": {
+      "type": "object"
+    },
+    "warning": {
+      "description": "Set when the change is not saved to disk.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_persona_delete
+
+Delete a persona that no agent uses and no persona extends.
+
+- Access: admin
+- Calls: `Fio.Agents.persona_delete/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "persona"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "warning": {
+      "description": "Set when the change is not saved to disk.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_start
+
+Create a named agent from a persona and option overrides. It keeps its conversation across calls and node restarts. kind defaults to owner.
+
+- Access: admin
+- Calls: `Fio.Agents.agent_start/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "New agent name.",
+      "type": "string"
+    },
+    "backend": {
+      "description": "Override the persona's backend.",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "Repeating the call with the same key and arguments returns the first result.",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "leader",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "options": {
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
+      "type": "object"
+    },
+    "parent": {
+      "description": "Who started it: an agent name, or a label such as leader.",
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    },
+    "runner_access": {
+      "description": "Let scoped callers submit to it (default false). It then shares its conversation with every scoped caller and admin who submits to it.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "leader",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "ok": {
+      "const": true
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warning": {
+      "description": "Set when the change is not saved to disk.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "agent",
+    "kind",
+    "parent"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_update
+
+Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. kind and parent update fio's record only.
+
+- Access: admin
+- Calls: `Fio.Agents.agent_update/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "force": {
+      "description": "Interrupt a running turn.",
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "leader",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "options": {
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
+      "type": "object"
+    },
+    "parent": {
+      "description": "Who started it: an agent name, or a label such as leader.",
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    },
+    "replace_options": {
+      "description": "Replace all overrides instead of merging.",
+      "type": "boolean"
+    },
+    "reset_session": {
+      "description": "Start a fresh conversation.",
+      "type": "boolean"
+    },
+    "runner_access": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    },
+    "warning": {
+      "description": "Set when the change is not saved to disk.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_stop
+
+Stop and delete an agent, including one whose saved definition is invalid.
+
+- Access: admin
+- Calls: `Fio.Agents.agent_stop/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "warning": {
+      "description": "Set when the change is not saved to disk.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_notify
+
+Push an external event into an agent; it reacts with a turn of its own, which shows in job_list. Returns once the event is handed to the agent.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.agent_notify/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "event": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "event"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_message
+
+Experimental. Send information to a running agent without starting a turn, framed as a message from another agent, not from the user. The route says how it went: live (joined the running turn), context (reaches the next turn) or hook (at its next tool call). It is not an instruction; use submit for that.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.agent_message/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "from": {
+      "description": "Sender label shown to the model.",
+      "type": "string"
+    },
+    "text": {
+      "description": "At most 4096 bytes.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "ok": {
+      "const": true
+    },
+    "route": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "agent",
+    "route"
+  ],
+  "type": "object"
+}
+```
+
+### agents_submit
+
+Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.submit/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "Repeating the call with the same key and arguments returns the first result.",
+      "type": "string"
+    },
+    "label": {
+      "description": "Short label to find the job later.",
+      "type": "string"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "wait_seconds": {
+      "maximum": 600,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "agent",
+    "prompt"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "job"
+  ],
+  "type": "object"
+}
+```
+
+### agents_run
+
+Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.run/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "backend": {
+      "description": "Override the persona's backend. Admin only.",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "Repeating the call with the same key and arguments returns the first result.",
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "options": {
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
+      "type": "object"
+    },
+    "parent": {
+      "description": "Who started it: an agent name, or a label such as leader.",
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    },
+    "prompt": {
+      "description": "The complete task. The agent has no other context.",
+      "type": "string"
+    },
+    "wait_seconds": {
+      "maximum": 600,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "prompt"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "job"
+  ],
+  "type": "object"
+}
+```
+
+### agents_job_cancel
+
+Cancel a queued job or interrupt a running one.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.job_cancel/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "job_id": {
+      "description": "Job id, from submit, run or job_list.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "job_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "job"
+  ],
+  "type": "object"
+}
+```
+
+### agents_job_changes
+
+Follow jobs without rescanning: without a cursor, a snapshot of active jobs and a cursor; with one, the changes after it ({id, status}), has_more and the next cursor. resync_required comes with a fresh snapshot when the reader fell behind.
+
+- Access: admin
+- Calls: `Fio.Agents.job_changes/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
     }
   },
   "type": "object"

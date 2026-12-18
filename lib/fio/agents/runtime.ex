@@ -38,13 +38,7 @@ defmodule Fio.Agents.Runtime do
   """
   @spec seeds(keyword(), [String.t()]) :: keyword()
   def seeds(config, available) do
-    enabled =
-      case Keyword.get(config, :enabled_backends) do
-        nil -> available
-        list -> Enum.filter(list, &(&1 in available))
-      end
-      |> Enum.sort()
-
+    enabled = enabled(config, available)
     base = Keyword.get(config, :base, %{})
 
     base =
@@ -65,6 +59,30 @@ defmodule Fio.Agents.Runtime do
     [base: base, personas: personas]
   end
 
+  @doc "The backends this node runs: installed and not left out by `:enabled_backends`."
+  @spec enabled_backends() :: [String.t()]
+  def enabled_backends, do: enabled(config(), available(config()))
+
+  @doc "The backend of the base layer, the one a persona without its own resolves to."
+  @spec base_backend() :: String.t() | nil
+  def base_backend do
+    config = config()
+    seeds(config, available(config))[:base]["backend"]
+  end
+
+  defp enabled(config, available) do
+    case Keyword.get(config, :enabled_backends) do
+      nil -> available
+      list -> Enum.filter(list, &(&1 in available))
+    end
+    |> Enum.sort()
+  end
+
+  defp config, do: Application.get_env(:fio, Fio.Agents, [])
+
+  defp available(config),
+    do: config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
+
   @doc "Where the agent state file and the job log live."
   @spec paths() :: %{state: String.t(), jobs: String.t()}
   def paths do
@@ -79,10 +97,8 @@ defmodule Fio.Agents.Runtime do
     File.mkdir_p!(Path.dirname(paths.state))
     File.chmod!(Path.dirname(paths.state), 0o700)
 
-    config = Application.get_env(:fio, Fio.Agents, [])
-
-    available =
-      config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
+    config = config()
+    available = available(config)
 
     opts =
       config

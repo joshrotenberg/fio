@@ -89,6 +89,13 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Records: Persona, Agent, Job. All three exist in gen\_agent\_server.
 - Tools, kept as gen\_agent\_server names them where they exist: `persona_put`, `persona_get`, `persona_list`, `persona_delete`, `agent_start`, `agent_update`, `agent_stop`, `agent_get`, `agent_list`, `agent_notify`, `agent_message`, `submit`, `run`, `job_get`, `job_list`, `job_wait`, `job_cancel`, `job_changes`, `monitor`, `usage`.
 - What fio adds on top: a `kind` on every agent (leader, owner, task), the parent that started it, and the three access levels below.
+- Tool names are gen\_agent\_server's under the prefix: `agents_persona_put`, `agents_agent_start`, `agents_submit`, `agents_run`, `agents_job_wait` and so on.
+- Agent reads (`agents_agent_get`, `agents_agent_list`) add `kind` (`leader`, `owner` or `task`, or null for an agent fio did not start) and `parent` (a free label naming who started it, or null). `agents_agent_start` takes both and defaults `kind` to `owner`; `agents_run` records its throwaway agent as a `task`. Until gen\_agent\_server has labels on agents (package C) fio keeps them in its own table keyed by agent name.
+- `agents_persona_list` entries are `{name, extends, backend, available, description}`: `backend` is the one the persona resolves to (its own, an ancestor's or the base layer's) and `available` says whether this node runs that backend.
+- `agents_job_get` and `agents_job_wait` return `{job, done}`, `done` true once the job is settled. A wait that times out on a queued or running job adds a `message` saying it is still running; the caller waits again.
+- `agents_job_list` entries carry their agent's `kind` and `parent`, and the list takes a `parent` filter, so a leader sees each owner's jobs together.
+- `agents_agent_start`, `agents_submit` and `agents_run` take an `idempotency_key`. A repeat with the same arguments returns the first result; the same key with other arguments is a `conflict`.
+- Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, plus the common ones.
 - What fio needs from gen\_agent\_server that is not there yet: scoped runner access (its issue 153), so an owner reaches only its own tasks, and job lineage, so a task’s parent is known. Both are better done upstream than worked around.
 
 | Kind | Access | Can | Cannot |
