@@ -46,12 +46,12 @@ defmodule FioWeb.ActivityLive do
     {:noreply, assign(socket, failing: failing)}
   end
 
-  # A broadcast means "something changed": re-read the tail in seq order, so
-  # out-of-order broadcasts from concurrent appends cannot reorder or evict
-  # rows.
   @impl true
   def handle_info(:doctor, socket), do: {:noreply, doctor(socket)}
 
+  # A broadcast means "something changed": re-read the tail in seq order, so
+  # out-of-order broadcasts from concurrent appends cannot reorder or evict
+  # rows.
   def handle_info({:activity, _event}, socket) do
     {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => @limit})
 
@@ -61,10 +61,13 @@ defmodule FioWeb.ActivityLive do
      |> stream(:events, Enum.reverse(events), reset: true, limit: @limit)}
   end
 
+  # Attention, Owners and the like: the shell hook already handled them.
+  def handle_info(_message, socket), do: {:noreply, socket}
+
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current={:activity}>
+    <Layouts.app flash={@flash} current={:activity} counts={@shell_counts} owners={@shell_owners}>
       <Layouts.pane_header title="Activity" subtitle={"every event on node #{@node_name}"} />
       <div class="mx-auto w-full max-w-3xl p-4">
         <div :if={@failing != []} id="doctor-failing" role="alert" class="alert alert-error mb-4">

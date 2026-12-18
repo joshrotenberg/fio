@@ -47,7 +47,9 @@ mcp() {
 }
 
 boot
-curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
+curl -fs "$base/activity" | grep -q "node smoke" || fail "activity page did not render"
+curl -fs "$base/" | grep -q 'id="composer"' || fail "Everything did not render"
+curl -fs "$base/needs-you" | grep -q "questions and approvals, oldest first" || fail "Needs you did not render"
 for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
   curl -fs -o /dev/null "$base$js" || fail "$js not served"
 done

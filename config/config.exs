@@ -56,6 +56,15 @@ config :fio, Fio.System,
     "codex" => Fio.System.Checks.Codex
   }
 
+# Where each screen reads a facility from. A facility that does not exist yet
+# is a fake with the design's function names (lib/fio/fake); when the real
+# one lands, point its key at it and delete the fake.
+config :fio, :screen_sources,
+  attention: Fio.Fake.Attention,
+  tasks: Fio.Fake.Tasks,
+  conversation: Fio.Fake.Conversation,
+  owners: Fio.Fake.Owners
+
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a
 # call reported is still there after a power loss, not only after a restart.
