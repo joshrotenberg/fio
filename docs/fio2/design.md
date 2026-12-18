@@ -94,6 +94,8 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - `agents_persona_list` entries are `{name, extends, backend, available, description}`: `backend` is the one the persona resolves to (its own, an ancestor's or the base layer's) and `available` says whether this node runs that backend.
 - `agents_job_get` and `agents_job_wait` return `{job, done}`, `done` true once the job is settled. A wait that times out on a queued or running job adds a `message` saying it is still running; the caller waits again.
 - `agents_job_list` entries carry their agent's `kind` and `parent`, and the list takes a `parent` filter, so a leader sees each owner's jobs together.
+- Job changes go to Activity: one event per change, facility `agents`, kind `job_<status>` (`job_queued`, `job_running`, `job_completed`, `job_failed`, `job_cancelled`, `job_interrupted`, `job_lost`), subject the agent, ref the job id.
+- Restart: named agents come back with their conversations. A job cut off by the restart is marked `lost`, reported once in Activity as lost and not replayed, and never run again.
 - `agents_agent_start`, `agents_submit` and `agents_run` take an `idempotency_key`. A repeat with the same arguments returns the first result; the same key with other arguments is a `conflict`.
 - Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, plus the common ones.
 - What fio needs from gen\_agent\_server that is not there yet: scoped runner access (its issue 153), so an owner reaches only its own tasks, and job lineage, so a task’s parent is known. Both are better done upstream than worked around.
