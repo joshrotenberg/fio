@@ -44,6 +44,9 @@ defmodule FioWeb.Endpoint do
   end
 
   plug Plug.RequestId
+
+  # MCP at /mcp, before Plug.Parsers: snodo reads the request body itself.
+  plug Fio.MCP.Gate
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   plug Plug.Parsers,

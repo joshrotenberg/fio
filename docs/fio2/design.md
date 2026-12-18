@@ -174,13 +174,13 @@ These are what let several sessions build facilities at once without colliding.
 | Module | `Fio.<Facility>` is the only public module. It takes and returns plain data: strings, numbers, booleans, lists and maps |
 | Tools | Declared next to the function they call, with an input and output schema. The MCP server is generated from the declarations, so a tool cannot drift from the core |
 | Names | `<facility>_<verb>`, lower case. The agents tools keep gen\_agent\_server’s names under the `agents_` prefix |
-| Results | `{ok: true, ...}` or `{ok: false, error: {code, message}}`. Error codes are a fixed list per facility |
+| Results | `{ok: true, ...}` or `{ok: false, error: {code, message}}`. Error codes are a fixed list per facility, plus `invalid_input`, `forbidden` and `internal` for all. Over MCP a success is structured content checked against the tool's output schema, and an error is an `isError` result whose text is the error JSON (MCP checks no schema on errors) |
 | Change feeds | Any `*_changes` tool returns a snapshot and a cursor first, then pages after the cursor, and says `resync_required` when the reader fell behind. This is gen\_agent\_server’s pattern |
 | Idempotency | Any tool that starts something takes an `idempotency_key`. A repeat returns the first result |
 | Access | Each tool lists which of admin, scoped and runner may call it. Reads for lower levels leave out free text they should not see |
 | Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll |
 | Tests | Each facility has tests that run with a fake backend and make no provider calls |
-| Docs | Each facility has a short page generated from its tool declarations |
+| Docs | One tool reference, `docs/fio2/tools.md`, generated from the tool declarations by `mix fio.tools`, with a section per facility. CI fails when it is out of date |
 
 ## Storage
 

@@ -1,0 +1,128 @@
+defmodule Fio.MCP.Gate do
+  @moduledoc """
+  Serves `/mcp` from the Phoenix endpoint. Mount it before `Plug.Parsers`:
+  snodo reads the body itself. Other paths pass through untouched.
+
+  Checks, in this order (ported from gen_agent_server's
+  `GenAgentServer.MCP.RequestGate`):
+
+    1. Exactly one `Host` header, naming an allowed host (by default
+       `localhost`, `127.0.0.1` or `[::1]` with the endpoint's port). DNS
+       rebinding protection. Otherwise 403.
+    2. Zero or one `Origin` header; when present it must be in the
+       configured `allowed_origins` (none by default). Otherwise 403.
+    3. `Authorization: Bearer <token>` naming one of the three tokens. The
+       token's level becomes the caller's access. Otherwise 401.
+  """
+
+  @behaviour Plug
+
+  import Plug.Conn
+
+  alias Fio.MCP.Tokens
+  alias Snodo.Transport.Plug, as: SnodoPlug
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(%Plug.Conn{request_path: path} = conn, _opts) do
+    if path == Fio.MCP.path() do
+      conn |> serve(Fio.MCP.state()) |> halt()
+    else
+      conn
+    end
+  end
+
+  defp serve(conn, state) do
+    with :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
+         :ok <- check_origin(get_req_header(conn, "origin"), state.allowed_origins),
+         {:ok, access} <- authenticate(get_req_header(conn, "authorization"), state.tokens) do
+      conn
+      |> assign(:mcp_auth, %{access: access, principal: Atom.to_string(access)})
+      |> SnodoPlug.call(state.snodo)
+    else
+      :forbidden ->
+        send_resp(conn, 403, "")
+
+      :unauthorized ->
+        conn |> put_resp_header("www-authenticate", "Bearer") |> send_resp(401, "")
+    end
+  rescue
+    # Whatever a hostile header does to the parsers, the answer is a 403.
+    e in [ArgumentError, MatchError, FunctionClauseError] ->
+      _ = e
+      send_resp(conn, 403, "")
+  end
+
+  @doc false
+  def check_host([host], allowed) do
+    host = String.trim(host)
+
+    with true <- visible_ascii?(host),
+         {:ok, name, port} <- parse_authority(host),
+         true <- Enum.any?(allowed, &host_allowed?(&1, name, port)) do
+      :ok
+    else
+      _ -> :forbidden
+    end
+  end
+
+  # Missing or repeated Host headers are ambiguous.
+  def check_host(_other, _allowed), do: :forbidden
+
+  @doc false
+  def check_origin([], _allowed), do: :ok
+
+  def check_origin([origin], allowed),
+    do: if(Fio.MCP.normalize_origin(origin) in allowed, do: :ok, else: :forbidden)
+
+  def check_origin(_repeated, _allowed), do: :forbidden
+
+  defp authenticate(["Bearer " <> given], tokens) do
+    case Tokens.access_for(tokens, String.trim(given)) do
+      {:ok, access} -> {:ok, access}
+      :error -> :unauthorized
+    end
+  end
+
+  defp authenticate(_missing_or_repeated, _tokens), do: :unauthorized
+
+  defp visible_ascii?(bin),
+    do: bin != "" and for(<<b <- bin>>, b not in 0x21..0x7E, do: b) == []
+
+  # An allowed entry "host:port" pins the port; a bare "host" accepts any
+  # port (for a node behind a proxy that serves on 443). Names compare case
+  # insensitively; IPv6 literals compare as addresses.
+  defp host_allowed?(entry, name, port) do
+    case parse_authority(entry) do
+      {:ok, allowed_name, nil} -> same_host?(allowed_name, name)
+      {:ok, allowed_name, allowed_port} -> same_host?(allowed_name, name) and allowed_port == port
+      :error -> false
+    end
+  end
+
+  defp same_host?(a, b) do
+    a = String.downcase(a)
+    b = String.downcase(b)
+    a == b or (ip(a) != :error and ip(a) == ip(b))
+  end
+
+  defp ip("[" <> rest), do: rest |> String.trim_trailing("]") |> to_charlist() |> parse_ip()
+  defp ip(name), do: name |> to_charlist() |> parse_ip()
+
+  defp parse_ip(chars) do
+    case :inet.parse_strict_address(chars) do
+      {:ok, addr} -> addr
+      {:error, _} -> :error
+    end
+  end
+
+  defp parse_authority(value) do
+    case Regex.run(~r/^(\[[^\[\]]+\]|[^:\[\]]+)(?::(\d{1,5}))?$/, value) do
+      [_, name] -> {:ok, name, nil}
+      [_, name, port] -> {:ok, name, String.to_integer(port)}
+      _ -> :error
+    end
+  end
+end

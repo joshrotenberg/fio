@@ -62,6 +62,9 @@ jobs:
           key: plt-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock') }}
 
       - run: mix deps.get
+      # The tool reference is generated from the declarations (dev config, so
+      # test-only facilities are left out); the committed copy must match.
+      - run: mix fio.tools --check
       - run: mix dialyzer
 
   commit-lint:

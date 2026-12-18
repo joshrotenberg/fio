@@ -16,11 +16,51 @@ import Config
 #
 # Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
 # script that automatically sets the env var above.
+# Node identity: FIO_NODE_NAME, else configuration, else the short host name.
+default_node_name = fn ->
+  {:ok, host} = :inet.gethostname()
+
+  host
+  |> to_string()
+  |> String.split(".")
+  |> hd()
+  |> String.downcase()
+  |> String.replace(~r/[^a-z0-9-]+/, "-")
+  |> String.trim("-")
+  |> String.slice(0, 63)
+  |> case do
+    "" -> "local"
+    name -> name
+  end
+end
+
+config :fio,
+  node_name:
+    System.get_env("FIO_NODE_NAME") || Application.get_env(:fio, :node_name) ||
+      default_node_name.()
+
+# Where the node keeps its files: FIO_DATA_DIR, else ~/.fio for a release.
+cond do
+  data_dir = System.get_env("FIO_DATA_DIR") -> config :fio, data_dir: data_dir
+  config_env() == :prod -> config :fio, data_dir: Path.expand("~/.fio")
+  true -> :ok
+end
+
+if origins = System.get_env("FIO_ALLOWED_ORIGINS") do
+  config :fio, Fio.MCP, allowed_origins: String.split(origins, ",", trim: true)
+end
+
+if hosts = System.get_env("FIO_ALLOWED_HOSTS") do
+  config :fio, Fio.MCP, allowed_hosts: String.split(hosts, ",", trim: true)
+end
+
 if System.get_env("PHX_SERVER") do
   config :fio, FioWeb.Endpoint, server: true
 end
 
-config :fio, FioWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4747"))]
+if config_env() != :test do
+  config :fio, FioWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4747"))]
+end
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.

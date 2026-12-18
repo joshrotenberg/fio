@@ -1,0 +1,90 @@
+defmodule Fio.MCPCase do
+  @moduledoc """
+  Calls the node's MCP endpoint in-process, through the real Host, Origin and
+  token checks, with `Phoenix.ConnTest`. Later facilities test their tools
+  with `call_tool/3` and `list_tools/1`.
+  """
+
+  use ExUnit.CaseTemplate
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+
+  @endpoint FioWeb.Endpoint
+
+  using do
+    quote do
+      import Fio.MCPCase
+    end
+  end
+
+  setup tags do
+    Fio.DataCase.setup_sandbox(tags)
+    :ok
+  end
+
+  @doc "The test token for an access level."
+  def token(access), do: Application.fetch_env!(:fio, Fio.MCP)[:tokens] |> Map.fetch!(access)
+
+  @doc "The Host value the endpoint accepts by default."
+  def host, do: "localhost:#{FioWeb.Endpoint.config(:http)[:port]}"
+
+  @doc "Posts one JSON-RPC request to /mcp. Returns the conn."
+  def rpc(method, params, opts \\ []) do
+    headers =
+      Keyword.get(opts, :headers, [
+        {"host", host()},
+        {"authorization", "Bearer " <> token(Keyword.get(opts, :access, :admin))}
+      ])
+
+    body = %{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params}
+
+    # Set req_headers directly: Plug refuses put_req_header("host", ...), and
+    # Bandit passes the real Host header through in req_headers.
+    %{build_conn() | req_headers: headers}
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("accept", "application/json, text/event-stream")
+    |> put_req_header("mcp-protocol-version", "2025-11-25")
+    |> post("/mcp", Jason.encode!(body))
+  end
+
+  @doc "Calls a tool and returns the decoded JSON-RPC response body."
+  def call_tool(name, args \\ %{}, opts \\ []) do
+    conn = rpc("tools/call", %{"name" => name, "arguments" => args}, opts)
+    decode(conn)
+  end
+
+  @doc "Lists tool names visible to an access level."
+  def list_tools(access \\ :admin) do
+    conn = rpc("tools/list", %{}, access: access)
+    %{"result" => %{"tools" => tools}} = decode(conn)
+    tools
+  end
+
+  @doc """
+  The fio payload of a tool call: the structured content of a success, or
+  the decoded JSON text of an `isError` result.
+  """
+  def payload!(%{"result" => %{"structuredContent" => sc}}), do: sc
+
+  def payload!(%{"result" => %{"isError" => true, "content" => [%{"text" => text}]}}),
+    do: Jason.decode!(text)
+
+  defp decode(conn) do
+    body = conn.resp_body
+
+    case get_resp_header(conn, "content-type") do
+      ["text/event-stream" <> _] -> body |> sse_last_data() |> Jason.decode!()
+      _ -> Jason.decode!(body)
+    end
+  end
+
+  defp sse_last_data(body) do
+    body
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "data:"))
+    |> List.last()
+    |> String.replace_prefix("data:", "")
+    |> String.trim()
+  end
+end

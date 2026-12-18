@@ -7,11 +7,14 @@ defmodule Fio.Application do
 
   @impl true
   def start(_type, _args) do
+    :ok = Fio.MCP.install!()
+
     children = [
       FioWeb.Telemetry,
       Fio.Repo,
       {Ecto.Migrator, repos: Application.fetch_env!(:fio, :ecto_repos), skip: skip_migrations?()},
       {Phoenix.PubSub, name: Fio.PubSub},
+      Fio.MCP.executor_child_spec(),
       # Start to serve requests, typically the last entry
       FioWeb.Endpoint
     ]

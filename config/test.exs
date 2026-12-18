@@ -30,3 +30,17 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Node identity and MCP tokens for tests. The data directory is per run.
+config :fio,
+  node_name: "test-node",
+  facilities: [Fio.Nodes, Fio.Test.Sample],
+  data_dir: Path.join(System.tmp_dir!(), "fio-test-#{System.os_time()}")
+
+config :fio, Fio.MCP,
+  allowed_origins: ["http://localhost:4002"],
+  tokens: %{
+    admin: "test-admin-token-0000000000",
+    scoped: "test-scoped-token-000000000",
+    runner: "test-runner-token-000000000"
+  }

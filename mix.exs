@@ -56,7 +56,9 @@ defmodule Fio.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
-      {:bandit, "~> 1.5"},
+      {:bandit, "~> 1.14"},
+      {:snodo, "~> 0.5.0"},
+      {:snodo_plug, "~> 0.5.0"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
