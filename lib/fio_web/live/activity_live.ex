@@ -50,11 +50,11 @@ defmodule FioWeb.ActivityLive do
         >
           <.list_row :for={{id, e} <- @streams.events} id={id}>
             <:lead>
-              <span class="w-8 text-right font-mono text-xs text-base-content/50">{e["seq"]}</span>
+              <span class="w-8 text-right font-mono text-xs text-base-content/60">{e["seq"]}</span>
             </:lead>
             <:title>{e["summary"]}</:title>
             <:trailing>
-              <span class="text-xs text-base-content/50"><.time_stamp at={e["at"]} /></span>
+              <span class="text-xs text-base-content/60"><.time_stamp at={e["at"]} /></span>
             </:trailing>
             <:meta><span class="font-mono">{e["facility"]} · {e["kind"]}</span></:meta>
           </.list_row>

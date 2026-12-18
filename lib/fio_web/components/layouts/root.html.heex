@@ -41,6 +41,12 @@
           apply(theme);
           try { localStorage.setItem(KEY, theme); } catch (_) {}
         });
+        // With no saved choice, follow the OS when it changes appearance.
+        window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+          let current;
+          try { current = localStorage.getItem(KEY); } catch (_) {}
+          if (current !== "fio" && current !== "fio-dark") apply(resolve(null));
+        });
         window.addEventListener("storage", event => {
           if (event.key === KEY || event.key === null) apply(resolve(event.newValue));
         });
@@ -74,7 +80,9 @@
         // <time data-local="clock"> is rendered in UTC and rewritten here in
         // local time. Not a colocated hook: those need an asset build.
         const formatLocal = el => {
-          const at = new Date(el.getAttribute("datetime"));
+          const value = el.getAttribute("datetime");
+          if (!value) return;
+          const at = new Date(value);
           if (isNaN(at)) return;
           el.textContent = at.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
           el.title = at.toLocaleString();

@@ -65,27 +65,32 @@ defmodule FioWeb.Layouts do
         <div class="flex items-center gap-2 px-4 py-4">
           <.brand_mark />
           <span class="font-semibold">fio</span>
-          <span class="ml-auto truncate font-mono text-xs text-base-content/50">{@node_name}</span>
+          <span class="ml-auto truncate font-mono text-xs text-base-content/60">{@node_name}</span>
         </div>
-        <ul class="menu w-full gap-0.5 px-2">
-          <li :for={s <- @screens}>
-            <.nav_item screen={s} current={@current} count={@counts[s.id]} />
-          </li>
-        </ul>
-        <div :if={@owners != []} id="nav-owners" class="mt-4 px-2">
-          <h2 class="px-3 pb-1 text-xs font-medium uppercase tracking-wide text-base-content/50">
-            Owners
-          </h2>
-          <ul class="menu w-full gap-0.5 p-0">
-            <li :for={o <- @owners}>
-              <span class="flex items-center gap-2 text-sm">
-                <FioWeb.Components.status_dot status={o.status} />
-                <span class="truncate">{o.name}</span>
-              </span>
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <ul class="menu w-full gap-0.5 px-2">
+            <li :for={s <- @screens}>
+              <.nav_item screen={s} current={@current} count={@counts[s.id]} />
             </li>
           </ul>
+          <div :if={@owners != []} id="nav-owners" class="mt-4 px-2">
+            <h2 class="px-3 pb-1 text-xs font-medium uppercase tracking-wide text-base-content/60">
+              Owners
+            </h2>
+            <ul class="menu w-full gap-0.5 p-0">
+              <li :for={o <- @owners}>
+                <span class="flex items-center gap-2 text-sm">
+                  <FioWeb.Components.status_dot status={o.status} />
+                  <span class="truncate">{o.name}</span>
+                  <span class="ml-auto shrink-0 text-xs text-base-content/60">
+                    {FioWeb.Components.status_label(o.status)}
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
         </div>
-        <div class="mt-auto px-4 py-3">
+        <div class="border-t border-base-300 px-4 py-3">
           <.theme_toggle id="theme-toggle-nav" label />
         </div>
       </nav>
@@ -158,7 +163,7 @@ defmodule FioWeb.Layouts do
 
   defp dock_item(%{screen: %{path: nil}} = assigns) do
     ~H"""
-    <span id={"dock-#{@screen.id}"} class="dock-disabled text-base-content/40" aria-disabled="true">
+    <span id={"dock-#{@screen.id}"} class="text-base-content/40" aria-disabled="true">
       <span class="dock-label">{@screen.label}</span>
     </span>
     """

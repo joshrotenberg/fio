@@ -80,7 +80,7 @@ defmodule FioWeb.Components do
   defp text_class(:error), do: "text-error"
   defp text_class(:info), do: "text-info"
   defp text_class(:success), do: "text-success"
-  defp text_class(nil), do: "text-base-content/50"
+  defp text_class(nil), do: "text-base-content/60"
 
   attr :status, :any, required: true, doc: "a status from `statuses/0` (atom or string)"
   attr :class, :any, default: nil
@@ -118,42 +118,28 @@ defmodule FioWeb.Components do
     """
   end
 
-  @provider_labels %{"claude" => "Claude", "codex" => "Codex"}
+  attr :provider, :string,
+    required: true,
+    doc: "the backend's name, as data from the persona or configuration"
 
-  attr :provider, :string, required: true, doc: "claude, codex, or another provider's name"
   attr :class, :any, default: nil
 
   @doc """
-  Which provider runs the work. Claude is filled and Codex outlined, as in
-  the mockups, so the two read apart at a glance without a colour that
-  means something else.
+  Which backend runs the work. fio is backend agnostic (design, "Three
+  kinds of agent"): the chip shows the name it is given, from the persona or
+  configuration, and looks the same for every backend. No provider is named,
+  styled or ordered here.
   """
   def provider_chip(assigns) do
-    provider = assigns.provider |> to_string() |> String.downcase()
-
-    assigns =
-      assign(assigns,
-        key: provider,
-        label: Map.get(@provider_labels, provider, String.capitalize(provider))
-      )
-
     ~H"""
     <span
-      class={[
-        "badge badge-sm shrink-0 whitespace-nowrap font-medium",
-        provider_class(@key),
-        @class
-      ]}
-      data-provider={@key}
+      class={["badge badge-outline badge-sm shrink-0 whitespace-nowrap font-medium", @class]}
+      data-provider={@provider}
     >
-      {@label}
+      {@provider}
     </span>
     """
   end
-
-  defp provider_class("claude"), do: "badge-neutral"
-  defp provider_class("codex"), do: "badge-outline"
-  defp provider_class(_other), do: "badge-ghost"
 
   attr :kind, :string, required: true, doc: "leader, owner or task"
   attr :class, :any, default: nil
@@ -234,7 +220,8 @@ defmodule FioWeb.Components do
     end
   end
 
-  defp parse_time(%DateTime{} = at), do: at
+  # Always UTC, so the server's fallback text is true when it says UTC.
+  defp parse_time(%DateTime{} = at), do: DateTime.shift_zone!(at, "Etc/UTC")
 
   defp parse_time(at) when is_binary(at) do
     case DateTime.from_iso8601(at) do
@@ -313,7 +300,7 @@ defmodule FioWeb.Components do
         <span class="truncate text-xs font-semibold uppercase tracking-wide text-warning">
           {@from}
         </span>
-        <span :if={@at} class="ml-auto text-xs text-base-content/50">
+        <span :if={@at} class="ml-auto text-xs text-base-content/60">
           <.time_stamp at={@at} now={@now} />
         </span>
       </header>

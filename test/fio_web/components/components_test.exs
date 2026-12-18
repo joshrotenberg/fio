@@ -43,21 +43,17 @@ defmodule FioWeb.ComponentsTest do
 
     test "status_text colours by tone and mutes ambient states" do
       assert render_component(&status_text/1, status: "working") =~ "text-info"
-      assert render_component(&status_text/1, status: "scheduled") =~ "text-base-content/50"
+      assert render_component(&status_text/1, status: "scheduled") =~ "text-base-content/60"
     end
   end
 
   describe "chips" do
-    test "provider chip: Claude filled, Codex outlined, others ghost" do
-      claude = render_component(&provider_chip/1, provider: "claude")
-      assert text(claude, "[data-provider=claude]") == "Claude"
-      assert claude =~ "badge-neutral"
-
-      codex = render_component(&provider_chip/1, provider: "Codex")
-      assert text(codex, "[data-provider=codex]") == "Codex"
-      assert codex =~ "badge-outline"
-
-      assert render_component(&provider_chip/1, provider: "gemini") =~ "badge-ghost"
+    test "provider chip shows the name it is given and styles every backend alike" do
+      for name <- ["claude", "Codex", "some-local-model"] do
+        html = render_component(&provider_chip/1, provider: name)
+        assert text(html, "[data-provider='#{name}']") == name
+        assert html =~ "badge-outline"
+      end
     end
 
     test "kind chip shows the kind in mono" do
@@ -83,6 +79,26 @@ defmodule FioWeb.ComponentsTest do
       assert text(html, "time[datetime='2026-12-18T14:36:00Z']") == "4 min ago"
       assert html =~ ~s(title="2026-12-18 14:36 UTC")
       refute html =~ "phx-hook"
+    end
+
+    test "a DateTime in another zone is shown in UTC" do
+      at = %DateTime{
+        year: 2026,
+        month: 12,
+        day: 18,
+        hour: 6,
+        minute: 36,
+        second: 0,
+        microsecond: {0, 0},
+        time_zone: "America/Los_Angeles",
+        zone_abbr: "PST",
+        utc_offset: -28_800,
+        std_offset: 0
+      }
+
+      html = render_component(&time_stamp/1, at: at, format: :clock)
+      assert text(html, "time") == "2:36 PM UTC"
+      assert html =~ ~s(datetime="2026-12-18T14:36:00Z")
     end
 
     test "clock format with an id gets the LocalTime hook; without one it stays UTC" do
@@ -114,9 +130,13 @@ defmodule FioWeb.ComponentsTest do
     assert count(html, "#row-1 [data-provider=claude]") == 1
     assert count(html, "#row-1 [data-status=working]") == 2
 
-    bare = rendered_to_string(~H"<.list_row id=\"row-2\">
-  <:title>Only a title</:title>
-</.list_row>")
+    bare =
+      rendered_to_string(~H"""
+      <.list_row id="row-2">
+        <:title>Only a title</:title>
+      </.list_row>
+      """)
+
     assert count(bare, "#row-2 .text-xs") == 0
   end
 
