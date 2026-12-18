@@ -630,17 +630,28 @@ defmodule Fio.Agents do
     if Map.has_key?(args, key), do: Map.put(changes, label, args[key]), else: changes
   end
 
+  # Labels first, only the keys asked for (as do_update): a bad parent or a
+  # gone agent stops it before fio's row changes. The row then keeps kind and
+  # parent for the agent's jobs after the run.
   defp update_run_agent(name, args, current, caller) do
-    :ok =
-      Meta.put!(
-        name,
-        Map.get(args, "kind", current["kind"]),
-        Map.get(args, "parent", current["parent"])
-      )
+    labels = label_changes(args, %{"labels" => %{@kind_label => current["kind"]}})
 
-    case read_agent(name) do
-      nil -> error({:error, {:unknown_agent, name}}, caller)
-      agent -> {:ok, %{"agent" => agent}}
+    case GenAgentServer.update_agent(name, %{"labels" => labels}, server: Runtime.server()) do
+      result when result == :ok or elem(result, 0) == :ok ->
+        :ok =
+          Meta.put!(
+            name,
+            Map.get(args, "kind", current["kind"]),
+            Map.get(args, "parent", current["parent"])
+          )
+
+        case read_agent(name) do
+          nil -> error({:error, {:unknown_agent, name}}, caller)
+          agent -> {:ok, %{"agent" => agent}}
+        end
+
+      error ->
+        error(error, caller)
     end
   end
 
@@ -834,6 +845,7 @@ defmodule Fio.Agents do
         backend: args["backend"],
         options: args["options"] || %{},
         label: args["label"],
+        labels: labels("task", args["parent"]),
         actor: role(caller),
         server: Runtime.server()
       ]
@@ -1209,8 +1221,10 @@ defmodule Fio.Agents do
   defp labels(kind, nil), do: %{@kind_label => kind}
   defp labels(kind, parent), do: %{@kind_label => kind, @parent_label => parent}
 
-  # The throwaway agent of a run is a task. A failed write is logged: the run
-  # has started and must not be reported as failed.
+  # The throwaway agent of a run is a task. It carries kind and parent as
+  # labels while it exists; job records carry no labels, so its jobs keep
+  # them through this row after the agent is gone. A failed write is logged:
+  # the run has started and must not be reported as failed.
   defp record_task_agent(job_id, parent) do
     case GenAgentServer.get_job(job_id, server: Runtime.server()) do
       {:ok, %{"agent" => agent}} when is_binary(agent) -> Meta.put!(agent, "task", parent)
