@@ -18,7 +18,7 @@ defmodule Fio.Agents do
   | fio | gen_agent_server | Note |
   |---|---|---|
   | admin | admin | Everything |
-  | scoped | runner | Until scoped runner access lands upstream (package C), every scoped caller is the same runner principal and sees all runner-created work |
+  | scoped | runner | gen_agent_server now has scoped principals (package C); until fio moves to them, every scoped caller is the same runner principal and sees all runner-created work |
   | runner | none | No agents tools yet: a task reports on itself through Tasks in stage two |
 
   For scoped callers fio applies gen_agent_server's runner projection of jobs
@@ -563,7 +563,13 @@ defmodule Fio.Agents do
   end
 
   defp do_update(name, args, meta?, current, caller) do
-    changes = Map.drop(args, ~w(agent kind parent))
+    # Only the fields this tool declares reach the server.
+    changes =
+      Map.take(
+        args,
+        ~w(persona backend options replace_options runner_access reset_session force)
+      )
+
     server = [server: Runtime.server()]
 
     result =
