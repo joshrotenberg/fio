@@ -33,7 +33,11 @@ defmodule Fio.MCP.PrincipalsTest do
     for {principals, message} <- [
           {%{"Cars" => %{"token" => String.duplicate("c", 20)}}, ~r/invalid principal name/},
           {%{"scoped" => %{"token" => String.duplicate("c", 20)}}, ~r/invalid principal name/},
-          {%{"cars" => %{"token" => "short"}}, ~r/at least 16 bytes/}
+          {%{"cars" => %{"token" => "short"}}, ~r/at least 16 bytes/},
+          {%{
+             :cars => %{"token" => String.duplicate("c", 20)},
+             "cars" => %{"token" => String.duplicate("d", 20)}
+           }, ~r/given twice/}
         ] do
       with_principals(env, principals)
       assert_raise ArgumentError, message, fn -> Tokens.principals() end

@@ -39,25 +39,31 @@ defmodule Fio.MCP.Tokens do
   """
   @spec principals() :: %{String.t() => map()}
   def principals do
-    for {name, config} <- Application.get_env(:fio, Fio.MCP, [])[:principals] || %{},
-        into: %{} do
-      name = to_string(name)
-      config = Map.new(config, fn {k, v} -> {to_string(k), v} end)
+    configured = Application.get_env(:fio, Fio.MCP, [])[:principals] || %{}
+    names = Enum.map(configured, fn {name, _} -> to_string(name) end)
 
-      unless Regex.match?(@principal_re, name) and name not in @reserved do
-        raise ArgumentError, "invalid principal name #{inspect(name)}"
-      end
+    if length(Enum.uniq(names)) != length(names),
+      do: raise(ArgumentError, "a principal name is given twice")
 
-      unless is_binary(config["token"]) and byte_size(config["token"]) >= 16 do
-        raise ArgumentError, "principal #{name}: token must be a string of at least 16 bytes"
-      end
+    Map.new(configured, fn {name, config} -> principal!(to_string(name), config) end)
+  end
 
-      unless is_map(config["scope"] || %{}) do
-        raise ArgumentError, "principal #{name}: scope must be a map"
-      end
+  defp principal!(name, config) do
+    config = Map.new(config, fn {k, v} -> {to_string(k), v} end)
 
-      {name, config}
+    unless Regex.match?(@principal_re, name) and name not in @reserved do
+      raise ArgumentError, "invalid principal name #{inspect(name)}"
     end
+
+    unless is_binary(config["token"]) and byte_size(config["token"]) >= 16 do
+      raise ArgumentError, "principal #{name}: token must be a string of at least 16 bytes"
+    end
+
+    unless is_map(config["scope"] || %{}) do
+      raise ArgumentError, "principal #{name}: scope must be a map"
+    end
+
+    {name, config}
   end
 
   @doc "A principal's scope config (string keys), or nil for an unknown name."

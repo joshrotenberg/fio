@@ -142,4 +142,48 @@ defmodule Fio.AgentsPrincipalsTest do
     %{"job" => %{"id" => b}} = payload!(call_tool("agents_submit", args, access: :scoped))
     assert a != b
   end
+
+  test "the shared scoped token sees a principal's jobs as metadata and cannot delegate from them" do
+    mine = start!(%{"runner_access" => true, "kind" => "task", "parent" => "owner-a"})
+
+    %{"job" => %{"id" => id}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => mine, "prompt" => "slow:1500"}, access: @owner)
+      )
+
+    %{"job" => seen} = payload!(call_tool("agents_job_get", %{"job_id" => id}, access: :scoped))
+    refute Map.has_key?(seen, "prompt")
+
+    assert %{"error" => %{"code" => "invalid_input"}} =
+             payload!(
+               call_tool(
+                 "agents_submit",
+                 %{"agent" => mine, "prompt" => "x", "parent_job" => id},
+                 access: :scoped
+               )
+             )
+  end
+
+  test "a principal cannot delegate from an admin's job on its agent" do
+    mine = start!(%{"runner_access" => true, "kind" => "task", "parent" => "owner-a"})
+
+    %{"job" => %{"id" => admin_job}} =
+      payload!(call_tool("agents_submit", %{"agent" => mine, "prompt" => "slow:1500"}))
+
+    assert %{"error" => %{"code" => "invalid_input"}} =
+             payload!(
+               call_tool(
+                 "agents_submit",
+                 %{"agent" => mine, "prompt" => "x", "parent_job" => admin_job},
+                 access: @owner
+               )
+             )
+  end
+
+  test "the activity record names the principal" do
+    payload!(call_tool("agents_agent_list", %{}, access: @owner))
+
+    {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => 20})
+    assert Enum.any?(events, &(&1["summary"] =~ "agents_agent_list by scoped owner-a"))
+  end
 end

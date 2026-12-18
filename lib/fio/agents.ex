@@ -1036,7 +1036,7 @@ defmodule Fio.Agents do
 
       not GenAgentServer.job_hidden_from_runners?(id, opts) and
         (MapSet.member?(reachable, full["agent"]) or
-           (full["ephemeral"] == true and GenAgentServer.job_created_by(id, opts) == :runner))
+           (full["ephemeral"] == true and shared_runner_job?(id)))
     end)
   end
 
@@ -1107,8 +1107,7 @@ defmodule Fio.Agents do
 
   # Whether a non-admin caller started the job, and so gets its full record:
   # for the shared scoped token, any runner-started job; for a principal, its own.
-  defp own?(id, :runner),
-    do: GenAgentServer.job_created_by(id, server: Runtime.server()) == :runner
+  defp own?(id, :runner), do: shared_runner_job?(id)
 
   defp own?(id, %Scope{name: name}),
     do: GenAgentServer.job_private(id, :principal, server: Runtime.server()) == name
@@ -1145,13 +1144,31 @@ defmodule Fio.Agents do
 
   # A scoped caller may delegate only from a job a scoped caller started, so
   # it cannot attach work to an admin's job or use up its delegation budget.
-  # A named principal's parent_job is checked by gen_agent_server's scope rules.
+  # A named principal likewise only from its own jobs, or a job of its
+  # session agent (which gen_agent_server also sets as parent by itself).
   defp parent_job_allowed?(%{"parent_job" => id}, caller) when is_binary(id) do
-    role(caller) == :admin or scope(caller) != nil or
-      GenAgentServer.job_created_by(id, server: Runtime.server()) == :runner
+    case access(caller) do
+      :admin -> true
+      :runner -> shared_runner_job?(id)
+      %Scope{} = scope -> own?(id, scope) or session_job?(id, scope)
+    end
   end
 
   defp parent_job_allowed?(_args, _caller), do: true
+
+  # Started through the shared scoped token: by a runner, not by a principal.
+  defp shared_runner_job?(id) do
+    opts = [server: Runtime.server()]
+
+    GenAgentServer.job_created_by(id, opts) == :runner and
+      is_nil(GenAgentServer.job_private(id, :principal, opts))
+  end
+
+  defp session_job?(_id, %Scope{session_agent: nil}), do: false
+
+  defp session_job?(id, %Scope{session_agent: agent}) do
+    match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
+  end
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
