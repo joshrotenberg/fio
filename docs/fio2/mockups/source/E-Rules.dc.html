@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fio 2 schedules and rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:100%;min-height:900px;background:#F4F5F7;box-sizing:border-box">
+  <header style="display:flex;align-items:center;gap:10px;padding:14px 28px;border-bottom:1px solid #E1E3E8;background:#FBFBFC;flex-wrap:wrap">
+    <a href="D-Main.dc.html" style="display:flex;align-items:center;gap:10px;color:#16181D"><span style="width:28px;height:28px;border-radius:8px;background:#16181D;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center">f</span><b style="font-size:16px">fio</b></a>
+    <span style="color:#8A90A0">/</span><b style="font-size:15px">Schedules and rules</b>
+    <span style="font-size:13px;color:#5B6170">what it does by itself, and what it asks first</span>
+  </header>
+  <div style="max-width:1180px;margin:0 auto;padding:24px 28px;display:flex;flex-wrap:wrap;gap:20px">
+
+    <section style="flex:1 1 480px;min-width:0;display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:center"><h2 style="margin:0;font-size:17px">Schedules</h2><button style="margin-left:auto;height:36px;padding:0 12px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">+ New schedule</button></div>
+      <div style="font-size:13px;color:#5B6170">You can also just ask in chat: "check the Italian car listings every Sunday".</div>
+      <sc-for list="{{ triggers }}" as="t" hint-placeholder-count="5">
+        <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:center">
+          <button onClick="{{ t.toggle }}" aria-label="Turn schedule on or off" aria-pressed="{{ t.on }}" style="width:44px;height:26px;border-radius:13px;border:0;background:{{ t.track }};padding:3px;display:flex;justify-content:{{ t.knob }};flex:none"><span style="width:20px;height:20px;border-radius:10px;background:#fff"></span></button>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+            <div style="font-size:14px;font-weight:600">{{ t.name }}</div>
+            <div style="font-size:12.5px;color:#5B6170">{{ t.when }} · {{ t.does }}</div>
+          </div>
+          <div style="text-align:right;font-size:12px;color:#5B6170;flex:none"><span style="font-size:11px;padding:1px 7px;border-radius:999px;background:#F4F5F7;border:1px solid #E1E3E8">{{ t.kind }}</span><br>{{ t.next }}</div>
+        </div>
+      </sc-for>
+    </section>
+
+    <section style="flex:1 1 480px;min-width:0;display:flex;flex-direction:column;gap:12px">
+      <h2 style="margin:0;font-size:17px">Act or ask</h2>
+      <div style="font-size:13px;color:#5B6170">For anything that changes something outside fio. Reading is always allowed.</div>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;overflow-x:auto">
+        <div style="min-width:440px">
+          <div style="display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));font-size:12px;font-weight:600;color:#5B6170;padding:10px 14px;border-bottom:1px solid #E1E3E8"><span>Action</span><span>Everywhere</span><span>banco</span><span>adrs</span></div>
+          <sc-for list="{{ rules }}" as="r" hint-placeholder-count="6">
+            <div style="display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));align-items:center;font-size:13px;padding:9px 14px;border-bottom:1px solid #EEF0F3">
+              <span>{{ r.name }}</span>
+              <sc-for list="{{ r.cells }}" as="c" hint-placeholder-count="3">
+                <span><button onClick="{{ c.cycle }}" style="height:30px;min-width:64px;padding:0 10px;border-radius:8px;border:1px solid {{ c.line }};background:{{ c.bg }};color:{{ c.fg }};font-size:12px;font-weight:600">{{ c.label }}</button></span>
+              </sc-for>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+      <div style="font-size:12.5px;color:#5B6170;line-height:1.5">Click a cell to change it. An owner's rule wins over Everywhere. Some rows stay on Ask no matter what: releases, secrets, and changes to CI.</div>
+
+      <h2 style="margin:8px 0 0;font-size:17px">When it speaks first</h2>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:4px 14px;font-size:13px;line-height:1.45">
+        <div style="display:flex;gap:10px;padding:9px 0"><b style="width:92px;flex:none">Digest</b><span style="color:#4A4F5C">Weekdays 8:00 AM, and when you open fio after 4 hours away.</span></div>
+        <div style="display:flex;gap:10px;padding:9px 0;border-top:1px solid #EEF0F3"><b style="width:92px;flex:none">Needs you</b><span style="color:#4A4F5C">Right away, with a notification on your phone.</span></div>
+        <div style="display:flex;gap:10px;padding:9px 0;border-top:1px solid #EEF0F3"><b style="width:92px;flex:none">Check-in</b><span style="color:#4A4F5C">When a plan breaks: a machine sleeps, a task fails twice. In chat only.</span></div>
+        <div style="display:flex;gap:10px;padding:9px 0;border-top:1px solid #EEF0F3"><b style="width:92px;flex:none">Quiet hours</b><span style="color:#4A4F5C">10:00 PM to 7:00 AM. Asks wait for the morning digest.</span></div>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { off: { 5: true }, rules: {} }; }
+  renderVals() {
+    const T = [
+      [1, 'Morning digest', 'Weekdays 8:00 AM', 'one message in Everything', 'time', 'next: Mon 8:00 AM'],
+      [2, 'Watch open PRs', 'Every hour', 'checks CI and reviews across owners', 'interval', 'next: 3:00 PM'],
+      [3, 'After a merge to main', 'When a PR merges', 'starts the next queued task for that owner', 'event', 'last: 1:31 PM'],
+      [4, 'Datalevin chapter', 'Fridays 9:00 AM', 'Codex summarizes the next chapter', 'time', 'next: Fri 9:00 AM'],
+      [5, 'Italian car listings', 'Sundays 10:00 AM', 'reads the week and picks three', 'time', 'paused']
+    ];
+    const off = this.state.off;
+    const style = { Act: ['#EEF7F1', '#1F5B3A', '#B5DCC4'], Ask: ['#FFF6EE', '#8A3D06', '#F1C9A6'], Off: ['#F4F5F7', '#4A4F5C', '#E1E3E8'], '—': ['#fff', '#5B6170', '#E1E3E8'] };
+    const next = { Act: 'Ask', Ask: 'Off', Off: 'Act', '—': 'Act' };
+    const R = [
+      ['Comment on an issue or PR', 'Act', '—', '—'],
+      ['Open a pull request', 'Act', '—', '—'],
+      ['Push to a branch', 'Act', '—', '—'],
+      ['Merge a reviewed PR', 'Ask', 'Act', 'Ask'],
+      ['Start a session on a machine', 'Act', '—', '—'],
+      ['Cut a release', 'Ask', 'Ask', 'Ask'],
+      ['Send email', 'Off', '—', '—']
+    ];
+    return {
+      triggers: T.map(([id, name, when, does, kind, nxt]) => ({ name, when, does, kind, next: nxt, on: !off[id],
+        track: off[id] ? '#C9CDD6' : '#2448C8', knob: off[id] ? 'flex-start' : 'flex-end',
+        toggle: () => this.setState({ off: { ...off, [id]: !off[id] } }) })),
+      rules: R.map(([name, ...vals], i) => ({ name, cells: vals.map((v0, j) => {
+        const k = i + ':' + j, v = this.state.rules[k] ?? v0, s = style[v];
+        return { label: v === '—' ? 'same' : v, bg: s[0], fg: s[1], line: s[2],
+          cycle: () => this.setState({ rules: { ...this.state.rules, [k]: next[v] } }) };
+      }) }))
+    };
+  }
+}
+</script>
+</body>
+</html>
