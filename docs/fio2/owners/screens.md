@@ -21,7 +21,9 @@ Two stacked pull requests.
 | Slice | Branch | State |
 |---|---|---|
 | E1: shell, themes, components | `fio2/e-screens` | #180, merged |
-| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | draft, on main |
+| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | #188, merged |
+
+Status 2026-12-18: Brief E is complete. Nothing in flight. Next: the stage-two screens, as each facility they read lands (swap its fake for the real one in `config :fio, :screen_sources` and delete the fake).
 
 ## Decisions
 
@@ -44,11 +46,11 @@ Two stacked pull requests.
 | 2026-12-18 | A fake Task that arrives in `needs_input` with a question raises an Ask; the seed has a matching Ask for its `needs_input` task | design.md: such a task "shows up in Attention without any other step" (review of E2) |
 | 2026-12-18 | Fake Attention checks and closes an item in one store step | Two decisions on one item must not both succeed (review of E2); the real facility needs the same |
 | 2026-12-18 | Every screen's `handle_info` ends with a catch-all | The shell hook passes Attention and Owners messages through to every screen (review of E2) |
+| 2026-12-18 | The three design.md changes from E2 (record fields, PubSub topic convention, Screens table) are accepted | Leader, after #188 |
 | 2026-12-18 | No sign-in on the screens | Leader's decision: the release binds loopback and Host is checked on every path; sign-in lands before M3 |
 
 ## Open questions
 
-- design.md's Screens table now says Everything reads Conversation, Attention and Tasks, and Needs you reads Attention and Activity (E2 changed it to match the mockup's side pane). The leader should confirm.
 - The owner dot in the navigation should show the derived owner signal from Attention. The fake puts signal words in Owner `state`; the real wiring waits for Attention.
 
 ## Next session needs to know
