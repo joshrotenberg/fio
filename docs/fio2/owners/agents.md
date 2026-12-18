@@ -13,9 +13,9 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | #179, draft |
-| B2: write tools, kind and parent, idempotency | `fio2/b-agents-write` | draft PR, stacked on #179 |
-| B3: `system_doctor`, provider login on the smoke page | | not started |
+| B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | #179, merged |
+| B2: write tools, kind and parent, idempotency, leader reads | `fio2/b-agents-write` | #183 |
+| B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184 |
 | B4: job changes in Activity, restart and lost jobs | | not started |
 
 ## Decisions
@@ -34,6 +34,9 @@
 | 2026-12-18 | `idempotency_key` on `agents_agent_start`, `agents_submit`, `agents_run`, in table `agents_requests`: the first call claims the key, a repeat with the same arguments gets the stored result, other arguments are `conflict`, a failed first call frees the key | Design Conventions |
 | 2026-12-18 | Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`. Admin messages carry the server's reason; scoped messages never do | One code per kind of failure; no backend text to scoped callers |
 | 2026-12-18 | Write access: personas and agent lifecycle admin only; `submit`, `run`, `job_cancel`, `agent_notify`, `agent_message` admin and scoped (gen_agent_server's runner checks apply); `job_changes` admin only | Design access table |
+| 2026-12-18 | Idempotency keys are scoped by access level, the job id is stored as soon as the job starts and repeats re-read the job through the caller's projection; a claim with no result older than 2 minutes is free again, a fresh one answers `unavailable` | Fresh Claude review of B2 |
+| 2026-12-18 | Leader reads (from package D): `agents_persona_list` gives each persona's resolved backend and `available`; `agents_job_get`/`agents_job_wait` return `done`, and a timed-out wait adds a "still running" message; `agents_job_list` entries carry `kind` and `parent` and take a `parent` filter | Package D's leader skill had to explain these |
+| 2026-12-18 | No provider or reviewer choice in the facility: personas are identity, the caller picks one | Design PR 182 and Josh's Policy decisions (PR 186) |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -47,6 +50,7 @@
 | Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
 | A job accepted or settled is on disk before the call returns | The job log writer is asynchronous: an abrupt stop can lose an accepted job or a settled result | Nothing yet; written down. Ask: a synchronous (or acknowledged) write for acceptance and settlement |
 | Labels on agents | None | `agents_meta` table; one-off run agents leave a row behind (small, not pruned yet) |
+| Idempotency on submit, run and agent_start | None | `agents_requests` table, never pruned yet; a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
 | Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
 
@@ -54,6 +58,6 @@
 
 - Read `docs/fio2/README.md`, `design.md` (Agents section and Conventions),
   then Brief B in `briefs.md`.
-- Every PR gets a Codex review on its diff before it is marked ready. The
+- Until Codex is back, every PR gets a fresh Claude reviewer with no shared context, run in its own worktree, before it is marked ready. The
   leader merges. GitHub Actions is blocked by billing, so record local check
   results in the PR body.

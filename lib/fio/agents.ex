@@ -43,10 +43,12 @@ defmodule Fio.Agents do
   alias Fio.Agents.{Meta, Requests, Runtime}
 
   @statuses ~w(queued running completed failed cancelled interrupted lost)
+  @active ~w(queued running)
   # What a scoped caller sees of a job an admin created.
   @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd)
 
   @read [:admin, :scoped]
+  @done %{"type" => "boolean", "description" => "True once the job is settled."}
   @read_only %{"readOnlyHint" => true}
 
   @persona_name %{"type" => "string", "description" => "Persona name."}
@@ -63,8 +65,9 @@ defmodule Fio.Agents do
 
   tool(:persona_list,
     description:
-      "Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). " <>
-        "Each entry is {name, extends, backend, description}.",
+      "Saved personas: reusable agent definitions (a backend plus its options). " <>
+        "Each entry is {name, extends, backend, available, description}; backend is the one " <>
+        "the persona resolves to, and available says whether this node can run it.",
     access: @read,
     annotations: @read_only,
     output: %{
@@ -77,10 +80,11 @@ defmodule Fio.Agents do
             "properties" => %{
               "name" => %{"type" => "string"},
               "extends" => %{"type" => ["string", "null"]},
-              "backend" => %{"type" => ["string", "null"]},
+              "backend" => %{"type" => "string"},
+              "available" => %{"type" => "boolean"},
               "description" => %{"type" => ["string", "null"]}
             },
-            "required" => ["name", "extends", "backend", "description"]
+            "required" => ["name", "extends", "backend", "available", "description"]
           }
         }
       },
@@ -91,12 +95,19 @@ defmodule Fio.Agents do
   @doc "Saved personas, sorted by name."
   @spec persona_list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def persona_list(_args, caller) do
+    all = GenAgentServer.list_personas(read_opts(caller))
+    base = Runtime.base_backend()
+    enabled = Runtime.enabled_backends()
+
     personas =
-      for {name, p} <- Enum.sort(GenAgentServer.list_personas(read_opts(caller))) do
+      for {name, p} <- Enum.sort(all) do
+        backend = persona_backend(all, name, base)
+
         %{
           "name" => name,
           "extends" => p["extends"],
-          "backend" => p["backend"],
+          "backend" => backend,
+          "available" => backend in enabled,
           "description" => p["description"]
         }
       end
@@ -179,12 +190,30 @@ defmodule Fio.Agents do
     end
   end
 
+  # The backend a persona resolves to: its own, else the nearest ancestor's,
+  # else the base layer's.
+  defp persona_backend(all, name, base, seen \\ []) do
+    p = all[name] || %{}
+
+    cond do
+      p["backend"] ->
+        p["backend"]
+
+      p["extends"] && p["extends"] not in seen ->
+        persona_backend(all, p["extends"], base, [name | seen])
+
+      true ->
+        base
+    end
+  end
+
   # ---------------------------------------------------------------- jobs
 
   tool(:job_get,
     description:
       "One job: status (queued, running, completed, failed, cancelled, interrupted, lost), " <>
-        "progress, result and error. Reading never consumes the result. A lost job was " <>
+        "progress, result and error, and done (true once the job is settled). Reading never " <>
+        "consumes the result. A lost job was " <>
         "unsettled when the node restarted and may have changed files: inspect before resubmitting.",
     access: @read,
     annotations: @read_only,
@@ -195,8 +224,8 @@ defmodule Fio.Agents do
     },
     output: %{
       "type" => "object",
-      "properties" => %{"job" => @object},
-      "required" => ["job"]
+      "properties" => %{"job" => @object, "done" => @done, "message" => %{"type" => "string"}},
+      "required" => ["job", "done"]
     }
   )
 
@@ -207,7 +236,8 @@ defmodule Fio.Agents do
   tool(:job_wait,
     description:
       "Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it " <>
-        "either way, in the shape of job_get.",
+        "either way, in the shape of job_get. A job still running at the timeout comes back " <>
+        "with done false and a message saying so; call again to keep waiting.",
     access: @read,
     annotations: @read_only,
     input: %{
@@ -221,8 +251,8 @@ defmodule Fio.Agents do
     },
     output: %{
       "type" => "object",
-      "properties" => %{"job" => @object},
-      "required" => ["job"]
+      "properties" => %{"job" => @object, "done" => @done, "message" => %{"type" => "string"}},
+      "required" => ["job", "done"]
     }
   )
 
@@ -232,12 +262,18 @@ defmodule Fio.Agents do
     do: read_job(id, int(args, "wait_seconds", 60), args, caller)
 
   tool(:job_list,
-    description: "Recent jobs, newest first, as brief entries. Filter by agent and status.",
+    description:
+      "Recent jobs, newest first, as brief entries. Filter by agent, status and parent. " <>
+        "Each entry carries the kind and parent of its agent, so jobs group by who started them.",
     access: @read,
     annotations: @read_only,
     input: %{
       "agent" => @agent_name,
       "status" => %{"type" => "string", "enum" => @statuses},
+      "parent" => %{
+        "type" => "string",
+        "description" => "Only jobs of agents started with this parent."
+      },
       "limit" => %{
         "type" => "integer",
         "minimum" => 1,
@@ -259,7 +295,7 @@ defmodule Fio.Agents do
     role = role(caller)
     limit = int(args, "limit", 20)
     # A scoped caller's list is filtered after the read, so read the most.
-    read_limit = if role == :runner, do: 200, else: limit
+    read_limit = if role == :runner or args["parent"], do: 200, else: limit
 
     opts = [
       agent: args["agent"],
@@ -271,16 +307,18 @@ defmodule Fio.Agents do
     jobs =
       case Map.get(args, "view", "full") do
         "summary" ->
-          opts |> GenAgentServer.list_job_summaries(role) |> visible(role) |> Enum.take(limit)
+          opts |> GenAgentServer.list_job_summaries(role) |> visible(role)
 
         "full" ->
           opts
           |> Keyword.put(:actor, role)
           |> GenAgentServer.list_jobs()
           |> visible(role)
-          |> Enum.take(limit)
-          |> Enum.map(&list_entry(&1, role))
       end
+      |> with_job_meta()
+      |> filter_parent(args["parent"])
+      |> Enum.take(limit)
+      |> Enum.map(&list_entry(&1, role, args))
 
     {:ok, %{"jobs" => jobs}}
   end
@@ -341,7 +379,8 @@ defmodule Fio.Agents do
   @options %{
     "type" => "object",
     "description" =>
-      "The backend's own options (see options_reference in gen_agent_server); null unsets."
+      "The backend's own options, checked by the backend before anything is saved " <>
+        "(agents_persona_get shows a persona's). In agent_update, null unsets one."
   }
   @idempotency_key %{
     "type" => "string",
@@ -453,7 +492,7 @@ defmodule Fio.Agents do
   @doc "Starts a named agent and records its kind and parent."
   @spec agent_start(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_start(%{"agent" => name} = args, caller) do
-    Requests.once(args["idempotency_key"], "agent_start", args, fn ->
+    start = fn ->
       kind = Map.get(args, "kind", "owner")
       parent = args["parent"]
 
@@ -473,7 +512,9 @@ defmodule Fio.Agents do
         :ok = Meta.put!(agent, kind, parent)
         %{"agent" => agent, "kind" => kind, "parent" => parent}
       end)
-    end)
+    end
+
+    Requests.once(args["idempotency_key"], caller, "agent_start", args, start, &{:ok, &1})
   end
 
   tool(:agent_update,
@@ -507,28 +548,35 @@ defmodule Fio.Agents do
   @doc "Updates an agent."
   @spec agent_update(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def agent_update(%{"agent" => name} = args, caller) do
+    meta? = Map.has_key?(args, "kind") or Map.has_key?(args, "parent")
+    current = Meta.for_agents([name])[name]
+
+    if meta? and current == nil and not Map.has_key?(args, "kind") do
+      {:error, :invalid_input, "agent #{inspect(name)} has no kind yet; set kind too"}
+    else
+      do_update(name, args, meta?, current || %{}, caller)
+    end
+  end
+
+  defp do_update(name, args, meta?, current, caller) do
     changes = Map.drop(args, ~w(agent kind parent))
     server = [server: Runtime.server()]
 
     result =
-      if changes == %{} and (Map.has_key?(args, "kind") or Map.has_key?(args, "parent")),
+      if changes == %{} and meta?,
         do: GenAgentServer.get_agent(name, server),
         else: GenAgentServer.update_agent(name, changes, server)
 
-    reply(result, caller, fn agent ->
-      if Map.has_key?(args, "kind") or Map.has_key?(args, "parent") do
-        current = Meta.for_agents([name])[name] || %{"kind" => "owner", "parent" => nil}
-
-        :ok =
-          Meta.put!(
-            name,
-            Map.get(args, "kind", current["kind"]),
-            Map.get(args, "parent", current["parent"])
-          )
-      end
-
-      %{"agent" => agent}
+    reply(result, caller, fn _ ->
+      if meta?, do: put_meta!(name, args, current)
+      {:ok, agent} = GenAgentServer.get_agent(name, server)
+      %{"agent" => agent |> List.wrap() |> with_meta() |> hd()}
     end)
+  end
+
+  defp put_meta!(name, args, current) do
+    kind = Map.get(args, "kind", current["kind"])
+    :ok = Meta.put!(name, kind, Map.get(args, "parent", current["parent"]))
   end
 
   tool(:agent_stop,
@@ -628,14 +676,23 @@ defmodule Fio.Agents do
   @doc "Submits a prompt to a named agent."
   @spec submit(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def submit(%{"agent" => name, "prompt" => prompt} = args, caller) do
-    Requests.once(args["idempotency_key"], "submit", args, fn ->
+    start = fn ->
       opts = [label: args["label"], actor: role(caller), server: Runtime.server()]
 
       case GenAgentServer.submit(name, prompt, opts) do
-        {:ok, id} -> read_job(id, int(args, "wait_seconds", 0), %{}, caller)
+        {:ok, id} -> {:ok, %{"job_id" => id}}
         error -> error(error, caller)
       end
-    end)
+    end
+
+    Requests.once(
+      args["idempotency_key"],
+      caller,
+      "submit",
+      args,
+      start,
+      &started(&1, args, 0, caller)
+    )
   end
 
   tool(:run,
@@ -653,7 +710,10 @@ defmodule Fio.Agents do
           "description" => "The complete task. The agent has no other context."
         },
         "persona" => @persona_name,
-        "backend" => %{"type" => "string"},
+        "backend" => %{
+          "type" => "string",
+          "description" => "Override the persona's backend. Admin only."
+        },
         "options" => @options,
         "wait_seconds" => @wait,
         "label" => %{"type" => "string"},
@@ -668,7 +728,7 @@ defmodule Fio.Agents do
   @doc "Runs a one-off task."
   @spec run(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def run(%{"prompt" => prompt} = args, caller) do
-    Requests.once(args["idempotency_key"], "run", args, fn ->
+    start = fn ->
       opts = [
         persona: args["persona"],
         backend: args["backend"],
@@ -681,12 +741,32 @@ defmodule Fio.Agents do
       case GenAgentServer.run(prompt, opts) do
         {:ok, id} ->
           record_task_agent(id, args["parent"])
-          read_job(id, int(args, "wait_seconds", 120), %{}, caller)
+          {:ok, %{"job_id" => id}}
 
         error ->
           error(error, caller)
       end
-    end)
+    end
+
+    Requests.once(
+      args["idempotency_key"],
+      caller,
+      "run",
+      args,
+      start,
+      &started(&1, args, 120, caller)
+    )
+  end
+
+  # The job a submit or run started, read through the caller's access. Once
+  # the job exists the call succeeds: if it cannot be read right now (the
+  # scheduler is restarting) the reply still names it, so a retry with the
+  # same idempotency_key does not start another.
+  defp started(%{"job_id" => id}, args, default_wait, caller) do
+    case read_job(id, int(args, "wait_seconds", default_wait), %{}, caller) do
+      {:ok, _} = ok -> ok
+      _ -> {:ok, %{"job" => %{"id" => id}}}
+    end
   end
 
   tool(:job_cancel,
@@ -703,8 +783,14 @@ defmodule Fio.Agents do
   @doc "Cancels a job."
   @spec job_cancel(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def job_cancel(%{"job_id" => id}, caller) do
-    result = GenAgentServer.cancel(id, actor: role(caller), server: Runtime.server())
-    reply(result, caller, &%{"job" => project(&1, role(caller))})
+    role = role(caller)
+
+    if visible?(id, role) do
+      result = GenAgentServer.cancel(id, actor: role, server: Runtime.server())
+      reply(result, caller, &%{"job" => project(&1, role)})
+    else
+      error({:error, {:unknown_job, id}}, caller)
+    end
   end
 
   tool(:job_changes,
@@ -761,13 +847,28 @@ defmodule Fio.Agents do
     result = if visible?(id, role), do: result, else: {:error, {:unknown_job, id}}
 
     case result do
-      {:ok, job} -> {:ok, %{"job" => job |> project(role) |> GenAgentServer.JobView.apply(view)}}
-      error -> error(error, caller)
+      {:ok, job} ->
+        job = project(job, role)
+        {:ok, settled(job["status"], GenAgentServer.JobView.apply(job, view), seconds)}
+
+      error ->
+        error(error, caller)
     end
   catch
     # The job scheduler restarted while we waited.
     :exit, _ -> {:error, :unavailable, "the job scheduler is restarting; try again"}
   end
+
+  defp settled(status, job, seconds) when status in @active do
+    reply = %{"job" => job, "done" => false}
+
+    if seconds > 0,
+      do:
+        Map.put(reply, "message", "still #{status} after #{seconds}s; call agents_job_wait again"),
+      else: reply
+  end
+
+  defp settled(_status, job, _seconds), do: %{"job" => job, "done" => true}
 
   # Which jobs a scoped caller may see. gen_agent_server hides only the jobs
   # of task agents from runners, so fio adds: the job ran on an agent the
@@ -835,16 +936,30 @@ defmodule Fio.Agents do
   end
 
   # Ported from GenAgentServer.MCP.Helpers.list_entry/2 and brief/1.
-  defp list_entry(job, role) do
+  defp list_entry(job, _role, %{"view" => "summary"}), do: job
+
+  defp list_entry(job, role, _args) do
+    meta = Map.take(job, ~w(kind parent))
+
     if role == :runner and
          GenAgentServer.job_created_by(job["id"], server: Runtime.server()) != :runner do
-      Map.take(job, @runner_visible)
+      job |> Map.take(@runner_visible) |> Map.merge(meta)
     else
       job
       |> Map.take(~w(id agent status label prompt submitted_at finished_at progress))
       |> Map.update("progress", nil, &(&1 && Map.take(&1, ~w(events tool_calls last_activity))))
+      |> Map.merge(meta)
     end
   end
+
+  # Each job gets its agent's kind and parent.
+  defp with_job_meta(jobs) do
+    meta = jobs |> Enum.map(& &1["agent"]) |> Enum.filter(&is_binary/1) |> Meta.for_agents()
+    Enum.map(jobs, &Map.merge(&1, meta[&1["agent"]] || %{"kind" => nil, "parent" => nil}))
+  end
+
+  defp filter_parent(jobs, nil), do: jobs
+  defp filter_parent(jobs, parent), do: Enum.filter(jobs, &(&1["parent"] == parent))
 
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
@@ -889,38 +1004,47 @@ defmodule Fio.Agents do
   @conflict ~w(already_exists persona_in_use persona_cycle invalid_descendant)a
   @invalid_options ~w(invalid_option unknown_option reserved_option redacted_option_without_value
                       runner_forbidden_options runner_options_without_schema invalid_options
-                      backend_error invalid_name invalid_extends persona_chain_too_deep)a
+                      backend_error invalid_name invalid_extends persona_chain_too_deep
+                      hooks_unavailable hooks_unsupported_backend)a
+  @invalid_options_atoms ~w(hooks_require_runner_access hooks_with_settings hooks_with_bare)a
   @limit ~w(max_agents max_ephemeral queue_full inbox_full)a
   @not_delivered ~w(delivery_failed hooks_not_enabled message_agent_not_running)a
+
+  # An error the server found in a runner's options arrives wrapped; the code
+  # is the same, and scoped callers still get no detail.
+  defp error({:error, {:server_error, inner}}, caller) do
+    case error({:error, inner}, caller) do
+      {:error, :internal, _} ->
+        {:error, :invalid_options, "invalid options" <> detail(inner, caller)}
+
+      mapped ->
+        mapped
+    end
+  end
 
   defp error({:error, {:admin_only, tool}}, _caller),
     do: {:error, :forbidden, "#{tool} needs admin access"}
 
-  defp error({:error, {tag, name} = reason}, caller) when tag in @not_found,
-    do:
-      {:error, :not_found,
-       "#{noun(tag)} #{inspect(name)} not found" <> detail(reason, caller, false)}
+  defp error({:error, {:message_too_large, _}}, _caller),
+    do: {:error, :invalid_input, "text is longer than 4096 bytes"}
 
-  defp error({:error, {tag, _} = reason}, caller) when tag in @conflict,
-    do: {:error, :conflict, "#{tag}" <> detail(reason, caller)}
+  defp error({:error, {:invalid_message, field}}, _caller),
+    do: {:error, :invalid_input, "invalid #{field}"}
 
-  defp error({:error, reason}, caller)
-       when is_tuple(reason) and tuple_size(reason) > 0 and elem(reason, 0) in @invalid_options,
-       do: {:error, :invalid_options, "#{elem(reason, 0)}" <> detail(reason, caller)}
+  defp error({:error, reason}, caller) when is_tuple(reason) and tuple_size(reason) >= 2,
+    do: tagged(elem(reason, 0), reason, caller)
 
-  defp error({:error, reason}, caller)
-       when is_tuple(reason) and tuple_size(reason) > 0 and elem(reason, 0) in @limit,
-       do: {:error, :limit_reached, "#{elem(reason, 0)}" <> detail(reason, caller)}
+  defp error({:error, :busy}, _caller),
+    do: {:error, :conflict, "the agent is busy with a turn; pass force to interrupt it"}
 
-  defp error({:error, reason}, caller)
-       when is_tuple(reason) and tuple_size(reason) > 0 and elem(reason, 0) in @not_delivered,
-       do: {:error, :not_delivered, "#{elem(reason, 0)}" <> detail(reason, caller)}
+  defp error({:error, reason}, caller) when reason in @invalid_options_atoms,
+    do: {:error, :invalid_options, "#{reason}" <> detail(reason, caller)}
+
+  defp error({:error, :options_must_be_an_object}, _caller),
+    do: {:error, :invalid_input, "options must be an object"}
 
   defp error({:error, :not_alive}, _caller),
     do: {:error, :not_delivered, "the agent is not running"}
-
-  defp error({:error, {:message_too_large, _}}, _caller),
-    do: {:error, :invalid_input, "text is longer than 4096 bytes"}
 
   defp error({:error, :runner_persona_required}, _caller),
     do: {:error, :invalid_options, "scoped callers must name a persona"}
@@ -935,9 +1059,8 @@ defmodule Fio.Agents do
     do: {:error, :invalid_input, "limit is out of range"}
 
   defp error({:error, reason}, caller)
-       when reason in [:manager_unavailable, :server_unavailable] or
-              (is_tuple(reason) and elem(reason, 0) == :backend_start_failed),
-       do: {:error, :unavailable, "the agent could not be started" <> detail(reason, caller)}
+       when reason in [:manager_unavailable, :server_unavailable],
+       do: {:error, :unavailable, "the agent runner is unavailable" <> detail(reason, caller)}
 
   defp error({:error, %GenAgent.Backend.Error{} = e}, caller),
     do: {:error, :unavailable, "backend error #{e.kind}" <> detail(e.message, caller)}
@@ -945,14 +1068,32 @@ defmodule Fio.Agents do
   defp error({:error, reason}, caller),
     do: {:error, :internal, "request failed" <> detail(reason, caller)}
 
-  # Admins see the server's reason; scoped callers never see more than the code.
-  defp detail(reason, caller, always? \\ true)
-  defp detail(_reason, _caller, false), do: ""
+  defp tagged(tag, reason, _caller) when tag in @not_found,
+    do: {:error, :not_found, "#{noun(tag)} #{inspect(elem(reason, 1))} not found"}
 
-  defp detail(reason, %{"access" => "admin"}, true),
+  defp tagged(tag, reason, caller) when tag in @conflict,
+    do: {:error, :conflict, "#{tag}" <> detail(reason, caller)}
+
+  defp tagged(tag, reason, caller) when tag in @invalid_options,
+    do: {:error, :invalid_options, "#{tag}" <> detail(reason, caller)}
+
+  defp tagged(tag, reason, caller) when tag in @limit,
+    do: {:error, :limit_reached, "#{tag}" <> detail(reason, caller)}
+
+  defp tagged(tag, reason, caller) when tag in @not_delivered,
+    do: {:error, :not_delivered, "#{tag}" <> detail(reason, caller)}
+
+  defp tagged(:backend_start_failed, reason, caller),
+    do: {:error, :unavailable, "the agent could not be started" <> detail(reason, caller)}
+
+  defp tagged(_tag, reason, caller),
+    do: {:error, :internal, "request failed" <> detail(reason, caller)}
+
+  # Admins see the server's reason; scoped callers never see more than the code.
+  defp detail(reason, %{"access" => "admin"}),
     do: ": " <> inspect(reason, limit: 20, printable_limit: 500)
 
-  defp detail(_reason, _caller, true), do: ""
+  defp detail(_reason, _caller), do: ""
 
   defp noun(tag), do: tag |> Atom.to_string() |> String.replace_prefix("unknown_", "")
 end

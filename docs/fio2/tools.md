@@ -18,13 +18,13 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_agent_update`](#agents_agent_update) | admin | Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. kind and parent update fio's record only. |
 | [`agents_job_cancel`](#agents_job_cancel) | admin, scoped | Cancel a queued job or interrupt a running one. |
 | [`agents_job_changes`](#agents_job_changes) | admin | Follow jobs without rescanning: without a cursor, a snapshot of active jobs and a cursor; with one, the changes after it ({id, status}), has_more and the next cursor. resync_required comes with a fresh snapshot when the reader fell behind. |
-| [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
-| [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent and status. |
-| [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. |
+| [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
+| [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent, status and parent. Each entry carries the kind and parent of its agent, so jobs group by who started them. |
+| [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. A job still running at the timeout comes back with done false and a message saying so; call again to keep waiting. |
 | [`agents_monitor`](#agents_monitor) | admin, scoped | Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health. |
 | [`agents_persona_delete`](#agents_persona_delete) | admin | Delete a persona that no agent uses and no persona extends. |
 | [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
-| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
+| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend plus its options). Each entry is {name, extends, backend, available, description}; backend is the one the persona resolves to, and available says whether this node can run it. |
 | [`agents_persona_put`](#agents_persona_put) | admin | Create or replace a persona. The backend validates the options before anything is saved. Running agents pick up a change with agent_update. |
 | [`agents_run`](#agents_run) | admin, scoped | Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options. |
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
@@ -201,7 +201,7 @@ Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_d
 
 ### agents_persona_list
 
-Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}.
+Saved personas: reusable agent definitions (a backend plus its options). Each entry is {name, extends, backend, available, description}; backend is the one the persona resolves to, and available says whether this node can run it.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.persona_list/2`
@@ -227,11 +227,11 @@ Output:
     "personas": {
       "items": {
         "properties": {
+          "available": {
+            "type": "boolean"
+          },
           "backend": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "description": {
             "type": [
@@ -253,6 +253,7 @@ Output:
           "name",
           "extends",
           "backend",
+          "available",
           "description"
         ],
         "type": "object"
@@ -404,7 +405,7 @@ Output:
 
 ### agents_job_get
 
-One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting.
+One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_get/2`
@@ -440,8 +441,15 @@ Output:
 ```json
 {
   "properties": {
+    "done": {
+      "description": "True once the job is settled.",
+      "type": "boolean"
+    },
     "job": {
       "type": "object"
+    },
+    "message": {
+      "type": "string"
     },
     "ok": {
       "const": true
@@ -449,7 +457,8 @@ Output:
   },
   "required": [
     "ok",
-    "job"
+    "job",
+    "done"
   ],
   "type": "object"
 }
@@ -457,7 +466,7 @@ Output:
 
 ### agents_job_wait
 
-Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get.
+Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. A job still running at the timeout comes back with done false and a message saying so; call again to keep waiting.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_wait/2`
@@ -498,8 +507,15 @@ Output:
 ```json
 {
   "properties": {
+    "done": {
+      "description": "True once the job is settled.",
+      "type": "boolean"
+    },
     "job": {
       "type": "object"
+    },
+    "message": {
+      "type": "string"
     },
     "ok": {
       "const": true
@@ -507,7 +523,8 @@ Output:
   },
   "required": [
     "ok",
-    "job"
+    "job",
+    "done"
   ],
   "type": "object"
 }
@@ -515,7 +532,7 @@ Output:
 
 ### agents_job_list
 
-Recent jobs, newest first, as brief entries. Filter by agent and status.
+Recent jobs, newest first, as brief entries. Filter by agent, status and parent. Each entry carries the kind and parent of its agent, so jobs group by who started them.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_list/2`
@@ -535,6 +552,10 @@ Input:
       "maximum": 200,
       "minimum": 1,
       "type": "integer"
+    },
+    "parent": {
+      "description": "Only jobs of agents started with this parent.",
+      "type": "string"
     },
     "status": {
       "enum": [
@@ -692,7 +713,7 @@ Input:
       "type": "string"
     },
     "options": {
-      "description": "The backend's own options (see options_reference in gen_agent_server); null unsets.",
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
       "type": "object"
     },
     "persona": {
@@ -808,7 +829,7 @@ Input:
       "type": "string"
     },
     "options": {
-      "description": "The backend's own options (see options_reference in gen_agent_server); null unsets.",
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
       "type": "object"
     },
     "parent": {
@@ -903,7 +924,7 @@ Input:
       "type": "string"
     },
     "options": {
-      "description": "The backend's own options (see options_reference in gen_agent_server); null unsets.",
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
       "type": "object"
     },
     "parent": {
@@ -1175,6 +1196,7 @@ Input:
 {
   "properties": {
     "backend": {
+      "description": "Override the persona's backend. Admin only.",
       "type": "string"
     },
     "idempotency_key": {
@@ -1185,7 +1207,7 @@ Input:
       "type": "string"
     },
     "options": {
-      "description": "The backend's own options (see options_reference in gen_agent_server); null unsets.",
+      "description": "The backend's own options, checked by the backend before anything is saved (agents_persona_get shows a persona's). In agent_update, null unsets one.",
       "type": "object"
     },
     "parent": {
