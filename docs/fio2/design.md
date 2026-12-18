@@ -266,6 +266,15 @@ At the end of M1, on your laptop, before any Sprite is involved. From then on th
 
 The second handover is M4, when fio’s own leader replaces the outside session.
 
+## Later (not scheduled)
+
+Ideas from Josh (2026-12-18) that the facility and backend shapes must not rule out. None of them is in a package yet.
+
+| Idea | What it means for the design now |
+| --- | --- |
+| REST API backends (OpenAI, Anthropic) for tasks, maybe owners | A persona names a backend, not only a command line tool. Nothing assumes a session has a working directory, a checkout or a CLI login. The leader may stay CLI only |
+| Model facilities, such as [TypeSafe's Jev](https://typesafe.ai/blog/jev-1-16) for in-software decisions | A facility may wrap an outside model as tools that any session can call when useful, within a spend budget per caller. Budgets and spend go through System, so such a facility needs no special path. This is an external facility, so it waits until the "nothing external" rule is lifted |
+
 ## Open questions
 
 | Question | Status |
