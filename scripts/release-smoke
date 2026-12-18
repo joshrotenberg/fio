@@ -31,7 +31,8 @@ boot() {
   fail "node did not start"
 }
 
-# A clean boot logs no errors (a fresh database once logged "database is locked").
+# A clean run logs no errors (a fresh database once logged "database is
+# locked"). Checked after the node stops, so late lines are included.
 clean_log() {
   if grep -q '\[error\]' "$work/log"; then grep '\[error\]' "$work/log" >&2; fail "boot logged errors"; fi
 }
@@ -45,7 +46,6 @@ mcp() {
 }
 
 boot
-clean_log
 curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
 for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
   curl -fs -o /dev/null "$base$js" || fail "$js not served"
@@ -60,9 +60,12 @@ secret=$(cat "$FIO_DATA_DIR/secret_key_base")
 curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/" | grep -q 403 || fail "unlisted Host was not refused"
 
 stop
-boot
 clean_log
+boot
 [ "$(cat "$FIO_DATA_DIR/secret_key_base")" = "$secret" ] || fail "signing secret changed on restart"
 mcp "$token" activity_tail | grep -q 'nodes_self by admin: ok' || fail "token or activity lost on restart"
+
+stop
+clean_log
 
 echo "release smoke: ok"

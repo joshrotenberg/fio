@@ -17,6 +17,7 @@ defmodule Fio.RepoTest do
     assert :ok = Fio.Repo.prepare!(database: path, journal_mode: :delete)
     refute File.exists?(path)
     assert :ok = Fio.Repo.prepare!(database: ":memory:", journal_mode: :wal)
+    assert :ok = Fio.Repo.prepare!(database: :memory, journal_mode: :wal)
   end
 
   defp journal_mode(path) do
