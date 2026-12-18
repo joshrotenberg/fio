@@ -175,3 +175,7 @@ scripts/release-smoke
   no provider calls.
 - Tool names and record shapes change in `docs/fio2/design.md` first.
 - Owner sessions keep notes in `docs/fio2/owners/<name>.md`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
