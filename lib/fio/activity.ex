@@ -7,7 +7,12 @@ defmodule Fio.Activity do
 
   Every write in fio appends here, and every append is broadcast on
   `Fio.PubSub` (topic `topic/0`) as `{:activity, event}`, so screens follow
-  it and never poll. Every MCP tool call appends one `tool_call` event (see
+  it and never poll. Call `append/1` after the work it describes has
+  committed, not inside a transaction: the broadcast goes out at once and a
+  rollback cannot take it back. Readers that keep a bounded view should
+  treat a broadcast as "something changed" and re-read in `seq` order, as
+  `FioWeb.ActivityLive` does, since broadcasts from concurrent appends can
+  arrive out of order. Every MCP tool call appends one `tool_call` event (see
   `Fio.Facility.Call`). Package A ships `append/1` and `activity_tail`;
   `activity_changes` and `activity_now` come with stage two.
   """

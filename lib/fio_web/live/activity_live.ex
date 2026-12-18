@@ -21,12 +21,17 @@ defmodule FioWeb.ActivityLive do
      |> stream(:events, Enum.reverse(events), limit: @limit)}
   end
 
+  # A broadcast means "something changed": re-read the tail in seq order, so
+  # out-of-order broadcasts from concurrent appends cannot reorder or evict
+  # rows.
   @impl true
-  def handle_info({:activity, event}, socket) do
+  def handle_info({:activity, _event}, socket) do
+    {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => @limit})
+
     {:noreply,
      socket
-     |> update(:count, &(&1 + 1))
-     |> stream_insert(:events, event, at: 0, limit: @limit)}
+     |> assign(count: length(events))
+     |> stream(:events, Enum.reverse(events), reset: true, limit: @limit)}
   end
 
   @impl true

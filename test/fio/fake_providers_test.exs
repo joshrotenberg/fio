@@ -5,6 +5,7 @@ defmodule Fio.FakeProvidersTest do
 
   setup do
     FakeProviders.reset()
+    on_exit(&FakeProviders.reset/0)
     :ok
   end
 

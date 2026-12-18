@@ -15,6 +15,10 @@ config :fio,
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint
+# SQLite in WAL mode with a full sync on commit, so an event or record that a
+# call reported is still there after a power loss, not only after a restart.
+config :fio, Fio.Repo, journal_mode: :wal, synchronous: :full
+
 config :fio, FioWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,

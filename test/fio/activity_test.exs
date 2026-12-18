@@ -40,10 +40,19 @@ defmodule Fio.ActivityTest do
     refute_receive {:activity, _}, 50
   end
 
-  test "a failed or refused call is recorded with its code" do
+  test "failed, forbidden and invalid calls are each recorded once with their code" do
     :ok = Activity.subscribe()
+
     call_tool("sample_find", %{"id" => "1"})
     assert_receive {:activity, %{"summary" => "sample_find by admin: not_found"}}
+
+    call_tool("activity_tail", %{}, access: :runner)
+    assert_receive {:activity, %{"summary" => "activity_tail by runner: forbidden"}}
+
+    call_tool("activity_tail", %{"limit" => 0})
+    assert_receive {:activity, %{"summary" => "activity_tail by admin: invalid_input"}}
+
+    refute_receive {:activity, _}, 50
   end
 
   test "activity_tail returns the latest events oldest first, filtered by facility" do

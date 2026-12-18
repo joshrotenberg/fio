@@ -16,16 +16,17 @@ defmodule Fio.FakeProviders do
   The stand-ins share one log, so tests that assert on calls must not be async.
   """
 
-  @bin Path.expand("fake_providers/bin", __DIR__)
-
-  @doc "Puts the stand-ins first on PATH and starts an empty log."
+  @doc "Checks that config/test.exs put the stand-ins first on PATH, and starts an empty log."
   @spec install!() :: :ok
   def install! do
-    dir = Path.join(System.tmp_dir!(), "fio-fake-providers-#{System.os_time()}")
-    File.mkdir_p!(dir)
-    System.put_env("FIO_FAKE_PROVIDER_DIR", dir)
-    System.put_env("FIO_FAKE_PROVIDER_LOG", Path.join(dir, "calls.log"))
-    System.put_env("PATH", @bin <> ":" <> System.get_env("PATH", ""))
+    for program <- ["claude", "codex"] do
+      path = System.find_executable(program) || ""
+
+      unless String.ends_with?(path, "test/support/fake_providers/bin/#{program}") do
+        raise "#{program} resolves to #{inspect(path)}, not the test stand-in; see config/test.exs"
+      end
+    end
+
     reset()
   end
 
