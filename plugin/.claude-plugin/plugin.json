@@ -1,0 +1,8 @@
+{
+  "name": "fio",
+  "version": "0.1.0",
+  "description": "Make this session the leader of a fio node: reach the node's tools over MCP and learn how to delegate work to its agents.",
+  "author": {"name": "Josh Rotenberg"},
+  "repository": "https://github.com/joshrotenberg/fio",
+  "keywords": ["fio", "agents", "leader", "delegation", "mcp"]
+}
