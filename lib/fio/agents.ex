@@ -630,23 +630,28 @@ defmodule Fio.Agents do
     if Map.has_key?(args, key), do: Map.put(changes, label, args[key]), else: changes
   end
 
+  # Labels first, only the keys asked for (as do_update): a bad parent or a
+  # gone agent stops it before fio's row changes. The row then keeps kind and
+  # parent for the agent's jobs after the run.
   defp update_run_agent(name, args, current, caller) do
-    kind = Map.get(args, "kind", current["kind"])
-    parent = Map.get(args, "parent", current["parent"])
-    :ok = Meta.put!(name, kind, parent)
+    labels = label_changes(args, %{"labels" => %{@kind_label => current["kind"]}})
 
-    # Its live labels too, so reads and label filters agree while it runs.
-    # The agent may already be gone; the row is what lasts.
-    _ =
-      GenAgentServer.update_agent(
-        name,
-        %{"labels" => %{@kind_label => kind, @parent_label => parent}},
-        server: Runtime.server()
-      )
+    case GenAgentServer.update_agent(name, %{"labels" => labels}, server: Runtime.server()) do
+      result when result == :ok or elem(result, 0) == :ok ->
+        :ok =
+          Meta.put!(
+            name,
+            Map.get(args, "kind", current["kind"]),
+            Map.get(args, "parent", current["parent"])
+          )
 
-    case read_agent(name) do
-      nil -> error({:error, {:unknown_agent, name}}, caller)
-      agent -> {:ok, %{"agent" => agent}}
+        case read_agent(name) do
+          nil -> error({:error, {:unknown_agent, name}}, caller)
+          agent -> {:ok, %{"agent" => agent}}
+        end
+
+      error ->
+        error(error, caller)
     end
   end
 

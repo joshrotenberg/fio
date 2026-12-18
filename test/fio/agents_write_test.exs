@@ -130,6 +130,50 @@ defmodule Fio.AgentsWriteTest do
       assert [%{"id" => ^id, "kind" => "task", "parent" => "p2"}] = jobs
     end
 
+    test "a bad parent on a run, or on a run agent's update, changes nothing" do
+      rows = Fio.Repo.aggregate(Meta, :count)
+      long = String.duplicate("x", 300)
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(
+                 call_tool("agents_run", %{
+                   "persona" => "claude-builder",
+                   "prompt" => "x",
+                   "parent" => long
+                 })
+               )
+
+      assert Fio.Repo.aggregate(Meta, :count) == rows
+
+      %{"job" => %{"id" => id, "agent" => agent}} =
+        payload!(
+          call_tool("agents_run", %{
+            "persona" => "claude-builder",
+            "prompt" => "slow:1000",
+            "parent" => "p1"
+          })
+        )
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(call_tool("agents_agent_update", %{"agent" => agent, "parent" => long}))
+
+      assert %{^agent => %{"parent" => "p1"}} = Meta.for_agents([agent])
+
+      # Once the run is over its agent is gone: not_found, row unchanged.
+      payload!(call_tool("agents_job_wait", %{"job_id" => id, "wait_seconds" => 10}))
+
+      assert %{"error" => %{"code" => "not_found"}} =
+               payload!(
+                 call_tool("agents_agent_update", %{
+                   "agent" => agent,
+                   "kind" => "task",
+                   "parent" => "p3"
+                 })
+               )
+
+      assert %{^agent => %{"parent" => "p1"}} = Meta.for_agents([agent])
+    end
+
     test "a parent that cannot be a label is invalid_input" do
       assert %{"error" => %{"code" => "invalid_input"}} =
                payload!(
