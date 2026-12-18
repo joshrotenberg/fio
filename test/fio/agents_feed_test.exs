@@ -89,11 +89,8 @@ defmodule Fio.AgentsFeedTest do
     # The node going down: the agent server stops with the job running,
     # then starts again from its files.
     :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
-    # Agent processes live under gen_agent's own supervisor, outside the
-    # server's tree, and would outlive it in this VM. A node restart ends the
-    # VM, so end them too.
-    for {agent, _pid} <- GenAgent.list(), do: GenAgent.stop(agent)
-    wait_until(fn -> GenAgent.whereis(name) == nil end)
+    # Agents stop with the server (gen_agent_server 200).
+    assert GenAgent.whereis(name) == nil
     {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
 
     wait_until(fn ->
