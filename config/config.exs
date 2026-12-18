@@ -11,8 +11,40 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes, Fio.Activity],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents],
   generators: [timestamp_type: :utc_datetime]
+
+# The agent runner (gen_agent_server). Personas live here, not in code;
+# saved state wins over these seeds, so a persona changed with
+# agents_persona_put keeps its change across restarts. Options are the
+# backend's own (see options_reference in gen_agent_server).
+config :fio, Fio.Agents,
+  base: %{"backend" => "claude"},
+  max_concurrent: 4,
+  personas: %{
+    "claude-builder" => %{
+      "backend" => "claude",
+      "description" =>
+        "Claude, writes code: edits files and runs commands in its working directory.",
+      "options" => %{"permission_mode" => "accept_edits"}
+    },
+    "codex-builder" => %{
+      "backend" => "codex",
+      "description" =>
+        "Codex, writes code: edits files and runs commands in its working directory.",
+      "options" => %{"sandbox" => "workspace_write", "approval_policy" => "never"}
+    },
+    "claude-reviewer" => %{
+      "backend" => "claude",
+      "description" => "Claude, reviews: reads and reports, changes nothing.",
+      "options" => %{"permission_mode" => "plan"}
+    },
+    "codex-reviewer" => %{
+      "backend" => "codex",
+      "description" => "Codex, reviews: reads and reports, changes nothing.",
+      "options" => %{"sandbox" => "read_only", "approval_policy" => "never"}
+    }
+  }
 
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a
