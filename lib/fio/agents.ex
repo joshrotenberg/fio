@@ -631,11 +631,17 @@ defmodule Fio.Agents do
   end
 
   defp update_run_agent(name, args, current, caller) do
-    :ok =
-      Meta.put!(
+    kind = Map.get(args, "kind", current["kind"])
+    parent = Map.get(args, "parent", current["parent"])
+    :ok = Meta.put!(name, kind, parent)
+
+    # Its live labels too, so reads and label filters agree while it runs.
+    # The agent may already be gone; the row is what lasts.
+    _ =
+      GenAgentServer.update_agent(
         name,
-        Map.get(args, "kind", current["kind"]),
-        Map.get(args, "parent", current["parent"])
+        %{"labels" => %{@kind_label => kind, @parent_label => parent}},
+        server: Runtime.server()
       )
 
     case read_agent(name) do
@@ -834,6 +840,7 @@ defmodule Fio.Agents do
         backend: args["backend"],
         options: args["options"] || %{},
         label: args["label"],
+        labels: labels("task", args["parent"]),
         actor: role(caller),
         server: Runtime.server()
       ]
@@ -1209,8 +1216,10 @@ defmodule Fio.Agents do
   defp labels(kind, nil), do: %{@kind_label => kind}
   defp labels(kind, parent), do: %{@kind_label => kind, @parent_label => parent}
 
-  # The throwaway agent of a run is a task. A failed write is logged: the run
-  # has started and must not be reported as failed.
+  # The throwaway agent of a run is a task. It carries kind and parent as
+  # labels while it exists; job records carry no labels, so its jobs keep
+  # them through this row after the agent is gone. A failed write is logged:
+  # the run has started and must not be reported as failed.
   defp record_task_agent(job_id, parent) do
     case GenAgentServer.get_job(job_id, server: Runtime.server()) do
       {:ok, %{"agent" => agent}} when is_binary(agent) -> Meta.put!(agent, "task", parent)

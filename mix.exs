@@ -64,7 +64,7 @@ defmodule Fio.MixProject do
       {:snodo_plug, "~> 0.5.0"},
       # The agent runner (package B). Not on Hex: pinned to a commit of main.
       {:gen_agent_server,
-       github: "genagent/gen_agent_server", ref: "0cca4a26de3b3ce2cfc243572cde47b33fdc27bd"},
+       github: "genagent/gen_agent_server", ref: "52e034abd975b0843682f5353d4b14fc426e1653"},
       {:gen_agent_claude, "~> 0.9.0"},
       {:gen_agent_codex, "~> 0.11.1"},
       # Process-group kill for Claude turns (interrupt, watchdog, stop).

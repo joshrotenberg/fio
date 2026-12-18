@@ -110,6 +110,18 @@ defmodule Fio.AgentsWriteTest do
           })
         )
 
+      # While it runs it carries kind and parent as labels.
+      {:ok, live} = GenAgentServer.get_agent(agent, server: Runtime.server())
+      assert live["labels"] == %{"fio.kind" => "task", "fio.parent" => "p1"}
+
+      assert agent in Enum.map(
+               GenAgentServer.list_agents(
+                 labels: %{"fio.parent" => "p1"},
+                 server: Runtime.server()
+               ),
+               & &1["name"]
+             )
+
       assert %{"agent" => %{"kind" => "task", "parent" => "p2"}} =
                payload!(call_tool("agents_agent_update", %{"agent" => agent, "parent" => "p2"}))
 

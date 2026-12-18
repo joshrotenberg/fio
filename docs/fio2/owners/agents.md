@@ -23,7 +23,7 @@
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 0cca4a2 (main tip) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 52e034a (labels on run) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
 | 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
 | 2026-12-18 | No task store yet | Tasks is stage two |
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
@@ -59,7 +59,7 @@
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
 | Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
 | A job accepted or settled is on disk before the call returns | The job log writer is asynchronous: an abrupt stop can lose an accepted job or a settled result | Nothing yet; written down. Ask: a synchronous (or acknowledged) write for acceptance and settlement |
-| Labels on agents | Labels on agents (196); `run` takes none | Named agents: labels `fio.kind` and `fio.parent`. Run agents and agents from before labels: `agents_meta` rows (run rows not pruned yet). Ask: `:labels` on `run` |
+| Labels on agents | Labels on agents (196) and on `run` (202), but job records carry none | Run agents get labels while they exist; `agents_meta` keeps their kind and parent for their jobs afterwards (rows not pruned yet). Ask: the agent's labels copied onto its jobs |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, never pruned yet; a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
 | Job changes pushed to a listener, and lost jobs from recovery in that feed | `job_changes` is pull only; recovery marks jobs lost before any reader has a cursor | `Fio.Agents.Feed` polls every 500 ms and rewinds the cursor to position 0 of the run (`<epoch>:0`), which relies on the cursor format. Changes of the old run not yet read when the server stops (up to one poll interval) are not reported. Ask: a subscription, or a documented "from the start of this run" cursor |
