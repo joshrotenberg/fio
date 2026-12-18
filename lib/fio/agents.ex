@@ -757,10 +757,7 @@ defmodule Fio.Agents do
         |> put_parent_job(args)
         |> with_scope(caller)
 
-      case GenAgentServer.submit(name, prompt, opts) do
-        {:ok, id} -> {:ok, %{"job_id" => id}}
-        error -> error(error, caller)
-      end
+      started(outcome(fn -> GenAgentServer.submit(name, prompt, opts) end), caller)
     end
 
     Requests.once(
@@ -826,13 +823,7 @@ defmodule Fio.Agents do
 
       opts = opts |> put_parent_job(args) |> with_scope(caller)
 
-      case GenAgentServer.run(prompt, opts) do
-        {:ok, id} ->
-          {:ok, %{"job_id" => id}}
-
-        error ->
-          error(error, caller)
-      end
+      started(outcome(fn -> GenAgentServer.run(prompt, opts) end), caller)
     end
 
     Requests.once(
@@ -874,8 +865,8 @@ defmodule Fio.Agents do
 
     if visible?(id, access) do
       opts = with_scope([actor: role(caller), server: Runtime.server()], caller)
-      result = GenAgentServer.cancel(id, opts)
-      reply(result, caller, &%{"job" => project(&1, access)})
+
+      cancelled(outcome(fn -> GenAgentServer.cancel(id, opts) end), access, caller)
     else
       error({:error, {:unknown_job, id}}, caller)
     end
@@ -1185,6 +1176,34 @@ defmodule Fio.Agents do
     match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
   end
 
+  # A call into the job scheduler that timed out or exited: it may still
+  # take effect once the scheduler catches up (a stalled job store holds it).
+  defp outcome(call) do
+    call.()
+  catch
+    :exit, _ -> :unknown
+  end
+
+  defp started({:ok, id}, _caller), do: {:ok, %{"job_id" => id}}
+  defp started(:unknown, _caller), do: unknown_outcome()
+  defp started(error, caller), do: error(error, caller)
+
+  defp cancelled(:unknown, _access, _caller),
+    do:
+      {:error, :unavailable,
+       "the job scheduler did not answer; check the job with agents_job_get"}
+
+  defp cancelled(result, access, caller),
+    do: reply(result, caller, &%{"job" => project(&1, access)})
+
+  # The idempotency key stays claimed (Requests keeps a :keep_claim result),
+  # so a retry within the stale-claim window is told to wait, not run twice.
+  defp unknown_outcome,
+    do:
+      {:keep_claim, :unavailable,
+       "the job scheduler did not answer, so the outcome is unknown; check agents_job_list " <>
+         "before trying again"}
+
   defp ok?(:ok), do: true
   defp ok?({:ok, _}), do: true
   defp ok?({:ok, _, _}), do: true
@@ -1286,6 +1305,13 @@ defmodule Fio.Agents do
 
   defp error({:error, :invalid_limit}, _caller),
     do: {:error, :invalid_input, "limit is out of range"}
+
+  # The job could not be written to the job log, so it was not accepted:
+  # nothing runs, and the same call can be made again.
+  defp error({:error, :job_store_unavailable}, _caller),
+    do:
+      {:error, :unavailable,
+       "the job could not be saved, so it was not accepted; nothing is running, try again"}
 
   defp error({:error, reason}, caller)
        when reason in [:manager_unavailable, :server_unavailable],
