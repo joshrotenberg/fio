@@ -26,7 +26,8 @@ if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :fio, FioWeb.Endpoint,
     live_reload: [
-      web_console_logger: true,
+      # Server logs are not streamed to the browser console.
+      web_console_logger: false,
       patterns: [
         # Static assets, except user uploads
         ~r"priv/static/(?!uploads/).*\.(js|css|png|jpeg|jpg|gif|svg)$"E,
@@ -61,17 +62,22 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
-  host = System.get_env("PHX_HOST") || "example.com"
+  # Laptop default: http://localhost:PORT on loopback. For a node behind a
+  # TLS proxy (a Sprite), set PHX_HOST to its public name and FIO_BIND=0.0.0.0
+  # or :: as the proxy needs.
+  port = String.to_integer(System.get_env("PORT", "4747"))
+
+  url =
+    case System.get_env("PHX_HOST") do
+      nil -> [host: "localhost", port: port, scheme: "http"]
+      host -> [host: host, port: 443, scheme: "https"]
+    end
+
+  {:ok, bind} = System.get_env("FIO_BIND", "127.0.0.1") |> to_charlist() |> :inet.parse_address()
 
   config :fio, FioWeb.Endpoint,
-    url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
+    url: url,
+    http: [ip: bind, port: port],
     secret_key_base: secret_key_base
 
   # ## SSL Support

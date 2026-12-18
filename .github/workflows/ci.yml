@@ -72,15 +72,22 @@ jobs:
         with:
           fetch-depth: 0
       - name: Every commit first line is conventional
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          set -euo pipefail
           pattern='^(feat|fix|docs|test|chore|refactor|build|ci|perf|style|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          # Fails the step if the range cannot be resolved.
+          commits=$(git log --format='%H %s' "$BASE..$HEAD")
           bad=0
           while IFS= read -r line; do
+            [ -z "$line" ] && continue
             sha="${line%% *}"
             subject="${line#* }"
             if ! echo "$subject" | grep -qE "$pattern"; then
               echo "::error::not conventional: $sha $subject"
               bad=1
             fi
-          done < <(git log --format='%H %s' "origin/${{ github.base_ref }}..HEAD" --no-merges)
+          done <<< "$commits"
           exit $bad

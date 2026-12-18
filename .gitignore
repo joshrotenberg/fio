@@ -30,6 +30,9 @@ fio-*.tar
 *.db-*
 
 
+# fio 1 token files, in case an old checkout is reused
+fio.token*
+
 # Dialyzer PLTs
 /priv/plts/
 

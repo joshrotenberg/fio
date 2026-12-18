@@ -12,8 +12,21 @@
       document.documentElement.dataset.theme =
         window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     </script>
-    <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
-    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4">
+    <%!-- Exact versions with Subresource Integrity, so the CDN cannot change
+          what runs here. To upgrade: change the version and recompute with
+          curl -sL URL | openssl dgst -sha384 -binary | openssl base64 -A --%>
+    <link
+      href="https://cdn.jsdelivr.net/npm/daisyui@5.8.3/daisyui.css"
+      integrity="sha384-eKV1g4TuJg6HKh6NpeD4nBYsDSSw7LCI34rU2Cw/GuaGpvg9T3yOBNIWqlTjGdKM"
+      crossorigin="anonymous"
+      rel="stylesheet"
+      type="text/css"
+    />
+    <script
+      src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5/dist/index.global.js"
+      integrity="sha384-t+qLIxS5zM/KF99/doWY+dxTsavdvgayaZt8A9ntLsUjEkiXzYl5M3Ij8zVFPL9j"
+      crossorigin="anonymous"
+    >
     </script>
     <script src="/vendor/phoenix/phoenix.min.js">
     </script>
