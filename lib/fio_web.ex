@@ -81,6 +81,7 @@ defmodule FioWeb do
       import Phoenix.HTML
       # Core UI components
       import FioWeb.CoreComponents
+      import FioWeb.Components
 
       # Common modules used in templates
       alias FioWeb.Layouts

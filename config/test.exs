@@ -34,7 +34,7 @@ config :phoenix,
 # Node identity and MCP tokens for tests. The data directory is per run.
 config :fio,
   node_name: "test-node",
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.Test.Sample],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.System, Fio.Test.Sample],
   data_dir: Path.join(System.tmp_dir!(), "fio-test-#{System.os_time()}")
 
 config :fio, Fio.MCP,
@@ -45,6 +45,17 @@ config :fio, Fio.MCP,
     admin: "test-admin-token-0000000000",
     scoped: "test-scoped-token-000000000",
     runner: "test-runner-token-000000000"
+  },
+  # A scoped principal: reaches runner_access agents labelled as its tasks,
+  # and may run the claude-builder persona.
+  principals: %{
+    "owner-a" => %{
+      "token" => "test-owner-a-token-00000000",
+      "scope" => %{
+        "agent_labels" => %{"fio.parent" => "owner-a"},
+        "personas" => ["claude-builder"]
+      }
+    }
   }
 
 # No test reaches a provider: `claude` and `codex` on PATH are stand-ins, set
@@ -66,4 +77,6 @@ config :fio, Fio.Agents,
   backends: %{
     "claude" => %{module: Fio.Test.FakeAgentBackend},
     "codex" => %{module: Fio.Test.FakeAgentBackend}
-  }
+  },
+  # Tests read the feed with Fio.Agents.Feed.sync/0.
+  feed: [interval: 3_600_000]

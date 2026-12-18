@@ -22,6 +22,7 @@ All three are agent sessions. The rules are defaults, not walls.
 - An owner can do work itself or start a task.
 - You talk to the leader in the main conversation and to an owner in its own thread. A task reports to whoever started it.
 - Claude and Codex are both available for every kind. A persona names the provider, so “the reviewer is the other provider” is a rule about personas.
+- **Backend agnostic** (Josh, 2026-12-18). fio must work with Claude only, Codex only, or any single gen\_agent backend. Nothing in a facility names a provider: providers appear only in personas and in configuration. A feature that needs two providers, such as “the reviewer is the other provider”, falls back to the same provider in a fresh session, and the health check says which backends are available. Features a backend cannot support are reported as unavailable, not hidden failures.
 
 ### The leader, outside or inside
 
@@ -89,7 +90,17 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Records: Persona, Agent, Job. All three exist in gen\_agent\_server.
 - Tools, kept as gen\_agent\_server names them where they exist: `persona_put`, `persona_get`, `persona_list`, `persona_delete`, `agent_start`, `agent_update`, `agent_stop`, `agent_get`, `agent_list`, `agent_notify`, `agent_message`, `submit`, `run`, `job_get`, `job_list`, `job_wait`, `job_cancel`, `job_changes`, `monitor`, `usage`.
 - What fio adds on top: a `kind` on every agent (leader, owner, task), the parent that started it, and the three access levels below.
-- What fio needs from gen\_agent\_server that is not there yet: scoped runner access (its issue 153), so an owner reaches only its own tasks, and job lineage, so a task’s parent is known. Both are better done upstream than worked around.
+- Tool names are gen\_agent\_server's under the prefix: `agents_persona_put`, `agents_agent_start`, `agents_submit`, `agents_run`, `agents_job_wait` and so on.
+- Agent reads (`agents_agent_get`, `agents_agent_list`) add `kind` (`leader`, `owner` or `task`, or null for an agent fio did not start) and `parent` (a free label naming who started it, or null). `agents_agent_start` takes both and defaults `kind` to `owner`; `agents_run` records its throwaway agent as a `task`. Named agents carry them as gen\_agent\_server labels `fio.kind` and `fio.parent`; one-off run agents carry them too, set by `agents_run` and fixed for the run (`agents_agent_update` refuses kind or parent on a run agent). Each job keeps a snapshot of its agent's labels, so a job's kind and parent come from the job and outlive its agent. A caller sees them only where gen\_agent\_server shows a job's labels (admins always, the shared scoped token on jobs of agents open to runners, a principal on its own jobs); a run a scoped caller starts gets a runner\_access agent, so it sees that run's. Jobs recorded before job labels keep the earlier rule: their agent's labels, else a fio table keyed by agent name. `parent` is at most 256 bytes of text.
+- `agents_persona_list` entries are `{name, extends, backend, available, description}`: `backend` is the one the persona resolves to (its own, an ancestor's or the base layer's) and `available` says whether this node runs that backend.
+- `agents_job_get` and `agents_job_wait` return `{job, done}`, `done` true once the job is settled. A wait that times out on a queued or running job adds a `message` saying it is still running; the caller waits again.
+- `agents_job_list` entries carry their agent's `kind` and `parent`, and the list takes a `parent` filter, so a leader sees each owner's jobs together.
+- Job changes go to Activity: one event per change, facility `agents`, kind `job_<status>` (`job_queued`, `job_running`, `job_completed`, `job_failed`, `job_cancelled`, `job_interrupted`, `job_lost`), subject the agent, ref the job id. fio subscribes to gen\_agent\_server's job changes and reads the change feed only to catch up (after a gap, a restart of the feed or a new run of the agent server) and every 5 s as a fallback. If it misses more than gen\_agent\_server keeps, which takes a feed that was down, one `job_changes_skipped` event says so; `agents_job_list` still has every job.
+- Restart: named agents come back with their conversations. A job cut off by the restart is marked `lost`, reported once in Activity as lost and not replayed, and never run again.
+- `agents_agent_start`, `agents_submit` and `agents_run` take an `idempotency_key`. A repeat with the same arguments returns the first result; the same key with other arguments is a `conflict`.
+- Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, plus the common ones.
+- Lineage: `agents_submit` and `agents_run` take `parent_job`, the running job the new one is delegated from. Jobs then carry `parent_job`, `root_job` and `depth` (in `agents_job_get` and `agents_job_list` entries), and the node's delegation limits apply (`max_delegation_depth`, `max_delegation_children` in config; unlimited by default). A limit is `limit_reached`; a parent that is not running is `invalid_input`. A scoped caller may name only a job a scoped caller started, and sees `parent_job` or `root_job` only when it can see that job (else null).
+- Scoped principals: besides the one shared scoped token, the node can have named scoped principals, each with its own token and a gen\_agent\_server scope (`config :fio, Fio.MCP, principals: %{"cars" => %{"token" => ..., "scope" => %{"agents", "agent_labels", "personas", "session_agent"}}}`). A principal reaches a `runner_access` agent named in `agents`, carrying the `agent_labels` (for example `fio.parent` set to the owner), or a run it started; runs only the listed personas; sees jobs it created or that ran on an agent it reaches, in full only its own; and with `session_agent` set, its submits and runs while that agent works are that job's children. `agents_monitor` and `agents_agent_message` are `forbidden` to principals until gen\_agent\_server makes them scope-aware. Idempotency keys are per principal. A principal may name as `parent_job` only its own job or one of its session agent; the shared scoped token sees principals' jobs as metadata and cannot delegate from them. Activity names the principal. Principals come from config only for now; minting one per owner agent is a later step.
 
 | Kind | Access | Can | Cannot |
 | --- | --- | --- | --- |
@@ -102,10 +113,11 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Record: Owner `{id, name, kind: repo | project | topic, subject, checkouts, persona, agent, state, node}`.
 - Tools: `owners_create`, `owners_get`, `owners_list`, `owners_update`, `owners_pause`, `owners_resume`, `owners_retire`, `owners_ask` (send a prompt to the owner and get a job back).
 - An owner’s agent is started on first use and resumed after a restart, which gen\_agent\_server already does.
+- Open: whether each owner gets its own scoped principal, minted when the owner is created (token handed to the owner's agent, scope selecting `fio.parent` = the owner, `session_agent` = the owner's agent so its delegations are children of its current job), and how the token reaches the agent and is rotated. Until settled, principals come from config only.
 
 ### Tasks
 
-- Record: Task `{id, title, state, started_by, owner?, persona, job, last_report, question?, options?, outputs, tags, priority}`. This is gen\_agent\_server’s task record plus `started_by` and `owner`.
+- Record: Task `{id, title, state, started_by, owner?, persona, provider, job, last_report, question?, options?, outputs, tags, priority, at}`. This is gen\_agent\_server’s task record plus `started_by`, `owner`, `provider` (the persona’s backend when the task started, kept because a persona can change later; shown as data, never branched on) and `at` (when it last changed).
 - Tools: `tasks_start`, `tasks_get`, `tasks_list`, `tasks_update` (the worker’s own report), `tasks_message`, `tasks_stop`, `tasks_close`, `tasks_changes`.
 - A task that sets `needs_input` shows up in Attention without any other step.
 
@@ -124,7 +136,9 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 ### Attention
 
-- Records: Ask `{id, from, question, options, answer?, state}`, Gate `{id, from, action, risk, state, decided_by?}`.
+- Records: Ask `{id, from, question, context?, options, if_unanswered?, answer?, state, at}`, Gate `{id, from, action, context?, risk, if_unanswered?, state, decided_by?, at}`.
+- `at` is when it was raised; it orders the list. `context` is what the decision is about, at reading weight. `if_unanswered` says what happens if you never answer (“it waits”, “work continues, the ADR waits”). The first of an Ask’s `options` is the recommended one. (Added for the Needs-you screen, package E.)
+- `attention_list` returns `{items}`: open Asks and Gates in one list, each with `kind: ask | gate`, questions before approvals and the oldest first within each.
 - Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`.
 - The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
 
@@ -180,6 +194,7 @@ Tool: `agents_rotate` (or `owners_rotate` once Owners exists). Rotation is recor
 
 - Tools: `system_settings_get`, `system_settings_set`, `system_doctor`, `system_usage`, `system_spend`, `system_update` (pull, build, load or restart, report back), `system_restart`.
 - This is where “fio builds fio” lives. The health check says plainly when a provider is logged out, because custode’s silent stall in September came from exactly that.
+- `system_doctor` returns `{status: pass | fail, backends, checks: [{name, status: pass | fail | unknown, message}]}`. It has one check per agent backend the node has (`backend:<name>`): the backend's command line tool is installed and logged in, asked without starting a turn. Checks are configured by backend name, so no facility names a provider; a backend with no check is `unknown`. Any failing check fails the status, and the smoke page shows it.
 
 ## Where each piece lives
 
@@ -209,9 +224,9 @@ These are what let several sessions build facilities at once without colliding.
 | Names | `<facility>_<verb>`, lower case. The agents tools keep gen\_agent\_server’s names under the `agents_` prefix |
 | Results | `{ok: true, ...}` or `{ok: false, error: {code, message}}`. Error codes are a fixed list per facility, plus `invalid_input`, `forbidden` and `internal` for all. Over MCP a success is structured content checked against the tool's output schema, and an error is an `isError` result whose text is the error JSON (MCP checks no schema on errors). One exception: arguments that miss a required key or break the input schema are refused by the MCP layer before the tool runs, as an `isError` result with a plain text message. Unexpected failures are `internal` with a fixed message; details go to the node log only |
 | Change feeds | Any `*_changes` tool returns a snapshot and a cursor first, then pages after the cursor, and says `resync_required` when the reader fell behind. This is gen\_agent\_server’s pattern |
-| Idempotency | Any tool that starts something takes an `idempotency_key`. A repeat returns the first result |
+| Idempotency | Any tool that starts something takes an `idempotency_key`. A repeat returns the first result. Keys are kept for a configured time (24 hours by default), then a repeat starts the work again |
 | Access | Each tool lists which of admin, scoped and runner may call it. Reads for lower levels leave out free text they should not see |
-| Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll |
+| Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll. The topic is the facility’s name (`"attention"`) and the message is `{:<facility>, change}` (`{:attention, change}`), as Activity does. A screen treats a message as “something changed” and re-reads through the facility’s public functions |
 | Tests | Each facility has tests that run with a fake backend and make no provider calls |
 | Docs | One tool reference, `docs/fio2/tools.md`, generated from the tool declarations by `mix fio.tools`, with a section per facility. CI fails when it is out of date |
 
@@ -228,10 +243,10 @@ LiveView, daisyUI and Tailwind without a Node build step, as custode does. Each 
 
 | Screen | Mockup | Reads |
 | --- | --- | --- |
-| Everything | Design C main | Conversation, Activity, Attention |
+| Everything | Design C main | Conversation, Attention, Tasks (the side pane) |
 | Owner thread | Stream thread | Conversation, Owners, Tasks, Context |
 | Tasks and run trace | Run trace | Tasks, Agents |
-| Needs you | Needs-you inbox, decision | Attention |
+| Needs you | Needs-you inbox, decision | Attention, Activity (recent) |
 | Shared context | Shared context | Context |
 | Nodes | Where work runs | Nodes, Agents |
 | Schedules and rules | Schedules and rules | Schedule, Policy |
@@ -297,6 +312,15 @@ In the order I’d take them. Each is one owner-sized job for fio, reviewed by t
 At the end of M1, on your laptop, before any Sprite is involved. From then on the work is done by agents that fio runs, led by your ordinary session with the fio plugin. That is early on purpose: custode’s design note 010 counted about eight restarts that never became a daily driver, and the surest guard is that fio is in daily use, on itself, before most of it exists.
 
 The second handover is M4, when fio’s own leader replaces the outside session.
+
+## Later (not scheduled)
+
+Ideas from Josh (2026-12-18) that the facility and backend shapes must not rule out. None of them is in a package yet.
+
+| Idea | What it means for the design now |
+| --- | --- |
+| REST API backends (OpenAI, Anthropic) for tasks, maybe owners | A persona names a backend, not only a command line tool. Nothing assumes a session has a working directory, a checkout or a CLI login. The leader may stay CLI only |
+| Model facilities, such as [TypeSafe's Jev](https://typesafe.ai/blog/jev-1-16) for in-software decisions | A facility may wrap an outside model as tools that any session can call when useful, within a spend budget per caller. Budgets and spend go through System, so such a facility needs no special path. This is an external facility, so it waits until the "nothing external" rule is lifted |
 
 ## Open questions
 

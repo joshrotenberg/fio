@@ -18,8 +18,9 @@ cp -R _build/prod/rel/fio "$work/fio"
 
 # Only this run's settings: nothing inherited can point at a real node.
 unset DATABASE_PATH SECRET_KEY_BASE FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN \
-  FIO_ALLOWED_HOSTS FIO_ALLOWED_ORIGINS FIO_BIND PHX_HOST RELEASE_DISTRIBUTION
-export FIO_DATA_DIR="$work/data" PORT="$port" FIO_NODE_NAME=smoke
+  FIO_ALLOWED_HOSTS FIO_ALLOWED_ORIGINS FIO_BIND PHX_HOST RELEASE_DISTRIBUTION POOL_SIZE
+# A wide pool makes a startup race between connections show up in the log.
+export FIO_DATA_DIR="$work/data" PORT="$port" FIO_NODE_NAME=smoke POOL_SIZE=10
 base="http://localhost:$port"
 fail() { echo "release smoke: $1" >&2; exit 1; }
 
@@ -46,7 +47,9 @@ mcp() {
 }
 
 boot
-curl -fs "$base/" | grep -q "node smoke" || fail "page did not render"
+curl -fs "$base/activity" | grep -q "node smoke" || fail "activity page did not render"
+curl -fs "$base/" | grep -q 'id="composer"' || fail "Everything did not render"
+curl -fs "$base/needs-you" | grep -q "questions and approvals, oldest first" || fail "Needs you did not render"
 for js in /vendor/phoenix/phoenix.min.js /vendor/phoenix_live_view/phoenix_live_view.min.js; do
   curl -fs -o /dev/null "$base$js" || fail "$js not served"
 done

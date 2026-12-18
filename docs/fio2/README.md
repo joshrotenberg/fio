@@ -87,7 +87,7 @@ about.
 | Order | The agents facility first. Then fio builds the rest of itself |
 | Placement | General purpose goes into gen_agent_server. fio-specific goes here. Facilities are written to be liftable but start inside fio |
 | fio builds fio | A core tenet from the start. The leader can see and change every setting, and fio fixes its own bugs, restarting when it must |
-| Providers | Claude and Codex on every machine, on Josh's subscriptions through their command line tools. API keys are deferred |
+| Providers | Claude and Codex on every machine, on Josh's subscriptions through their command line tools. API keys are deferred. fio must also run with only one of them, or any single gen_agent backend (see design.md, Three kinds of agent) |
 | Bootstrap | Local on the laptop. No Sprite until the phone screens matter (proposed: M3) |
 | External facilities | None for now: no push notifications, no connectors, no sign-in service |
 | The React prototype | Closed (pull request 173). Reference only |

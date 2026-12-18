@@ -23,6 +23,7 @@ defmodule Fio.Test.FakeAgentBackend do
       permission_mode: %{type: :atom, values: [:default, :accept_edits, :plan], sensitive: true},
       sandbox: %{type: :atom, values: [:read_only, :workspace_write], sensitive: true},
       approval_policy: %{type: :atom, values: [:never, :on_request], sensitive: true},
+      allowed_tools: %{type: :list, sensitive: true},
       model: %{type: :string},
       working_dir: %{type: :string, sensitive: true},
       env: %{type: :map, sensitive: true, secret: true}

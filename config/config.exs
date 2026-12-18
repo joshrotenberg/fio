@@ -11,7 +11,7 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.System],
   generators: [timestamp_type: :utc_datetime]
 
 # The agent runner (gen_agent_server). Personas live here, not in code;
@@ -23,12 +23,34 @@ config :fio,
 config :fio, Fio.Agents,
   base: %{"backend" => "claude"},
   max_concurrent: 4,
+  # Idempotency keys are kept this long after the start they name, then
+  # pruned (checked hourly); a repeat after that starts the work again, so
+  # keep ttl_ms above the longest job you would retry.
+  requests: [ttl_ms: :timer.hours(24), prune_every_ms: :timer.hours(1)],
   personas: %{
     "claude-builder" => %{
       "backend" => "claude",
       "description" =>
         "Claude, writes code: edits files and runs commands in its working directory.",
-      "options" => %{"permission_mode" => "accept_edits"}
+      # Unattended: file edits inside its working directory, and git and mix
+      # commands; anything else asks, and an unattended turn cannot answer, so
+      # it is refused. This is a convenience, not a sandbox: git (config,
+      # hooks, pager) and mix (run, tasks from an edited mix.exs) can run any
+      # command, and the allow rules of the node user's own Claude Code
+      # settings add to these. Policy will own these rules (design PR 186).
+      # Write is checked against Edit rules, so Edit covers both. The rtk
+      # forms: where a Claude Code hook rewrites commands through rtk, rules
+      # match the rewritten command.
+      "options" => %{
+        "permission_mode" => "accept_edits",
+        "allowed_tools" => [
+          "Edit(./**)",
+          "Bash(git *)",
+          "Bash(mix *)",
+          "Bash(rtk git *)",
+          "Bash(rtk mix *)"
+        ]
+      }
     },
     "codex-builder" => %{
       "backend" => "codex",
@@ -48,9 +70,27 @@ config :fio, Fio.Agents,
     }
   }
 
+# Health checks for agent backends, by backend name. A backend without one is
+# reported as unknown by system_doctor.
+config :fio, Fio.System,
+  provider_checks: %{
+    "claude" => Fio.System.Checks.Claude,
+    "codex" => Fio.System.Checks.Codex
+  }
+
+# Where each screen reads a facility from. A facility that does not exist yet
+# is a fake with the design's function names (lib/fio/fake); when the real
+# one lands, point its key at it and delete the fake.
+config :fio, :screen_sources,
+  attention: Fio.Fake.Attention,
+  tasks: Fio.Fake.Tasks,
+  conversation: Fio.Fake.Conversation,
+  owners: Fio.Fake.Owners
+
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a
 # call reported is still there after a power loss, not only after a restart.
+# `Fio.Repo.prepare!` switches a fresh database to WAL before the pool starts.
 config :fio, Fio.Repo, journal_mode: :wal, synchronous: :full
 
 config :fio, FioWeb.Endpoint,

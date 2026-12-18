@@ -27,6 +27,7 @@
 | 2026-12-18 | MCP is served inside the Phoenix endpoint at `/mcp` with `snodo_plug`, mounted before `Plug.Parsers` (`Fio.MCP.Gate`) | One port for screens and tools; custode does the same |
 | 2026-12-18 | Host, Origin and bearer checks ported from gen_agent_server's `RequestGate` into `Fio.MCP.Gate`; snodo's own Host/Origin checks get the same lists | "as gen_agent_server does" (Brief A step 5) |
 | 2026-12-18 | Tokens: config, else `FIO_*_TOKEN`, else `<data_dir>/tokens.json` created on first start (0600) | Survives restarts; nothing to set up on the laptop |
+| 2026-12-18 | Scoped principals (from the agents owner): `config :fio, Fio.MCP, principals:` adds named scoped tokens; `Tokens.access_for/2` returns `{:ok, access, principal}` and the gate passes the principal to the caller; every token must differ | Package C scoped principals |
 | 2026-12-18 | Errors over MCP are `isError` results whose text is `{ok:false,error:{code,message}}`, not structured content | snodo sends no structured content with an error result and MCP checks no schema on errors. design.md Conventions updated |
 | 2026-12-18 | Access: the MCP policy only filters `tools/list`; a call from a level that may not use a tool gets fio's `forbidden` shape from `Fio.Facility.Call` | One error shape (Codex review of PR 2) |
 | 2026-12-18 | Schemas may use only keywords snodo's Basic validator enforces, plus annotations; others fail at compile time. `ok` is reserved in output schemas | Nothing advertised that is not enforced (Codex review of PR 2) |
@@ -42,12 +43,16 @@
 | 2026-12-18 | Tests that call tools over MCP use a shared sandbox (not async) | Tool calls run in snodo executor tasks outside the test's process tree |
 | 2026-12-18 | Release: `scripts/fio` builds when sources changed and runs `bin/fio start`; all state in `FIO_DATA_DIR` (default `~/.fio`): `fio.db`, `tokens.json`, `secret_key_base`, generated on first start | One command, nothing to set on the laptop; on a Sprite, point `FIO_DATA_DIR` at the persistent disk |
 | 2026-12-18 | `rel/env.sh.eex` exports `PHX_SERVER=true` and `RELEASE_DISTRIBUTION=none` by default; migrations run at start in a release | The release is the server; no cookie-controlled BEAM channel beside loopback HTTP (Codex review of PR 4) |
-| 2026-12-18 | `Fio.Repo.prepare!` sets WAL from one connection before the pool starts | exqlite sets `busy_timeout` after `journal_mode`, so pool connections raced on a fresh db and logged "database is locked" (#181) |
+| 2026-12-18 | `Fio.Repo.prepare!` sets WAL from one connection before the pool starts | On a fresh db the WAL switch needs a lock upgrade that SQLite never waits for, so pool connections raced and logged "database is locked" (#181) |
+| 2026-12-18 | No `busy_timeout` custom pragma; `prepare!` treats a missing journal_mode as WAL, handles `file:` and in-memory URIs, raises a clear error on a locked file | Fresh Claude reviews: the pragma replaces exqlite's own busy handler, and SQLite does not run a busy handler for the WAL switch's lock upgrade anyway |
 | 2026-12-18 | A release refuses to start if its data dir or `secret_key_base` is readable by group or other | Codex review of PR 4 |
 | 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |
 | 2026-12-18 | fio 1's untracked local files (data, dist, node_modules, fio.token, CLAUDE.md, editor caches) moved to `~/Code/github.com/joshrotenberg/fio-1-local-2026-12-18/` on the laptop | Not in git; kept so nothing was deleted |
 
 ## Next session needs to know
+
+- Run `mix compile --force --warnings-as-errors` before every push, in
+  every package. An incremental compile let a warning reach main in #181.
 
 - A facility is one module: `use Fio.Facility`, `tool verb, ...` next to the
   function, list it in `config :fio, :facilities`. `Fio.Facility.Call` is the

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="fio">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,9 +8,49 @@
     <%!-- daisyUI 5 and the Tailwind 4 browser build from CDN, LiveView and
           Phoenix JS from the hex packages' own priv/static: no Node, no asset
           pipeline (ported from custode's lib/custode_web/layouts.ex). --%>
+    <%!-- Before first paint, so the page never flashes the wrong theme: the
+          remembered choice, else what the OS prefers. A [data-theme-toggle]
+          button switches and remembers it (ported from custode's root
+          layout). --%>
     <script>
-      document.documentElement.dataset.theme =
-        window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      (() => {
+        const KEY = "fio-theme";
+        const resolve = saved => {
+          if (saved === "fio" || saved === "fio-dark") return saved;
+          return window.matchMedia("(prefers-color-scheme: dark)").matches ? "fio-dark" : "fio";
+        };
+        const sync = () => {
+          const dark = document.documentElement.dataset.theme === "fio-dark";
+          document.querySelectorAll("[data-theme-toggle]").forEach(button => {
+            button.setAttribute("aria-pressed", String(dark));
+            button.title = dark ? "Dark theme. Switch to light." : "Light theme. Switch to dark.";
+          });
+        };
+        const apply = theme => {
+          document.documentElement.dataset.theme = theme;
+          sync();
+        };
+        let saved;
+        try { saved = localStorage.getItem(KEY); } catch (_) {}
+        apply(resolve(saved));
+        document.addEventListener("DOMContentLoaded", sync);
+        window.addEventListener("phx:page-loading-stop", sync);
+        document.addEventListener("click", event => {
+          if (!(event.target instanceof Element) || !event.target.closest("[data-theme-toggle]")) return;
+          const theme = document.documentElement.dataset.theme === "fio-dark" ? "fio" : "fio-dark";
+          apply(theme);
+          try { localStorage.setItem(KEY, theme); } catch (_) {}
+        });
+        // With no saved choice, follow the OS when it changes appearance.
+        window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+          let current;
+          try { current = localStorage.getItem(KEY); } catch (_) {}
+          if (current !== "fio" && current !== "fio-dark") apply(resolve(null));
+        });
+        window.addEventListener("storage", event => {
+          if (event.key === KEY || event.key === null) apply(resolve(event.newValue));
+        });
+      })();
     </script>
     <%!-- Exact versions with Subresource Integrity, so the CDN cannot change
           what runs here. To upgrade: change the version and recompute with
@@ -28,6 +68,7 @@
       crossorigin="anonymous"
     >
     </script>
+    <.theme_css />
     <script src="/vendor/phoenix/phoenix.min.js">
     </script>
     <script src="/vendor/phoenix_live_view/phoenix_live_view.min.js">
@@ -35,7 +76,22 @@
     <script>
       document.addEventListener("DOMContentLoaded", () => {
         const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content");
+        // LocalTime: the server does not know the browser's time zone, so a
+        // <time data-local="clock"> is rendered in UTC and rewritten here in
+        // local time. Not a colocated hook: those need an asset build.
+        const formatLocal = el => {
+          const value = el.getAttribute("datetime");
+          if (!value) return;
+          const at = new Date(value);
+          if (isNaN(at)) return;
+          el.textContent = at.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+          el.title = at.toLocaleString();
+        };
+        const Hooks = {
+          LocalTime: {mounted() { formatLocal(this.el); }, updated() { formatLocal(this.el); }}
+        };
         const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
+          hooks: Hooks,
           longPollFallbackMs: 2500,
           params: {_csrf_token: csrfToken}
         });
@@ -44,7 +100,7 @@
       });
     </script>
   </head>
-  <body class="min-h-screen bg-base-200">
+  <body class="min-h-dvh bg-base-200 text-base-content antialiased">
     {@inner_content}
   </body>
 </html>

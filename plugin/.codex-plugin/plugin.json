@@ -1,0 +1,21 @@
+{
+  "name": "fio",
+  "version": "0.1.0",
+  "description": "Make this session the leader of a fio node: reach the node's tools over MCP and learn how to delegate work to its agents.",
+  "author": {"name": "Josh Rotenberg"},
+  "repository": "https://github.com/joshrotenberg/fio",
+  "keywords": ["fio", "agents", "leader", "delegation", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "fio",
+    "shortDescription": "Lead a fio node",
+    "longDescription": "Connects this session to a fio node over MCP with the node's admin token and teaches the leader role: when to do work, when to hand it to an owner or a task, and how to follow it.",
+    "developerName": "Josh Rotenberg",
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "Check the fio connection",
+      "What is my fio node doing?"
+    ]
+  }
+}

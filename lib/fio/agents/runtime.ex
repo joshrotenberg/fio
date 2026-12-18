@@ -4,6 +4,9 @@ defmodule Fio.Agents.Runtime do
   # agent state and job log in the node's data directory. Configuration is
   # `config :fio, Fio.Agents` (see config/config.exs).
 
+  alias Fio.MCP.Tokens
+  alias GenAgentServer.Scope
+
   require Logger
 
   @server Fio.AgentServer
@@ -22,7 +25,9 @@ defmodule Fio.Agents.Runtime do
     :max_ephemeral,
     :job_ttl_ms,
     :max_jobs,
-    :max_pending
+    :max_pending,
+    :max_delegation_depth,
+    :max_delegation_children
   ]
 
   @doc "The gen_agent_server instance name every facade call is addressed to."
@@ -38,13 +43,7 @@ defmodule Fio.Agents.Runtime do
   """
   @spec seeds(keyword(), [String.t()]) :: keyword()
   def seeds(config, available) do
-    enabled =
-      case Keyword.get(config, :enabled_backends) do
-        nil -> available
-        list -> Enum.filter(list, &(&1 in available))
-      end
-      |> Enum.sort()
-
+    enabled = enabled(config, available)
     base = Keyword.get(config, :base, %{})
 
     base =
@@ -65,11 +64,54 @@ defmodule Fio.Agents.Runtime do
     [base: base, personas: personas]
   end
 
+  @doc "The backends this node runs: installed and not left out by `:enabled_backends`."
+  @spec enabled_backends() :: [String.t()]
+  def enabled_backends, do: enabled(config(), available(config()))
+
+  @doc "The backend of the base layer, the one a persona without its own resolves to."
+  @spec base_backend() :: String.t() | nil
+  def base_backend do
+    config = config()
+    seeds(config, available(config))[:base]["backend"]
+  end
+
+  defp enabled(config, available) do
+    case Keyword.get(config, :enabled_backends) do
+      nil -> available
+      list -> Enum.filter(list, &(&1 in available))
+    end
+    |> Enum.sort()
+  end
+
+  defp config, do: Application.get_env(:fio, Fio.Agents, [])
+
+  defp available(config),
+    do: config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
+
   @doc "Where the agent state file and the job log live."
-  @spec paths() :: %{state: String.t(), jobs: String.t()}
+  @spec paths() :: %{state: String.t(), jobs: String.t(), work: String.t()}
   def paths do
     dir = Path.join(Fio.Node.data_dir(), "agents")
-    %{state: Path.join(dir, "agents.json"), jobs: Path.join(dir, "jobs.jsonl")}
+
+    %{
+      state: Path.join(dir, "agents.json"),
+      jobs: Path.join(dir, "jobs.jsonl"),
+      work: Path.join(dir, "work")
+    }
+  end
+
+  @doc """
+  An agent started without a working directory runs in `work`, not in the
+  directory the node was started from (often fio's own checkout). A base
+  layer that names one keeps it.
+  """
+  @spec with_work_dir(map(), String.t()) :: map()
+  def with_work_dir(base, work) do
+    options = base["options"] || %{}
+
+    if options["working_dir"],
+      do: base,
+      else: Map.put(base, "options", Map.put(options, "working_dir", work))
   end
 
   @doc false
@@ -78,16 +120,19 @@ defmodule Fio.Agents.Runtime do
     paths = paths()
     File.mkdir_p!(Path.dirname(paths.state))
     File.chmod!(Path.dirname(paths.state), 0o700)
+    File.mkdir_p!(paths.work)
 
-    config = Application.get_env(:fio, Fio.Agents, [])
+    check_principals!()
+    config = config()
+    available = available(config)
 
-    available =
-      config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
+    seeds = seeds(config, available)
+    seeds = Keyword.update!(seeds, :base, &with_work_dir(&1, paths.work))
 
     opts =
       config
       |> Keyword.take(@passthrough)
-      |> Keyword.merge(seeds(config, available))
+      |> Keyword.merge(seeds)
       |> Keyword.merge(
         name: @server,
         store: {GenAgentServer.Store.File, path: paths.state},
@@ -96,5 +141,18 @@ defmodule Fio.Agents.Runtime do
       )
 
     GenAgentServer.child_spec(opts)
+  end
+
+  # A scoped principal whose scope gen_agent_server would refuse stops the
+  # node at boot, instead of quietly reaching nothing.
+  defp check_principals! do
+    for name <- Map.keys(Tokens.principals()) do
+      case Scope.new(name, Tokens.scope(name)) do
+        {:ok, _} -> :ok
+        {:error, reason} -> raise ArgumentError, "principal #{name}: #{reason}"
+      end
+    end
+
+    :ok
   end
 end

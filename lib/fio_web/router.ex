@@ -17,7 +17,11 @@ defmodule FioWeb.Router do
   scope "/", FioWeb do
     pipe_through :browser
 
-    live "/", ActivityLive
+    live_session :screens, on_mount: FioWeb.Shell do
+      live "/", EverythingLive
+      live "/needs-you", NeedsYouLive
+      live "/activity", ActivityLive
+    end
   end
 
   # Other scopes may use custom stacks.
