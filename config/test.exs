@@ -34,7 +34,7 @@ config :phoenix,
 # Node identity and MCP tokens for tests. The data directory is per run.
 config :fio,
   node_name: "test-node",
-  facilities: [Fio.Nodes, Fio.Test.Sample],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Test.Sample],
   data_dir: Path.join(System.tmp_dir!(), "fio-test-#{System.os_time()}")
 
 config :fio, Fio.MCP,
@@ -46,3 +46,16 @@ config :fio, Fio.MCP,
     scoped: "test-scoped-token-000000000",
     runner: "test-runner-token-000000000"
   }
+
+# No test reaches a provider: `claude` and `codex` on PATH are stand-ins, set
+# here so the PATH is in place before the application starts. See
+# test/support/fake_providers.ex.
+fake_provider_dir = Path.join(System.tmp_dir!(), "fio-fake-providers-#{System.os_time()}")
+File.mkdir_p!(fake_provider_dir)
+System.put_env("FIO_FAKE_PROVIDER_DIR", fake_provider_dir)
+System.put_env("FIO_FAKE_PROVIDER_LOG", Path.join(fake_provider_dir, "calls.log"))
+
+System.put_env(
+  "PATH",
+  Path.expand("../test/support/fake_providers/bin", __DIR__) <> ":" <> System.get_env("PATH", "")
+)

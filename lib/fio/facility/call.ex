@@ -13,7 +13,9 @@ defmodule Fio.Facility.Call do
        `isError` result whose text is that JSON (MCP checks no schema on
        errors and snodo sends no structured content with them), with `code`
        checked against the facility's declared list.
-    4. A `[:fio, :tool, :call]` telemetry event is emitted.
+    4. One `tool_call` event is appended to Activity (in the database before
+       the call returns) and a `[:fio, :tool, :call]` telemetry event is
+       emitted.
 
   Unexpected failures (an exception, an undeclared code, a payload that is
   not plain data or breaks its schema) become `internal` with a fixed public
@@ -57,6 +59,7 @@ defmodule Fio.Facility.Call do
     payload = payload(tool, args, caller)
     ok? = payload["ok"] == true
     code = if ok?, do: nil, else: payload["error"]["code"]
+    record(tool, caller, code)
 
     :telemetry.execute(
       [:fio, :tool, :call],
@@ -70,6 +73,23 @@ defmodule Fio.Facility.Call do
         else: Result.error(Jason.encode!(payload))
 
     {:ok, result}
+  end
+
+  # A failed append is logged and never fails the tool call it describes.
+  defp record(tool, caller, code) do
+    summary = "#{tool.name} by #{caller["access"]}: #{code || "ok"}"
+
+    case Fio.Activity.append(%{
+           facility: tool.facility,
+           kind: "tool_call",
+           subject: tool.name,
+           summary: summary
+         }) do
+      {:ok, _} -> :ok
+      other -> Logger.error("activity append failed for #{tool.name}: #{inspect(other)}")
+    end
+  rescue
+    e -> Logger.error("activity append raised for #{tool.name}: #{Exception.message(e)}")
   end
 
   @doc """

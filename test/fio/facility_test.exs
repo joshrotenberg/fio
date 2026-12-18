@@ -1,5 +1,5 @@
 defmodule Fio.FacilityTest do
-  use Fio.MCPCase, async: true
+  use Fio.MCPCase
 
   alias Fio.Facility.{Call, Tool}
   alias Fio.Test.Sample

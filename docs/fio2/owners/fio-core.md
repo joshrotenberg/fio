@@ -11,9 +11,9 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| PR 1: fresh tree, Phoenix app, CI | `fio2/a-skeleton` | #175, open |
-| PR 2: node identity, facility template, MCP endpoint, `nodes_self`, tool reference | `fio2/a-template` | open, held for Josh's review of the MCP surface |
-| PR 3: Activity, fake-backend test setup, live tail page | `fio2/a-activity` | planned |
+| PR 1: fresh tree, Phoenix app, CI | `fio2/a-skeleton` | #175, merged |
+| PR 2: node identity, facility template, MCP endpoint, `nodes_self`, tool reference | `fio2/a-template` | #176, merged |
+| PR 3: Activity, fake-backend test setup, live tail page | `fio2/a-activity` | #177, open |
 | PR 4: one-command laptop release | `fio2/a-release` | planned |
 
 ## Decisions
@@ -32,6 +32,14 @@
 | 2026-12-18 | Schemas may use only keywords snodo's Basic validator enforces, plus annotations; others fail at compile time. `ok` is reserved in output schemas | Nothing advertised that is not enforced (Codex review of PR 2) |
 | 2026-12-18 | The template validates the success payload against the declared output schema itself, so a bad payload is an `internal` error result and not a JSON-RPC failure | One place for shapes |
 | 2026-12-18 | Tool reference is one file, `docs/fio2/tools.md`, from `mix fio.tools`; CI runs `--check` in the dev-env job | Josh reviews the MCP surface regularly. design.md Docs row updated |
+| 2026-12-18 | Activity events live in SQLite table `activity_events` (seq is the primary key); no jsonl mirror yet | Records the machine queries go in the database (custode storage doctrine) |
+| 2026-12-18 | Every tool call appends one `tool_call` event from `Fio.Facility.Call`, synchronously; a failed append is logged and never fails the call | The tool has already run; failing it would misreport its effect. Facilities that write should later commit their record and its event in one transaction |
+| 2026-12-18 | SQLite `journal_mode: :wal, synchronous: :full` | A reported write survives power loss (Codex review of PR 3) |
+| 2026-12-18 | Activity broadcasts mean "changed"; the live page re-reads the tail in seq order | Concurrent appends can broadcast out of order (Codex review of PR 3) |
+| 2026-12-18 | The screens have no sign-in yet: anyone who can reach the port sees the activity page. Host is checked on every path and the release binds loopback | Design settles phone sign-in as "a token per device, and it can wait"; must land before the node is reachable off the laptop (M3) |
+| 2026-12-18 | `activity_tail` is admin only until scoped access can filter what an owner sees | Design: owners must not read other owners' work |
+| 2026-12-18 | Fake-backend setup = `claude` and `codex` stand-ins first on PATH for the whole test suite (set in `config/test.exs` before the app starts, checked in `test_helper.exs`), recording calls and printing canned replies | No gen_agent dependency in A; B adds `GenAgent.Backends.Mock` on top |
+| 2026-12-18 | Tests that call tools over MCP use a shared sandbox (not async) | Tool calls run in snodo executor tasks outside the test's process tree |
 | 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |
 | 2026-12-18 | fio 1's untracked local files (data, dist, node_modules, fio.token, CLAUDE.md, editor caches) moved to `~/Code/github.com/joshrotenberg/fio-1-local-2026-12-18/` on the laptop | Not in git; kept so nothing was deleted |
 

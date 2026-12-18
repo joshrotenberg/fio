@@ -11,10 +11,14 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes],
+  facilities: [Fio.Nodes, Fio.Activity],
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint
+# SQLite in WAL mode with a full sync on commit, so an event or record that a
+# call reported is still there after a power loss, not only after a restart.
+config :fio, Fio.Repo, journal_mode: :wal, synchronous: :full
+
 config :fio, FioWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,

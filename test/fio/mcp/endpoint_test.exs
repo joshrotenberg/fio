@@ -1,5 +1,5 @@
 defmodule Fio.MCP.EndpointTest do
-  use Fio.MCPCase, async: true
+  use Fio.MCPCase
 
   test "nodes_self answers over MCP with the shared result shape" do
     sc = "nodes_self" |> call_tool() |> payload!()

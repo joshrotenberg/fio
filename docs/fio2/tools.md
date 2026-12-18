@@ -8,6 +8,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 
 | Tool | Access | Description |
 |---|---|---|
+| [`activity_tail`](#activity_tail) | admin | The most recent activity events, oldest first. Each is {seq, at, node, facility, kind, subject, summary, ref}. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 
 ## Facility `nodes`
@@ -68,6 +69,105 @@ Output:
     "version",
     "facilities",
     "access"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `activity`
+
+What is happening now, as one ordered stream.
+
+Error codes: `invalid_input`, `forbidden`, `internal`
+
+### activity_tail
+
+The most recent activity events, oldest first. Each is {seq, at, node, facility, kind, subject, summary, ref}.
+
+- Access: admin
+- Calls: `Fio.Activity.tail/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "facility": {
+      "description": "Only events from this facility.",
+      "type": "string"
+    },
+    "limit": {
+      "description": "How many events (default 50, at most 200).",
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "events": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "facility": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "node",
+          "facility",
+          "kind",
+          "subject",
+          "summary",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "events"
   ],
   "type": "object"
 }

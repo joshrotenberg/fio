@@ -18,7 +18,11 @@ defmodule Fio.MCPCase do
     end
   end
 
+  # Tool calls run in snodo's executor tasks, which are not linked to the
+  # test process, so the database sandbox must be shared: tests that use
+  # this case cannot be async.
   setup tags do
+    if tags[:async], do: raise("use Fio.MCPCase without async: true (shared sandbox)")
     Fio.DataCase.setup_sandbox(tags)
     :ok
   end
