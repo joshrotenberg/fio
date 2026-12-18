@@ -15,7 +15,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_agent_notify`](#agents_agent_notify) | admin, scoped | Push an external event into an agent; it reacts with a turn of its own, which shows in job_list. Returns once the event is handed to the agent. |
 | [`agents_agent_start`](#agents_agent_start) | admin | Create a named agent from a persona and option overrides. It keeps its conversation across calls and node restarts. kind defaults to owner. |
 | [`agents_agent_stop`](#agents_agent_stop) | admin | Stop and delete an agent, including one whose saved definition is invalid. |
-| [`agents_agent_update`](#agents_agent_update) | admin | Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. kind and parent update fio's record only. |
+| [`agents_agent_update`](#agents_agent_update) | admin | Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. Changing only kind or parent does not restart it. |
 | [`agents_job_cancel`](#agents_job_cancel) | admin, scoped | Cancel a queued job or interrupt a running one. |
 | [`agents_job_changes`](#agents_job_changes) | admin | Follow jobs without rescanning: without a cursor, a snapshot of active jobs and a cursor; with one, the changes after it ({id, status}), has_more and the next cursor. resync_required comes with a fresh snapshot when the reader fell behind. |
 | [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
@@ -834,8 +834,11 @@ Input:
       "type": "object"
     },
     "parent": {
-      "description": "Who started it: an agent name, or a label such as leader.",
-      "type": "string"
+      "description": "Who started it: an agent name, or a label such as leader. Null clears it on update.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "persona": {
       "description": "Persona name.",
@@ -895,7 +898,7 @@ Output:
 
 ### agents_agent_update
 
-Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. kind and parent update fio's record only.
+Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. Changing only kind or parent does not restart it.
 
 - Access: admin
 - Calls: `Fio.Agents.agent_update/2`
@@ -929,8 +932,11 @@ Input:
       "type": "object"
     },
     "parent": {
-      "description": "Who started it: an agent name, or a label such as leader.",
-      "type": "string"
+      "description": "Who started it: an agent name, or a label such as leader. Null clears it on update.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "persona": {
       "description": "Persona name.",
@@ -1212,8 +1218,11 @@ Input:
       "type": "object"
     },
     "parent": {
-      "description": "Who started it: an agent name, or a label such as leader.",
-      "type": "string"
+      "description": "Who started it: an agent name, or a label such as leader. Null clears it on update.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "persona": {
       "description": "Persona name.",
