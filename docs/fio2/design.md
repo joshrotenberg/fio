@@ -112,7 +112,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 ### Tasks
 
-- Record: Task `{id, title, state, started_by, owner?, persona, job, last_report, question?, options?, outputs, tags, priority}`. This is gen\_agent\_server’s task record plus `started_by` and `owner`.
+- Record: Task `{id, title, state, started_by, owner?, persona, provider, job, last_report, question?, options?, outputs, tags, priority, at}`. This is gen\_agent\_server’s task record plus `started_by`, `owner`, `provider` (the persona’s backend when the task started, kept because a persona can change later; shown as data, never branched on) and `at` (when it last changed).
 - Tools: `tasks_start`, `tasks_get`, `tasks_list`, `tasks_update` (the worker’s own report), `tasks_message`, `tasks_stop`, `tasks_close`, `tasks_changes`.
 - A task that sets `needs_input` shows up in Attention without any other step.
 
@@ -130,7 +130,9 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 ### Attention and Policy
 
-- Records: Ask `{id, from, question, options, answer?, state}`, Gate `{id, from, action, risk, state, decided_by?}`, Rule `{action, scope, mode: act | ask | off}`.
+- Records: Ask `{id, from, question, context?, options, if_unanswered?, answer?, state, at}`, Gate `{id, from, action, context?, risk, if_unanswered?, state, decided_by?, at}`, Rule `{action, scope, mode: act | ask | off}`.
+- `at` is when it was raised; it orders the list. `context` is what the decision is about, at reading weight. `if_unanswered` says what happens if you never answer (“it waits”, “work continues, the ADR waits”). The first of an Ask’s `options` is the recommended one. (Added for the Needs-you screen, package E.)
+- `attention_list` returns `{items}`: open Asks and Gates in one list, each with `kind: ask | gate`, questions before approvals and the oldest first within each.
 - Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`, `policy_list`, `policy_set`, `policy_check`.
 - The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
 
@@ -185,7 +187,7 @@ These are what let several sessions build facilities at once without colliding.
 | Change feeds | Any `*_changes` tool returns a snapshot and a cursor first, then pages after the cursor, and says `resync_required` when the reader fell behind. This is gen\_agent\_server’s pattern |
 | Idempotency | Any tool that starts something takes an `idempotency_key`. A repeat returns the first result |
 | Access | Each tool lists which of admin, scoped and runner may call it. Reads for lower levels leave out free text they should not see |
-| Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll |
+| Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll. The topic is the facility’s name (`"attention"`) and the message is `{:<facility>, change}` (`{:attention, change}`), as Activity does. A screen treats a message as “something changed” and re-reads through the facility’s public functions |
 | Tests | Each facility has tests that run with a fake backend and make no provider calls |
 | Docs | One tool reference, `docs/fio2/tools.md`, generated from the tool declarations by `mix fio.tools`, with a section per facility. CI fails when it is out of date |
 
@@ -202,10 +204,10 @@ LiveView, daisyUI and Tailwind without a Node build step, as custode does. Each 
 
 | Screen | Mockup | Reads |
 | --- | --- | --- |
-| Everything | Design C main | Conversation, Activity, Attention |
+| Everything | Design C main | Conversation, Attention, Tasks (the side pane) |
 | Owner thread | Stream thread | Conversation, Owners, Tasks, Context |
 | Tasks and run trace | Run trace | Tasks, Agents |
-| Needs you | Needs-you inbox, decision | Attention |
+| Needs you | Needs-you inbox, decision | Attention, Activity (recent) |
 | Shared context | Shared context | Context |
 | Nodes | Where work runs | Nodes, Agents |
 | Schedules and rules | Schedules and rules | Schedule, Policy |

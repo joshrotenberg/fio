@@ -14,8 +14,8 @@ defmodule FioWeb.Layouts do
   # with no path is not built yet: it is listed, muted, so the shape of the
   # product is visible, and it is not a link.
   @screens [
-    %{id: :everything, label: "Everything", path: nil, phone: true},
-    %{id: :needs_you, label: "Needs you", path: nil, phone: true},
+    %{id: :everything, label: "Everything", path: "/", phone: true},
+    %{id: :needs_you, label: "Needs you", path: "/needs-you", phone: true},
     %{id: :tasks, label: "Tasks", path: nil, phone: false},
     %{id: :context, label: "Shared context", path: nil, phone: false},
     %{id: :schedules, label: "Schedules and rules", path: nil, phone: false},
@@ -152,7 +152,7 @@ defmodule FioWeb.Layouts do
       aria-current={@current == @screen.id && "page"}
     >
       {@screen.label}
-      <span :if={@count} class="ml-auto font-mono text-xs text-base-content/60">{@count}</span>
+      <span :if={@count} data-count class="ml-auto font-mono text-xs text-base-content/60">{@count}</span>
     </.link>
     """
   end
