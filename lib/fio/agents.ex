@@ -1287,6 +1287,13 @@ defmodule Fio.Agents do
   defp error({:error, :invalid_limit}, _caller),
     do: {:error, :invalid_input, "limit is out of range"}
 
+  # The job could not be written to the job log, so it was not accepted:
+  # nothing runs, and the same call can be made again.
+  defp error({:error, :job_store_unavailable}, _caller),
+    do:
+      {:error, :unavailable,
+       "the job could not be saved, so it was not accepted; nothing is running, try again"}
+
   defp error({:error, reason}, caller)
        when reason in [:manager_unavailable, :server_unavailable],
        do: {:error, :unavailable, "the agent runner is unavailable" <> detail(reason, caller)}
