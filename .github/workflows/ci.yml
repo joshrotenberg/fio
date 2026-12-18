@@ -5,22 +5,28 @@ on:
     branches: [main]
   pull_request:
 
-# Modeled on genagent/custode's CI: the five checks every fio 2 pull request
-# passes (format, compile with warnings as errors, credo, tests, dialyzer).
+permissions:
+  contents: read
+
+# Elixir project standard, row 16: `test` runs `mix quality`, `types` runs
+# `mix quality.types`. fio adds a release smoke test and commit lint. It is an
+# app with no ExDoc, so there is no docs job.
 jobs:
   test:
     runs-on: ubuntu-latest
     env:
       MIX_ENV: test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: erlef/setup-beam@v1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
@@ -29,26 +35,25 @@ jobs:
           restore-keys: mix-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
 
       - run: mix deps.get
-      - run: mix format --check-formatted
-      - run: mix compile --force --warnings-as-errors
-      - run: mix credo --strict
-      - run: mix test
+      - run: mix quality
 
   # Its own job: the PLT build is slow and its cache key differs from the deps
   # cache, so a red type check never delays the other signals.
-  dialyzer:
+  types:
     runs-on: ubuntu-latest
     env:
       MIX_ENV: dev
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: erlef/setup-beam@v1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
@@ -56,30 +61,32 @@ jobs:
           key: mix-dialyzer-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock') }}
           restore-keys: mix-dialyzer-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: priv/plts
           key: plt-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock') }}
 
       - run: mix deps.get
-      # The tool reference is generated from the declarations (dev config, so
-      # test-only facilities are left out); the committed copy must match.
-      - run: mix fio.tools --check
-      - run: mix dialyzer
+      # fio.tools --check: the tool reference is generated from the
+      # declarations (dev config, so test-only facilities are left out); the
+      # committed copy must match. Then Dialyzer.
+      - run: mix quality.types
 
   # Builds the release, boots it from a copy outside the checkout with a
   # fresh data directory, and calls nodes_self over MCP.
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: erlef/setup-beam@v1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
@@ -93,9 +100,10 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Every commit first line is conventional
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
