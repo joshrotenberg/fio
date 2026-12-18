@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fio 2 settings and health</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:100%;min-height:900px;background:#F4F5F7;box-sizing:border-box">
+  <header style="display:flex;align-items:center;gap:10px;padding:14px 28px;border-bottom:1px solid #E1E3E8;background:#FBFBFC;flex-wrap:wrap">
+    <a href="D-Main.dc.html" style="display:flex;align-items:center;gap:10px;color:#16181D"><span style="width:28px;height:28px;border-radius:8px;background:#16181D;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center">f</span><b style="font-size:16px">fio</b></a>
+    <span style="color:#8A90A0">/</span><b style="font-size:15px">Settings and health</b>
+    <span style="font-size:13px;color:#5B6170">this node · Josh's laptop</span>
+  </header>
+  <div style="max-width:1180px;margin:0 auto;padding:24px 28px;display:flex;flex-wrap:wrap;gap:20px">
+
+    <section style="flex:1 1 480px;min-width:0;display:flex;flex-direction:column;gap:12px">
+      <div style="background:#FFF4EA;border:1px solid #F0C9A4;border-radius:12px;padding:14px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px"><div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:#B4500A">ONE THING IS WRONG</div><div style="font-size:15px;font-weight:600;margin-top:2px">Codex is logged out on this node</div><div style="font-size:13px;color:#4A4F5C;margin-top:2px">2 reviews are waiting. Nothing else is affected.</div></div>
+        <button style="height:40px;padding:0 14px;border:0;border-radius:10px;background:#16181D;color:#fff;font-size:13px;font-weight:600">Show me how to fix it</button>
+      </div>
+
+      <h2 style="margin:8px 0 0;font-size:17px">Health</h2>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:4px 14px">
+        <sc-for list="{{ checks }}" as="c" hint-placeholder-count="6">
+          <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #EEF0F3;font-size:13.5px">
+            <span style="width:9px;height:9px;border-radius:5px;background:{{ c.dot }};flex:none"></span>
+            <span style="flex:1;min-width:0"><b style="font-weight:600">{{ c.name }}</b><br><span style="color:#5B6170;font-size:12.5px">{{ c.note }}</span></span>
+            <span style="font-size:12px;font-weight:600;color:{{ c.color }}">{{ c.state }}</span>
+          </div>
+        </sc-for>
+      </div>
+
+      <h2 style="margin:8px 0 0;font-size:17px">Today</h2>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
+        <sc-for list="{{ stats }}" as="s" hint-placeholder-count="3">
+          <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:12px 14px"><div style="font-size:22px;font-weight:700">{{ s.value }}</div><div style="font-size:12.5px;color:#5B6170">{{ s.label }}</div></div>
+        </sc-for>
+      </div>
+    </section>
+
+    <section style="flex:1 1 480px;min-width:0;display:flex;flex-direction:column;gap:12px">
+      <h2 style="margin:0;font-size:17px">The leader's seat</h2>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:13px;color:#4A4F5C;line-height:1.5">One leader at a time. A handover writes a note of what is in flight, so the next leader starts where this one stopped.</div>
+        <fieldset style="border:0;margin:0;padding:0;display:flex;gap:8px;flex-wrap:wrap">
+          <legend style="position:absolute;left:-9999px">Who holds the leader's seat</legend>
+          <label style="flex:1 1 200px;border:2px solid #2448C8;border-radius:10px;padding:10px 12px;font-size:13px;display:flex;gap:8px;align-items:flex-start"><input type="radio" name="seat" checked style="margin-top:3px"><span><b>Outside</b><br><span style="color:#5B6170">Your Claude session with the fio plugin</span></span></label>
+          <label style="flex:1 1 200px;border:1px solid #C9CDD6;border-radius:10px;padding:10px 12px;font-size:13px;display:flex;gap:8px;align-items:flex-start"><input type="radio" name="seat" style="margin-top:3px"><span><b>Inside</b><br><span style="color:#5B6170">A leader fio runs itself, in Everything</span></span></label>
+        </fieldset>
+      </div>
+
+      <h2 style="margin:8px 0 0;font-size:17px">fio builds fio</h2>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:200px"><div style="font-size:14px;font-weight:600">Running 0.3.1 · 2 fixes merged since</div><div style="font-size:12.5px;color:#5B6170">Owner: fio · last update today 9:14 AM, loaded without a restart</div></div><button style="height:40px;padding:0 14px;border:0;border-radius:10px;background:#16181D;color:#fff;font-size:13px;font-weight:600">Update now</button><button style="height:40px;padding:0 14px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">Restart</button></div>
+        <div style="font-size:12.5px;color:#5B6170;line-height:1.5">1 job is running. An update that needs a restart waits for it, or marks it lost and tells you. Nothing is replayed without you.</div>
+      </div>
+
+      <h2 style="margin:8px 0 0;font-size:17px">Settings</h2>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:4px 14px">
+        <sc-for list="{{ settings }}" as="g" hint-placeholder-count="5">
+          <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #EEF0F3;font-size:13.5px"><span style="flex:1;min-width:0"><b style="font-weight:600">{{ g.name }}</b><br><span style="color:#5B6170;font-size:12.5px">{{ g.note }}</span></span><span style="font-size:13px;color:#16181D;font-family:'JetBrains Mono',monospace">{{ g.value }}</span></div>
+        </sc-for>
+      </div>
+      <div style="font-size:12.5px;color:#5B6170">The leader can read and change every setting here. You can also just ask it.</div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = (name, note, state) => ({ name, note, state,
+      dot: state === 'ok' ? '#1F7A4D' : state === 'fix' ? '#B4500A' : '#B9BECB',
+      color: state === 'ok' ? '#1F7A4D' : state === 'fix' ? '#B4500A' : '#5B6170' });
+    return {
+      checks: [
+        C('Claude', 'Logged in on your subscription · 3 sessions', 'ok'),
+        C('Codex', 'Logged out since 9:52 AM', 'fix'),
+        C('GitHub', 'gh signed in', 'ok'),
+        C('Store', 'One file · backed up 8:00 AM', 'ok'),
+        C('Agents', 'Leader, 2 owners, 1 task · all resumed after the last update', 'ok'),
+        C('Peers', '2 of 3 reachable · Linux box asleep', 'idle')
+      ],
+      stats: [
+        { value: '14', label: 'jobs finished' },
+        { value: '2', label: 'waiting on Codex' },
+        { value: '0', label: 'lost' }
+      ],
+      settings: [
+        { name: 'Node name', note: 'Prefix of every record id', value: 'laptop' },
+        { name: 'Default builder', note: 'Persona for new work', value: 'claude-builder' },
+        { name: 'Default reviewer', note: 'Always the other provider', value: 'codex-reviewer' },
+        { name: 'Jobs at once', note: 'Across all agents on this node', value: '4' },
+        { name: 'Quiet hours', note: 'Asks wait for the morning', value: '22:00 to 07:00' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

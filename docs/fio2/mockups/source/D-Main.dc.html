@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Regia everything view, three panes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:100%;min-height:900px;display:flex;flex-wrap:wrap;background:#F4F5F7">
+  <nav style="flex:1 1 220px;max-width:232px;box-sizing:border-box;padding:18px 14px;border-right:1px solid #E1E3E8;background:#FBFBFC;display:flex;flex-direction:column;gap:18px">
+    <div style="display:flex;align-items:center;gap:10px;padding:0 6px"><div style="width:28px;height:28px;border-radius:8px;background:#16181D;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center">r</div><b style="font-size:16px">regia</b></div>
+    <div style="display:flex;flex-direction:column;gap:2px;font-size:14px">
+      <div style="padding:8px;border-radius:8px;background:#E8EDFB;font-weight:600">Everything</div>
+      <div style="padding:8px;display:flex">Tasks<span style="margin-left:auto;font-size:12px;color:#5B6170">14</span></div>
+      <div style="padding:8px;display:flex">Scheduled<span style="margin-left:auto;font-size:12px;color:#5B6170">3</span></div>
+      <a href="D-Context.dc.html" style="padding:8px;color:#16181D">Shared context</a>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:2px;font-size:14px">
+      <div style="font-size:11px;font-weight:600;color:#5B6170;letter-spacing:.06em;text-transform:uppercase;padding:0 8px 6px">Owners</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;background:#2448C8"></span>banco</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;background:#2448C8"></span>regia</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;background:#B4500A"></span>adrs dogfood</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;border:1.5px solid #8A90A0;box-sizing:border-box"></span>Datalevin reading</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:2px;font-size:13px">
+      <div style="font-size:11px;font-weight:600;color:#5B6170;letter-spacing:.06em;text-transform:uppercase;padding:0 8px 6px">Workers</div>
+      <div style="padding:7px 8px;display:flex;flex-direction:column"><span>Claude · cloud</span><span style="font-size:12px;color:#5B6170">3 sessions · subscription</span></div>
+      <div style="padding:7px 8px;display:flex;flex-direction:column"><span>Codex · Josh's Mac</span><span style="font-size:12px;color:#B4500A">waiting for approval</span></div>
+      <div style="padding:7px 8px;display:flex;flex-direction:column"><span>Add a provider</span><span style="font-size:12px;color:#5B6170">Gemini, local model…</span></div>
+    </div>
+  </nav>
+
+  <main style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column">
+    <header style="display:flex;align-items:center;gap:10px;padding:14px 24px;border-bottom:1px solid #E1E3E8;background:#FBFBFC;flex-wrap:wrap">
+      <b style="font-size:15px">Everything</b><span style="font-size:13px;color:#5B6170">one conversation · every owner</span>
+      <div style="margin-left:auto;display:flex;gap:4px;padding:3px;border-radius:10px;background:#E8EAEE" aria-label="Focus">
+        <a href="A-Main.dc.html" style="font-size:13px;padding:0 12px;height:32px;display:flex;align-items:center;border-radius:8px;color:#4A4F5C">Chat</a>
+        <span style="font-size:13px;font-weight:600;padding:0 12px;height:32px;display:flex;align-items:center;border-radius:8px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">Split</span>
+        <a href="B-Main.dc.html" style="font-size:13px;padding:0 12px;height:32px;display:flex;align-items:center;border-radius:8px;color:#4A4F5C">Board</a>
+      </div>
+    </header>
+    <div style="flex:1;padding:22px 24px;display:flex;flex-direction:column;gap:14px;max-width:720px;width:100%;box-sizing:border-box;margin:0 auto;font-size:14px;line-height:1.55">
+      <div style="text-align:center;font-size:12px;color:#5B6170">Today 8:00 AM · morning digest</div>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:14px;padding:14px 16px">
+        Overnight, 3 owners made progress and 1 needs you.
+        <ol style="margin:8px 0 0;padding-left:20px">
+          <li><b>banco:</b> agent review + task reached about 66%. Codex reviewed it while you slept.</li>
+          <li><b>regia:</b> #90 merged. ADR 25 is accepted, so scheduling starts today.</li>
+          <li><b>adrs:</b> wave 0 is ready, but Codex needs your Mac.</li>
+        </ol>
+      </div>
+      <div style="text-align:center;font-size:12px;color:#5B6170">2:04 PM</div>
+      <div style="align-self:flex-end;max-width:80%;background:#2448C8;color:#fff;padding:10px 14px;border-radius:14px">Start adrs wave 0 when the Mac is up. Claude builds, Codex reviews.</div>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:14px;padding:12px 16px">Queued as 3 tasks in adrs. Codex will read the same plan, history and findings Claude wrote, so nobody re-explains anything.</div>
+      <div style="display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:10px 14px;font-size:13px">
+        <span style="font-family:'JetBrains Mono',monospace;color:#5B6170">{:op :task/create :n 3}</span>
+        <span style="margin-left:auto;font-size:11px;padding:2px 8px;border-radius:999px;background:#16181D;color:#fff">Claude</span>
+      </div>
+      <div style="text-align:center;font-size:12px;color:#5B6170">2:40 PM · check-in, nobody asked</div>
+      <div style="background:#FFF6EE;border:1px solid #F1C9A6;border-radius:14px;padding:12px 16px">Your Mac went to sleep, so the adrs session paused at #434. I'll resume when it wakes, or I can move the build to the cloud and keep only Codex's review local.
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button style="height:40px;padding:0 14px;border:0;border-radius:10px;background:#16181D;color:#fff;font-size:13px;font-weight:600">Move build to cloud</button><button style="height:40px;padding:0 14px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">Wait for the Mac</button></div>
+      </div>
+    </div>
+    <div style="padding:14px 24px 20px;border-top:1px solid #E1E3E8;background:#FBFBFC">
+      <div style="max-width:720px;margin:0 auto;display:flex;gap:8px">
+        <label for="c5" style="position:absolute;left:-9999px">Message regia</label>
+        <input id="c5" placeholder="Message regia, or @owner to aim it" style="flex:1;height:48px;border:1px solid #C9CDD6;border-radius:12px;padding:0 16px;font-size:15px;font-family:inherit;background:#fff">
+        <button aria-label="Send" style="width:48px;height:48px;border-radius:12px;border:0;background:#2448C8;color:#fff;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </div>
+    </div>
+  </main>
+
+  <aside style="flex:1 1 320px;max-width:380px;box-sizing:border-box;border-left:1px solid #E1E3E8;background:#FBFBFC;display:flex;flex-direction:column">
+    <div style="padding:16px 18px 10px;display:flex;flex-direction:column;gap:10px">
+      <b style="font-size:16px">Tasks</b>
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        <sc-for list="{{ tabs }}" as="t" hint-placeholder-count="4">
+          <button onClick="{{ t.pick }}" style="height:32px;padding:0 12px;border-radius:999px;border:0;background:{{ t.bg }};color:{{ t.fg }};font-size:13px;font-weight:600">{{ t.label }}</button>
+        </sc-for>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5B6170;height:36px;border:1px dashed #C9CDD6;border-radius:10px;padding:0 10px">+ <input placeholder="Add a task and regia starts on it" style="flex:1;border:0;background:transparent;font-size:13px;font-family:inherit;outline:none"></label>
+    </div>
+    <div style="flex:1;padding:4px 18px 18px;display:flex;flex-direction:column">
+      <sc-for list="{{ tasks }}" as="k" hint-placeholder-count="6">
+        <div style="display:flex;gap:10px;padding:11px 0;border-top:1px solid #EEF0F3">
+          <span style="width:14px;height:14px;border-radius:7px;border:2px solid {{ k.ring }};box-sizing:border-box;flex:none;margin-top:3px"></span>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+            <div style="display:flex;gap:8px;align-items:center"><span style="font-size:14px;font-weight:600;flex:1;min-width:0">{{ k.title }}</span><span style="font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid #16181D;background:{{ k.chipBg }};color:{{ k.chipFg }}">{{ k.who }}</span></div>
+            <div style="font-size:12px;line-height:1.4"><span style="color:{{ k.stColor }};font-weight:600">{{ k.status }}</span><span style="color:#5B6170"> · {{ k.note }}</span></div>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { tab: 'all' }; }
+  renderVals() {
+    const S = { need: ['Needs you', '#B4500A'], review: ['Ready for review', '#1F7A4D'], run: ['Running', '#2448C8'], sched: ['Scheduled', '#5B6170'], done: ['Done', '#1F7A4D'] };
+    const all = [
+      ['Approve Codex session on the Mac', 'You', 'need', 'adrs · asked 2:12 PM'],
+      ['CLI convergence decision', 'You', 'need', 'regia · recommendation ready'],
+      ['Cross-review banco 0.1.0-pre.1', 'Codex', 'review', 'banco · 3 findings, all fixed'],
+      ['Unattended worker pools', 'Claude', 'run', 'regia interval 76 · 35%'],
+      ['#434 serde_json bump', 'Claude', 'run', 'adrs W0 · paused, Mac asleep'],
+      ['Watch open PRs', 'Claude', 'sched', 'every hour · next 3:00 PM'],
+      ['Morning digest', 'Claude', 'sched', 'weekdays 8:00 AM'],
+      ['Summarize Datalevin storage chapter', 'Codex', 'sched', 'Friday · research'],
+      ['Merge regia #90', 'Claude', 'done', 'reviewed by Codex · 1:31 PM']
+    ].map(([title, who, s, note]) => ({ title, who, note, s, status: S[s][0], stColor: S[s][1], ring: S[s][1],
+      chipBg: who === 'Claude' ? '#16181D' : '#fff', chipFg: who === 'Claude' ? '#fff' : '#16181D' }));
+    const tab = this.state.tab;
+    const f = { all: () => true, need: k => k.s === 'need', sched: k => k.s === 'sched', review: k => k.s === 'review' }[tab];
+    return {
+      tasks: all.filter(f),
+      tabs: [['all','All'],['need','Needs you'],['review','Review'],['sched','Scheduled']].map(([id,label]) => ({ label,
+        bg: id === tab ? '#16181D' : '#E8EAEE', fg: id === tab ? '#fff' : '#16181D', pick: () => this.setState({ tab: id }) }))
+    };
+  }
+}
+</script>
+</body>
+</html>

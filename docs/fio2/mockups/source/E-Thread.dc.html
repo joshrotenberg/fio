@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fio 2 owner thread</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:100%;min-height:900px;display:flex;flex-wrap:wrap;background:#F4F5F7">
+  <nav style="flex:1 1 220px;max-width:232px;box-sizing:border-box;padding:18px 14px;border-right:1px solid #E1E3E8;background:#FBFBFC;display:flex;flex-direction:column;gap:18px">
+    <div style="display:flex;align-items:center;gap:10px;padding:0 6px"><div style="width:28px;height:28px;border-radius:8px;background:#16181D;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center">f</div><b style="font-size:16px">fio</b></div>
+    <div style="display:flex;flex-direction:column;gap:2px;font-size:14px">
+      <a href="D-Main.dc.html" style="padding:8px;color:#16181D">Everything</a>
+      <a href="E-Inbox.dc.html" style="padding:8px;color:#16181D;display:flex">Needs you<span style="margin-left:auto;font-size:12px;color:#B4500A;font-weight:600">2</span></a>
+      <a href="E-Rules.dc.html" style="padding:8px;color:#16181D">Schedules and rules</a>
+      <a href="E-Places.dc.html" style="padding:8px;color:#16181D">Nodes</a>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:2px;font-size:14px">
+      <div style="font-size:11px;font-weight:600;color:#5B6170;letter-spacing:.06em;text-transform:uppercase;padding:0 8px 6px">Owners</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;background:#2448C8"></span>banco<span style="margin-left:auto;font-size:11px;color:#5B6170">4 new</span></div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;background:#B4500A"></span>regia</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px;border-radius:8px;background:#E8EDFB;font-weight:600"><span style="width:8px;height:8px;border-radius:4px;background:#B4500A"></span>adrs dogfood</div>
+      <div style="padding:7px 8px;display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:4px;border:1.5px solid #8A90A0;box-sizing:border-box"></span>Datalevin reading</div>
+      <div style="padding:7px 8px;color:#5B6170">+ New owner</div>
+    </div>
+  </nav>
+
+  <main style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column">
+    <header style="display:flex;align-items:center;gap:10px;padding:14px 24px;border-bottom:1px solid #E1E3E8;background:#FBFBFC;flex-wrap:wrap">
+      <a href="D-Main.dc.html" style="font-size:13px;color:#5B6170">Everything</a><span style="color:#8A90A0">/</span>
+      <b style="font-size:15px">adrs dogfood</b><span style="font-size:13px;color:#5B6170">Wave 0 with banco · priority 2</span>
+      <button style="margin-left:auto;height:34px;padding:0 12px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">Pause owner</button>
+    </header>
+    <div style="flex:1;padding:20px 24px;display:flex;flex-direction:column;gap:12px;max-width:720px;width:100%;box-sizing:border-box;margin:0 auto;font-size:14px;line-height:1.55">
+      <div style="text-align:center;font-size:12px;color:#5B6170">Today 2:04 PM</div>
+      <div style="display:flex;gap:8px;align-items:center;font-size:12px;color:#5B6170"><span style="padding:2px 8px;border-radius:999px;background:#E8EDFB;color:#1A3596;font-weight:600">from Everything</span>routed here by the driver</div>
+      <div style="align-self:flex-end;max-width:80%;background:#2448C8;color:#fff;padding:10px 14px;border-radius:14px">Start adrs wave 0 when the Mac is up. Claude builds, Codex reviews.</div>
+      <div style="max-width:88%;background:#fff;border:1px solid #E1E3E8;padding:10px 14px;border-radius:14px">Plan: #434, then #446, then #447. I'll build each on the Sprite and send the review to Codex on your laptop.</div>
+
+      <a href="E-Run.dc.html" style="display:flex;flex-direction:column;gap:6px;background:#fff;border:1px solid #E1E3E8;border-radius:12px;padding:12px 14px;color:#16181D">
+        <span style="display:flex;align-items:center;gap:8px"><b>#434 serde_json bump</b><span style="margin-left:auto;font-size:11px;padding:2px 8px;border-radius:999px;background:#16181D;color:#fff">Claude</span><span style="font-size:11px;color:#5B6170">Sprite</span></span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#5B6170">cargo test --locked · 212 passed</span>
+        <span style="font-size:13px;color:#2448C8;font-weight:600">Open run →</span>
+      </a>
+      <div style="display:flex;align-items:center;gap:10px;font-size:12px;color:#5B6170"><span style="flex:1;height:1px;background:#E1E3E8"></span>handed to Codex on Josh's laptop · 2:31 PM<span style="flex:1;height:1px;background:#E1E3E8"></span></div>
+      <div style="max-width:88%;background:#fff;border:1px solid #16181D;padding:10px 14px;border-radius:14px"><div style="font-size:11px;font-weight:600;color:#5B6170;margin-bottom:2px">Codex · review</div>One minor finding: Cargo.lock also bumps itoa. Say so in the PR body. Otherwise good to merge.</div>
+      <div style="max-width:88%;background:#fff;border:1px solid #E1E3E8;padding:10px 14px;border-radius:14px"><div style="font-size:11px;font-weight:600;color:#5B6170;margin-bottom:2px">Claude · build</div>Amended the PR body. Ready to merge.</div>
+
+      <div style="background:#FFF6EE;border:1px solid #F1C9A6;border-radius:14px;padding:12px 16px">
+        <div style="display:flex;gap:8px;align-items:center;font-size:11px;font-weight:700;color:#B4500A;letter-spacing:.04em">NEEDS YOU<span style="padding:2px 8px;border-radius:999px;background:#fff;border:1px solid #F1C9A6;font-weight:600;letter-spacing:0">also in Everything</span></div>
+        <div style="margin-top:4px">Merge adrs #434? Both providers agree, and checks pass.</div>
+        <sc-if value="{{ open }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button onClick="{{ merge }}" style="height:40px;padding:0 14px;border:0;border-radius:10px;background:#16181D;color:#fff;font-size:13px;font-weight:600">Merge</button><button style="height:40px;padding:0 14px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">Show me the diff</button><button style="height:40px;padding:0 14px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:13px">Always merge for this owner</button></div>
+        </sc-if>
+        <sc-if value="{{ merged }}" hint-placeholder-val="{{ false }}">
+        <div style="margin-top:8px;font-size:13px;font-weight:600;color:#1F7A4D">Merged. Starting #446 on the Sprite.</div>
+        </sc-if>
+      </div>
+    </div>
+    <div style="padding:14px 24px 20px;border-top:1px solid #E1E3E8;background:#FBFBFC">
+      <div style="max-width:720px;margin:0 auto;display:flex;gap:8px">
+        <label for="e1" style="position:absolute;left:-9999px">Message this owner</label>
+        <input id="e1" placeholder="Message adrs dogfood" style="flex:1;height:48px;border:1px solid #C9CDD6;border-radius:12px;padding:0 16px;font-size:15px;font-family:inherit;background:#fff">
+        <button aria-label="Send" style="width:48px;height:48px;border-radius:12px;border:0;background:#2448C8;color:#fff;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </div>
+    </div>
+  </main>
+
+  <aside style="flex:1 1 320px;max-width:380px;box-sizing:border-box;border-left:1px solid #E1E3E8;background:#FBFBFC;padding:16px 18px;display:flex;flex-direction:column;gap:18px">
+    <section style="display:flex;flex-direction:column;gap:8px">
+      <b style="font-size:15px">Tasks for this owner</b>
+      <div style="display:flex;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid #EEF0F3"><span style="width:12px;height:12px;border-radius:6px;border:2px solid #B4500A;box-sizing:border-box;margin-top:3px"></span><span style="flex:1"><b>#434 serde_json bump</b><br><span style="color:#B4500A;font-weight:600">Needs you</span><span style="color:#5B6170"> · merge</span></span></div>
+      <div style="display:flex;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid #EEF0F3"><span style="width:12px;height:12px;border-radius:6px;border:2px solid #5B6170;box-sizing:border-box;margin-top:3px"></span><span style="flex:1"><b>#446 test env scrub</b><br><span style="color:#5B6170">Queued · Claude builds, Codex reviews</span></span></div>
+      <div style="display:flex;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid #EEF0F3"><span style="width:12px;height:12px;border-radius:6px;border:2px solid #5B6170;box-sizing:border-box;margin-top:3px"></span><span style="flex:1"><b>#447 CI doctests, --locked</b><br><span style="color:#5B6170">Queued · Codex builds, Claude reviews</span></span></div>
+    </section>
+    <section style="display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;align-items:center"><b style="font-size:15px">Shared context</b><a href="D-Context.dc.html" style="margin-left:auto;font-size:13px;font-weight:600">Open →</a></div>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.5"><div style="font-size:11px;font-weight:600;color:#5B6170">PLAN · rev 3</div>Wave 0: #434, #446, #447. Merge after cross-review.</div>
+      <div style="background:#fff;border:1px solid #E1E3E8;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.5"><div style="font-size:11px;font-weight:600;color:#5B6170">LATEST FINDING · Codex</div>Cargo.lock also bumps itoa.</div>
+      <div style="font-size:12px;color:#5B6170">Read by Claude, Codex and you. Revision 41.</div>
+    </section>
+    <section style="display:flex;flex-direction:column;gap:6px;font-size:13px">
+      <b style="font-size:15px">Running on</b>
+      <div style="display:flex;justify-content:space-between"><span>Sprite · Claude</span><span style="color:#1F7A4D">online</span></div>
+      <div style="display:flex;justify-content:space-between"><span>Josh's laptop · Codex</span><span style="color:#1F7A4D">online</span></div>
+    </section>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { merged: false }; }
+  renderVals() {
+    return { merged: this.state.merged, open: !this.state.merged, merge: () => this.setState({ merged: true }) };
+  }
+}
+</script>
+</body>
+</html>
