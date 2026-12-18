@@ -219,7 +219,17 @@ defmodule Fio.AgentsWriteTest do
       assert job["status"] == "completed"
       assert job["result"]["text"] =~ "review it"
 
-      assert job["labels"] == nil or job["labels"]["fio.parent"] == "leader"
+      # The scoped caller started it, so it sees its kind and parent.
+      assert job["labels"] == %{"fio.kind" => "task", "fio.parent" => "leader"}
+
+      for view <- ["full", "summary"] do
+        %{"jobs" => jobs} =
+          payload!(
+            call_tool("agents_job_list", %{"parent" => "leader", "view" => view}, access: :scoped)
+          )
+
+        assert job["id"] in Enum.map(jobs, & &1["id"])
+      end
 
       %{"job" => admin_view} =
         payload!(call_tool("agents_job_get", %{"job_id" => job["id"]}))

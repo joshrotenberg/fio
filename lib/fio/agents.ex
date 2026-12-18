@@ -1100,36 +1100,31 @@ defmodule Fio.Agents do
 
   # Each job gets its kind and parent from its labels, a snapshot of its
   # agent's labels at submit. A caller who may not see a job's labels gets
-  # nil, as gen_agent_server's own projection hides them. Jobs from before
-  # job labels fall back to their agent's labels or fio's row.
+  # nil, as gen_agent_server's own projection hides them. Jobs recorded
+  # before job labels (no "labels" key) keep fio's earlier rule: their
+  # agent's labels or fio's row, for whoever can see the job.
   defp with_job_meta(jobs, access) do
     opts = [server: Runtime.server()]
     fulls = Enum.map(jobs, &full_job(&1, opts))
 
     fallback =
       fulls
-      |> Enum.reject(&get_in(&1, ["labels", @kind_label]))
+      |> Enum.reject(&Map.has_key?(&1, "labels"))
       |> Enum.map(& &1["agent"])
       |> legacy_meta()
 
     jobs
     |> Enum.zip(fulls)
-    |> Enum.map(fn {job, full} ->
-      meta =
-        cond do
-          not labels_visible?(full["id"] || job["id"], access) ->
-            @no_meta
-
-          kind = get_in(full, ["labels", @kind_label]) ->
-            %{"kind" => kind, "parent" => full["labels"][@parent_label]}
-
-          true ->
-            fallback[full["agent"]] || @no_meta
-        end
-
-      Map.merge(job, meta)
-    end)
+    |> Enum.map(fn {job, full} -> Map.merge(job, job_meta(full, job, fallback, access)) end)
   end
+
+  defp job_meta(%{"labels" => labels} = full, job, _fallback, access) do
+    if is_map(labels) and labels_visible?(full["id"] || job["id"], access),
+      do: %{"kind" => labels[@kind_label], "parent" => labels[@parent_label]},
+      else: @no_meta
+  end
+
+  defp job_meta(full, _job, fallback, _access), do: fallback[full["agent"]] || @no_meta
 
   # Kind and parent of jobs without labels, by agent name.
   defp legacy_meta(agents) do
@@ -1148,8 +1143,12 @@ defmodule Fio.Agents do
   defp labels_visible?(_id, :admin), do: true
   defp labels_visible?(nil, _access), do: false
 
+  # Also a run the shared scoped token started itself: it gave those labels,
+  # though gen_agent_server shows runners only labels of runner_access agents.
   defp labels_visible?(id, :runner),
-    do: GenAgentServer.job_labels_visible?(id, actor: :runner, server: Runtime.server())
+    do:
+      GenAgentServer.job_labels_visible?(id, actor: :runner, server: Runtime.server()) or
+        shared_runner_job?(id)
 
   defp labels_visible?(id, %Scope{} = scope),
     do: GenAgentServer.job_labels_visible?(id, scope: scope, server: Runtime.server())
