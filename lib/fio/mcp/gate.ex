@@ -1,7 +1,8 @@
 defmodule Fio.MCP.Gate do
   @moduledoc """
   Serves `/mcp` from the Phoenix endpoint. Mount it before `Plug.Parsers`:
-  snodo reads the body itself. Other paths pass through untouched.
+  snodo reads the body itself. Every other path (the screens) gets the same
+  Host check, step 1 below, and then passes through.
 
   Checks, in this order (ported from gen_agent_server's
   `GenAgentServer.MCP.RequestGate`):
@@ -27,11 +28,24 @@ defmodule Fio.MCP.Gate do
 
   @impl true
   def call(%Plug.Conn{request_path: path} = conn, _opts) do
-    if path == Fio.MCP.path() do
-      conn |> serve(Fio.MCP.state()) |> halt()
-    else
-      conn
+    state = Fio.MCP.state()
+
+    cond do
+      path == Fio.MCP.path() -> conn |> serve(state) |> halt()
+      host_ok?(conn, state) -> conn
+      true -> conn |> send_resp(403, "") |> halt()
     end
+  end
+
+  defp host_ok?(conn, state) do
+    with {:ok, conn} <- authority(conn),
+         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts) do
+      true
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
   end
 
   defp serve(conn, state) do

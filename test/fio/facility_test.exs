@@ -139,6 +139,13 @@ defmodule Fio.FacilityTest do
       resp = call_tool("sample_echo", %{})
       assert resp["result"]["isError"] == true
     end
+
+    test "input that breaks the schema is invalid_input in fio's shape" do
+      assert %{"ok" => false, "error" => %{"code" => "invalid_input", "message" => msg}} =
+               "sample_echo" |> call_tool(%{"text" => 5}) |> payload!()
+
+      assert msg =~ "arguments.text"
+    end
   end
 
   describe "access" do

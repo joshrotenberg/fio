@@ -19,9 +19,10 @@ defmodule Fio.Facility.Call do
   not plain data or breaks its schema) become `internal` with a fixed public
   message; the detail goes to the node's log only.
 
-  One exception to the shape: a call whose arguments miss a `required` key
-  or break the input schema is refused by snodo before it reaches here, as
-  an `isError` result with a plain text message.
+  Arguments are checked against the input schema here (`invalid_input`). One
+  exception to the shape: a call that misses a `required` key is refused by
+  snodo before it reaches here, as an `isError` result with a plain text
+  message.
   """
 
   require Logger
@@ -79,10 +80,16 @@ defmodule Fio.Facility.Call do
   @spec payload(Tool.t(), map(), Fio.Facility.caller()) :: map()
   def payload(%Tool{} = tool, args, caller) do
     outcome =
-      if allowed?(tool, caller["access"]),
-        do: invoke(tool, args, caller),
-        else:
+      cond do
+        not allowed?(tool, caller["access"]) ->
           {:error, "forbidden", "#{tool.name} is not available with #{caller["access"]} access"}
+
+        problem = input_problem(tool, args) ->
+          {:error, "invalid_input", problem}
+
+        true ->
+          invoke(tool, args, caller)
+      end
 
     case normalize(tool, outcome) do
       {:ok, map} -> map
@@ -92,6 +99,14 @@ defmodule Fio.Facility.Call do
     e ->
       log(tool, "failed while shaping its result", Exception.format(:error, e, __STACKTRACE__))
       error_payload("internal", @internal_message)
+  end
+
+  defp input_problem(tool, args) do
+    case Validator.validate(args, tool.input) do
+      :ok -> nil
+      {:error, %{path: path, message: msg}} -> Enum.join(["arguments" | path], ".") <> ": " <> msg
+      {:error, _} -> "arguments do not match the input schema"
+    end
   end
 
   defp invoke(%Tool{module: module, fun: fun, arity: arity} = tool, args, caller) do

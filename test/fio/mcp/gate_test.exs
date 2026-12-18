@@ -14,7 +14,7 @@ defmodule Fio.MCP.GateTest do
     assert status([{"host", "evil.example:4002"}, bearer()]) == 403
     assert status([{"host", "localhost:9999"}, bearer()]) == 403
     assert status([{"host", "localhost"}, bearer()]) == 403
-    assert status([bearer()]) == 403
+    # No Host header falls back to the routed authority: see the :authority test.
     assert status([{"host", host()}, {"host", host()}, bearer()]) == 403
     assert status([{"host", "127.0.0.1:4002"}, bearer()]) == 200
     assert status([{"host", "[::1]:4002"}, bearer()]) == 200
@@ -79,6 +79,18 @@ defmodule Fio.MCP.GateTest do
 
   test "Host is checked before the token" do
     assert status([{"host", "evil.example:4002"}]) == 403
+  end
+
+  test "screens get the same Host check" do
+    conn =
+      %{
+        Phoenix.ConnTest.build_conn()
+        | req_headers: [{"host", "evil.example:4002"}],
+          host: "evil.example"
+      }
+      |> Phoenix.ConnTest.dispatch(FioWeb.Endpoint, :get, "/")
+
+    assert conn.status == 403
   end
 
   test "other paths are not touched" do

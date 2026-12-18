@@ -39,6 +39,8 @@ config :fio,
 
 config :fio, Fio.MCP,
   allowed_origins: ["http://localhost:4002"],
+  # The endpoint's defaults, plus Phoenix.ConnTest's host for screen tests.
+  allowed_hosts: ["localhost:4002", "127.0.0.1:4002", "[::1]:4002", "www.example.com"],
   tokens: %{
     admin: "test-admin-token-0000000000",
     scoped: "test-scoped-token-000000000",

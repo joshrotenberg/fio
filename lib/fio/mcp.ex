@@ -42,7 +42,10 @@ defmodule Fio.MCP do
       router: router,
       protocols: @protocols,
       capabilities: %{"tools" => %{}},
-      schema_validator: Snodo.Schema.Validator.Basic,
+      # Fio.Facility.Call validates input and output itself, so bad input is
+      # fio's invalid_input shape and is recorded like any call. snodo still
+      # refuses a call that misses a required key before it gets there.
+      schema_validator: Snodo.Schema.Validator.Passthrough,
       authorization: {Fio.MCP.Policy, []},
       server_info: %{"name" => "fio-#{Fio.Node.name()}", "version" => Fio.Node.version()},
       instructions:
