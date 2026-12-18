@@ -5,7 +5,7 @@ defmodule Fio.AgentsTest do
 
   @starter ~w(claude-builder claude-reviewer codex-builder codex-reviewer)
   @read_tools ~w(agents_persona_list agents_persona_get agents_agent_list agents_agent_get
-                 agents_job_get agents_job_wait agents_job_list agents_monitor agents_usage)
+                 agents_job_get agents_job_wait agents_job_list agents_monitor)
 
   defp server, do: [server: Runtime.server()]
 
@@ -26,6 +26,8 @@ defmodule Fio.AgentsTest do
         assert Enum.all?(@read_tools, &(&1 in names)), "#{access}: #{inspect(names)}"
       end
 
+      assert "agents_usage" in (list_tools(:admin) |> Enum.map(& &1["name"]))
+      refute "agents_usage" in (list_tools(:scoped) |> Enum.map(& &1["name"]))
       refute :runner |> list_tools() |> Enum.any?(&String.starts_with?(&1["name"], "agents_"))
     end
   end
@@ -99,6 +101,14 @@ defmodule Fio.AgentsTest do
                payload!(call_tool("agents_job_get", %{"job_id" => id, "view" => "summary"}))
 
       refute Map.has_key?(summary, "result")
+
+      # The agent keeps its conversation across turns.
+      {:ok, second} = GenAgentServer.submit(name, "again", server())
+
+      assert %{"job" => %{"result" => %{"text" => text}}} =
+               payload!(call_tool("agents_job_wait", %{"job_id" => second, "wait_seconds" => 5}))
+
+      assert text =~ "again | history=1 | first=hello"
     end
 
     test "scoped callers see only metadata of a job an admin created" do
@@ -120,6 +130,25 @@ defmodule Fio.AgentsTest do
       refute Map.has_key?(entry, "prompt")
     end
 
+    test "scoped callers cannot see jobs of an agent closed to runners" do
+      name = start_agent!()
+      {:ok, id} = GenAgentServer.submit(name, "closed work", server())
+      {:ok, _} = GenAgentServer.await(id, 5_000, server())
+
+      assert %{"error" => %{"code" => "not_found"}} =
+               payload!(call_tool("agents_job_get", %{"job_id" => id}, access: :scoped))
+
+      assert %{"error" => %{"code" => "not_found"}} =
+               payload!(call_tool("agents_job_wait", %{"job_id" => id}, access: :scoped))
+
+      for view <- ["full", "summary"] do
+        %{"jobs" => jobs} =
+          payload!(call_tool("agents_job_list", %{"view" => view}, access: :scoped))
+
+        refute Enum.any?(jobs, &(&1["id"] == id))
+      end
+    end
+
     test "job_list filters by agent, and an unknown job is not_found" do
       name = start_agent!()
       {:ok, id} = GenAgentServer.submit(name, "one", server())
@@ -137,18 +166,25 @@ defmodule Fio.AgentsTest do
   end
 
   describe "monitor and usage" do
-    test "both answer for admin and scoped" do
+    test "monitor answers for admin and scoped, usage for admin only" do
       for access <- [:admin, :scoped] do
         assert %{"ok" => true} = payload!(call_tool("agents_monitor", %{}, access: access))
-
-        assert %{"ok" => true, "total" => _} =
-                 payload!(call_tool("agents_usage", %{}, access: access))
       end
+
+      assert %{"ok" => true, "total" => _} = payload!(call_tool("agents_usage"))
+
+      assert %{"error" => %{"code" => "forbidden"}} =
+               payload!(call_tool("agents_usage", %{}, access: :scoped))
     end
 
     test "monitor refuses a limit out of range at the schema" do
       assert %{"ok" => false, "error" => %{"code" => "invalid_input"}} =
                payload!(call_tool("agents_monitor", %{"limit" => 99}))
+    end
+
+    test "integer arguments sent as 1.0 work" do
+      assert %{"ok" => true} = payload!(call_tool("agents_monitor", %{"limit" => 2.0}))
+      assert %{"ok" => true} = payload!(call_tool("agents_job_list", %{"limit" => 1.0}))
     end
   end
 

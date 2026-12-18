@@ -17,7 +17,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_monitor`](#agents_monitor) | admin, scoped | Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health. |
 | [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
 | [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
-| [`agents_usage`](#agents_usage) | admin, scoped | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. |
+| [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 
 ## Facility `nodes`
@@ -614,9 +614,9 @@ Output:
 
 ### agents_usage
 
-Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown.
+Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents.
 
-- Access: admin, scoped
+- Access: admin
 - Calls: `Fio.Agents.usage/2`
 - Annotations: `{"readOnlyHint":true}`
 

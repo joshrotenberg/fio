@@ -29,7 +29,7 @@ defmodule Fio.Test.FakeAgentBackend do
     ]
   end
 
-  @doc "The table holding conversations by session id."
+  @doc "The table holding conversations by session id. Created by test_helper.exs."
   def table do
     if :ets.whereis(:fio_fake_conversations) == :undefined,
       do: :ets.new(:fio_fake_conversations, [:named_table, :public, :set])

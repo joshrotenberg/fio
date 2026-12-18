@@ -28,6 +28,8 @@
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
 | 2026-12-18 | Starter personas in `config :fio, Fio.Agents, personas:`: `claude-builder` (accept_edits), `codex-builder` (workspace_write, never ask), `claude-reviewer` (plan), `codex-reviewer` (read_only, never ask). Saved state wins over the seeds | Brief B step 5 |
 | 2026-12-18 | Access: admin maps to gen_agent_server admin, scoped to its runner role, runner gets no agents tools | Design: a task cannot start agents or read other work; until C, the runner role is one shared principal |
+| 2026-12-18 | Integer arguments sent as `1.0` are truncated before use | The schema check accepts them (Codex review of B1) |
+| 2026-12-18 | Reviews: B1 had a Codex review. From B2 on, a fresh Claude reviewer with no shared context, until Codex is back; Codex once, low model and effort, for B's done-check | Josh, 2026-12-18: Codex usage nearly used up |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -38,6 +40,9 @@
 | Safe error text for runners | `runner_describe` is private to `MCP.Helpers` | fio writes its own messages from the error tag and never passes backend text |
 | More than one restricted principal | One runner principal (issue 153) | Every scoped caller is the same runner subject and sees all runner-created work |
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
+| Runners must not see jobs of ordinary agents closed to them | Only task-agent jobs are hidden from runners (`reject_hidden`); usage shows every agent | fio filters scoped job reads: visible only if the agent is reachable now, or the job is a one-off run a runner started. `agents_usage` is admin only |
+| A job accepted or settled is on disk before the call returns | The job log writer is asynchronous: an abrupt stop can lose an accepted job or a settled result | Nothing yet; written down. Ask: a synchronous (or acknowledged) write for acceptance and settlement |
+| Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
 
 ## Next session needs to know
 

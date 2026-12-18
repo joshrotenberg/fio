@@ -218,7 +218,7 @@ defmodule Fio.Agents do
   @doc "Waits for a job to finish, or for the timeout, and returns it."
   @spec job_wait(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def job_wait(%{"job_id" => id} = args, caller),
-    do: read_job(id, Map.get(args, "wait_seconds", 60), args, caller)
+    do: read_job(id, int(args, "wait_seconds", 60), args, caller)
 
   tool(:job_list,
     description: "Recent jobs, newest first, as brief entries. Filter by agent and status.",
@@ -246,23 +246,28 @@ defmodule Fio.Agents do
   @spec job_list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def job_list(args, caller) do
     role = role(caller)
+    limit = int(args, "limit", 20)
+    # A scoped caller's list is filtered after the read, so read the most.
+    read_limit = if role == :runner, do: 200, else: limit
 
     opts = [
       agent: args["agent"],
       status: args["status"],
-      limit: Map.get(args, "limit", 20),
+      limit: read_limit,
       server: Runtime.server()
     ]
 
     jobs =
       case Map.get(args, "view", "full") do
         "summary" ->
-          GenAgentServer.list_job_summaries(opts, role)
+          opts |> GenAgentServer.list_job_summaries(role) |> visible(role) |> Enum.take(limit)
 
         "full" ->
           opts
           |> Keyword.put(:actor, role)
           |> GenAgentServer.list_jobs()
+          |> visible(role)
+          |> Enum.take(limit)
           |> Enum.map(&list_entry(&1, role))
       end
 
@@ -283,7 +288,7 @@ defmodule Fio.Agents do
   @doc "A bounded snapshot of live work."
   @spec monitor(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def monitor(args, caller) do
-    opts = Keyword.put(read_opts(caller), :limit, Map.get(args, "limit", 10))
+    opts = Keyword.put(read_opts(caller), :limit, int(args, "limit", 10))
 
     case GenAgentServer.monitor(opts) do
       snapshot when is_map(snapshot) -> {:ok, snapshot}
@@ -294,8 +299,9 @@ defmodule Fio.Agents do
   tool(:usage,
     description:
       "Token and cost totals for settled jobs since the node started, by agent, persona and " <>
-        "backend. Filters apply to every breakdown.",
-    access: @read,
+        "backend. Filters apply to every breakdown. Admin only until scoped access can limit " <>
+        "the totals to the caller's own agents.",
+    access: [:admin],
     annotations: @read_only,
     input: %{
       "agent" => @agent_name,
@@ -329,21 +335,74 @@ defmodule Fio.Agents do
     role = role(caller)
     view = if Map.get(args, "view") == "summary", do: :summary, else: :full
     opts = [server: Runtime.server()]
-    hidden? = fn -> role == :runner and GenAgentServer.job_hidden_from_runners?(id, opts) end
 
     result =
       cond do
-        hidden?.() -> {:error, {:unknown_job, id}}
+        not visible?(id, role) -> {:error, {:unknown_job, id}}
         seconds > 0 -> GenAgentServer.await(id, seconds * 1000, opts)
         true -> GenAgentServer.get_job(id, opts)
       end
 
     # Access can be revoked while waiting.
-    result = if hidden?.(), do: {:error, {:unknown_job, id}}, else: result
+    result = if visible?(id, role), do: result, else: {:error, {:unknown_job, id}}
 
     case result do
       {:ok, job} -> {:ok, %{"job" => job |> project(role) |> GenAgentServer.JobView.apply(view)}}
       error -> error(error, caller)
+    end
+  catch
+    # The job scheduler restarted while we waited.
+    :exit, _ -> {:error, :unavailable, "the job scheduler is restarting; try again"}
+  end
+
+  # Which jobs a scoped caller may see. gen_agent_server hides only the jobs
+  # of task agents from runners, so fio adds: the job ran on an agent the
+  # caller can reach now, or it was a one-off run a runner started.
+  defp visible?(_id, :admin), do: true
+
+  defp visible?(id, :runner) do
+    case GenAgentServer.get_job(id, server: Runtime.server()) do
+      {:ok, job} -> visible([job], :runner) != []
+      _ -> false
+    end
+  end
+
+  defp visible(jobs, :admin), do: jobs
+
+  defp visible(jobs, :runner) do
+    opts = [server: Runtime.server()]
+
+    reachable =
+      MapSet.new(
+        GenAgentServer.list_agents(server: Runtime.server(), role: :runner),
+        & &1["name"]
+      )
+
+    Enum.filter(jobs, fn %{"id" => id} = job ->
+      full = full_job(job, opts)
+
+      not GenAgentServer.job_hidden_from_runners?(id, opts) and
+        (MapSet.member?(reachable, full["agent"]) or
+           (full["ephemeral"] == true and GenAgentServer.job_created_by(id, opts) == :runner))
+    end)
+  end
+
+  # Summary entries carry no agent; read the full job for them.
+  defp full_job(%{"agent" => _} = job, _opts), do: job
+
+  defp full_job(%{"id" => id}, opts) do
+    case GenAgentServer.get_job(id, opts) do
+      {:ok, job} -> job
+      _ -> %{}
+    end
+  end
+
+  # Integer arguments: JSON allows 1.0 for an integer, and the schema check
+  # accepts it.
+  defp int(args, key, default) do
+    case Map.get(args, key, default) do
+      n when is_float(n) -> trunc(n)
+      n -> n
     end
   end
 
