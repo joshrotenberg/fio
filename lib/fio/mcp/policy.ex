@@ -1,7 +1,8 @@
 defmodule Fio.MCP.Policy do
   @moduledoc """
-  snodo authorization policy: a tool is listed for, and callable by, only the
-  access levels its declaration names.
+  snodo authorization policy for discovery: `tools/list` shows a caller only
+  the tools its access level may call. Calls are not refused here:
+  `Fio.Facility.Call` refuses them with fio's `forbidden` error shape.
   """
 
   @behaviour Snodo.Authorization
@@ -10,7 +11,7 @@ defmodule Fio.MCP.Policy do
   alias Snodo.Authorization.Component
 
   @impl true
-  def authorize(_phase, %Component{kind: :tool, name: name}, context, _opts) do
+  def authorize(:discovery, %Component{kind: :tool, name: name}, context, _opts) do
     caller = Call.caller(context)
 
     with {:ok, tool} <- Fio.MCP.tool(name),

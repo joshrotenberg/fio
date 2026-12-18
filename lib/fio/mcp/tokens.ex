@@ -19,21 +19,62 @@ defmodule Fio.MCP.Tokens do
     validate!(tokens)
   end
 
-  @doc "Reads the token file at `path`, creating it with random tokens if missing."
+  @doc """
+  Reads the token file at `path`, creating it with random tokens if missing.
+
+  The file must be readable by its owner only (mode 0600); anything wider
+  refuses to start. A new file is written inside a directory made private
+  (0700) first, under a unique temporary name, and published with a hard
+  link so two nodes starting at once never overwrite each other: the second
+  reads the first one's file.
+  """
   @spec load_file!(String.t()) :: t()
   def load_file!(path) do
-    if File.exists?(path) do
-      path |> File.read!() |> Jason.decode!() |> Map.new(fn {k, v} -> {to_level(k), v} end)
-    else
-      tokens = Map.new(@levels, &{&1, generate()})
-      File.mkdir_p!(Path.dirname(path))
-      tmp = path <> ".tmp"
-      File.write!(tmp, Jason.encode_to_iodata!(tokens, pretty: true))
-      File.chmod!(tmp, 0o600)
-      File.rename!(tmp, path)
-      tokens
+    if File.exists?(path), do: read_private!(path), else: create!(path)
+  end
+
+  defp read_private!(path) do
+    %File.Stat{mode: mode} = File.stat!(path)
+
+    if Bitwise.band(mode, 0o077) != 0 do
+      raise ArgumentError,
+            "#{path} is readable by other users (mode #{Integer.to_string(Bitwise.band(mode, 0o777), 8)}); " <>
+              "run chmod 600 on it, or delete it to get new tokens"
     end
+
+    path
+    |> File.read!()
+    |> Jason.decode!()
+    |> Map.new(fn {k, v} -> {to_level(k), v} end)
     |> validate!()
+  end
+
+  defp create!(path) do
+    dir = Path.dirname(path)
+
+    unless File.dir?(dir) do
+      File.mkdir_p!(dir)
+      File.chmod!(dir, 0o700)
+    end
+
+    tokens = Map.new(@levels, &{&1, generate()})
+    tmp = Path.join(dir, ".tokens-#{System.unique_integer([:positive])}-#{generate()}.tmp")
+
+    try do
+      # Created empty, made private, then filled: the tokens are never in a
+      # file anyone else can read.
+      File.write!(tmp, "", [:exclusive])
+      File.chmod!(tmp, 0o600)
+      File.write!(tmp, Jason.encode_to_iodata!(tokens, pretty: true))
+
+      case :file.make_link(tmp, path) do
+        :ok -> tokens
+        {:error, :eexist} -> read_private!(path)
+        {:error, reason} -> raise File.Error, reason: reason, action: "link", path: path
+      end
+    after
+      File.rm(tmp)
+    end
   end
 
   @doc "The path of the token file for a data directory."

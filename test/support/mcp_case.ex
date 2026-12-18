@@ -41,11 +41,23 @@ defmodule Fio.MCPCase do
 
     # Set req_headers directly: Plug refuses put_req_header("host", ...), and
     # Bandit passes the real Host header through in req_headers.
+    # conn.host follows the Host header, as Bandit sets it from the same value.
     %{build_conn() | req_headers: headers}
+    |> with_host_from(headers)
     |> put_req_header("content-type", "application/json")
     |> put_req_header("accept", "application/json, text/event-stream")
     |> put_req_header("mcp-protocol-version", "2025-11-25")
     |> post("/mcp", Jason.encode!(body))
+  end
+
+  defp with_host_from(conn, headers) do
+    with [host] <- for({"host", v} <- headers, do: v),
+         [_, name | port] <- Regex.run(~r/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/, host) do
+      port = if port == [], do: 80, else: String.to_integer(hd(port))
+      %{conn | host: name |> String.trim_leading("[") |> String.trim_trailing("]"), port: port}
+    else
+      _ -> conn
+    end
   end
 
   @doc "Calls a tool and returns the decoded JSON-RPC response body."

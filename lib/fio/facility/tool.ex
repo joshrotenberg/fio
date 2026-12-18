@@ -48,8 +48,11 @@ defmodule Fio.Facility.Tool do
   @doc false
   @spec new(module(), String.t(), atom(), keyword()) :: t()
   def new(module, facility, verb, opts) do
-    unless is_atom(verb) and Regex.match?(~r/^[a-z][a-z0-9_]*$/, Atom.to_string(verb)) do
-      raise ArgumentError, "tool verb must be a lower case atom, got: #{inspect(verb)}"
+    # Single underscores only, so each verb maps to one generated module.
+    unless is_atom(verb) and
+             Regex.match?(~r/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/, Atom.to_string(verb)) do
+      raise ArgumentError,
+            "tool verb must be lower case words joined by single underscores, got: #{inspect(verb)}"
     end
 
     known = [:description, :access, :input, :output, :fun, :annotations]
@@ -67,15 +70,21 @@ defmodule Fio.Facility.Tool do
       fun: Keyword.get(opts, :fun, verb),
       description: fetch_description!(opts, verb),
       access: fetch_access!(opts, verb),
-      input: object_schema!(Keyword.get(opts, :input, %{}), :input, verb),
-      output: object_schema!(Keyword.get(opts, :output, %{}), :output, verb),
+      input: opts |> Keyword.get(:input, %{}) |> object_schema!(:input, verb) |> supported!(verb),
+      output:
+        opts
+        |> Keyword.get(:output, %{})
+        |> object_schema!(:output, verb)
+        |> supported!(verb)
+        |> no_ok!(verb),
       annotations: Keyword.get(opts, :annotations, %{})
     }
   end
 
   @doc """
   The output schema advertised over MCP: the declared payload plus `ok: true`.
-  Errors are `isError` results, which MCP does not check against it.
+  Errors are `isError` results, which MCP does not check against it. Count
+  limits on properties are widened by one for `ok`.
   """
   @spec advertised_output(t()) :: map()
   def advertised_output(%__MODULE__{output: output}) do
@@ -86,7 +95,61 @@ defmodule Fio.Facility.Tool do
       &Map.put(&1, "ok", %{"const" => true})
     )
     |> Map.update("required", ["ok"], &["ok" | List.delete(&1, "ok")])
+    |> bump("maxProperties")
+    |> bump("minProperties")
   end
+
+  defp bump(schema, key) do
+    case schema do
+      %{^key => n} when is_integer(n) -> Map.put(schema, key, n + 1)
+      _ -> schema
+    end
+  end
+
+  # Keywords the installed validator (snodo's Basic) enforces, plus pure
+  # annotations. Anything else would be advertised but not enforced.
+  @enforced ~w(type properties required additionalProperties items enum const
+               minLength maxLength pattern minimum maximum exclusiveMinimum
+               exclusiveMaximum minItems maxItems uniqueItems minProperties maxProperties)
+  @annotations ~w(description title default examples $comment)
+
+  @doc false
+  def supported!(schema, verb) do
+    check_keywords!(schema, verb, ["#"])
+    schema
+  end
+
+  defp check_keywords!(schema, verb, path) when is_map(schema),
+    do: Enum.each(schema, &check_keyword!(&1, verb, path))
+
+  defp check_keywords!(_other, _verb, _path), do: :ok
+
+  defp check_keyword!({key, _value}, verb, path)
+       when key not in @enforced and key not in @annotations do
+    raise ArgumentError,
+          "tool #{verb}: schema keyword #{inspect(key)} at #{Enum.join(path, "/")} " <>
+            "is not enforced by the validator; use #{Enum.join(@enforced, ", ")}"
+  end
+
+  defp check_keyword!({"properties", props}, verb, path) when is_map(props),
+    do:
+      Enum.each(props, fn {name, sub} ->
+        check_keywords!(sub, verb, path ++ ["properties", name])
+      end)
+
+  defp check_keyword!({key, sub}, verb, path) when key in ["items", "additionalProperties"],
+    do: check_keywords!(sub, verb, path ++ [key])
+
+  defp check_keyword!(_pair, _verb, _path), do: :ok
+
+  defp no_ok!(%{"properties" => %{"ok" => _}}, verb),
+    do:
+      raise(
+        ArgumentError,
+        "tool #{verb}: \"ok\" is reserved in output schemas; the template adds it"
+      )
+
+  defp no_ok!(schema, _verb), do: schema
 
   defp fetch_description!(opts, verb) do
     case Keyword.get(opts, :description) do

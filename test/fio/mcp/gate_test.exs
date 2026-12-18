@@ -42,6 +42,41 @@ defmodule Fio.MCP.GateTest do
     assert status([{"host", host()}, {"authorization", token(:admin)}]) == 401
   end
 
+  test "the Host header must agree with the authority the server routed by" do
+    conn =
+      %{
+        Phoenix.ConnTest.build_conn()
+        | req_headers: [{"host", host()}, bearer()],
+          host: "evil.example"
+      }
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Phoenix.ConnTest.dispatch(FioWeb.Endpoint, :post, "/mcp", "{}")
+
+    assert conn.status == 403
+  end
+
+  test "with no Host header (HTTP/2 :authority), the routed authority is checked" do
+    conn =
+      %{Phoenix.ConnTest.build_conn() | req_headers: [bearer()], host: "localhost", port: 4002}
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("accept", "application/json, text/event-stream")
+      |> Plug.Conn.put_req_header("mcp-protocol-version", "2025-11-25")
+      |> Phoenix.ConnTest.dispatch(
+        FioWeb.Endpoint,
+        :post,
+        "/mcp",
+        ~s({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})
+      )
+
+    assert conn.status == 200
+
+    evil =
+      %{Phoenix.ConnTest.build_conn() | req_headers: [bearer()], host: "evil.example", port: 4002}
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+
+    assert Phoenix.ConnTest.dispatch(evil, FioWeb.Endpoint, :post, "/mcp", "{}").status == 403
+  end
+
   test "Host is checked before the token" do
     assert status([{"host", "evil.example:4002"}]) == 403
   end

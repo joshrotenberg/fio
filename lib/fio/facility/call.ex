@@ -4,8 +4,8 @@ defmodule Fio.Facility.Call do
 
   Every MCP tool call goes through `run/3`:
 
-    1. The caller's access level must be one the tool lists (the MCP policy
-       also hides the tool from callers who may not use it).
+    1. The caller's access level must be one the tool lists. (The MCP policy
+       also hides the tool from `tools/list` for other levels.)
     2. The facility function runs with plain data.
     3. Its return is shaped. Success is `{"ok": true, ...}` as structured
        content, after the payload is checked against the declared output
@@ -14,6 +14,14 @@ defmodule Fio.Facility.Call do
        errors and snodo sends no structured content with them), with `code`
        checked against the facility's declared list.
     4. A `[:fio, :tool, :call]` telemetry event is emitted.
+
+  Unexpected failures (an exception, an undeclared code, a payload that is
+  not plain data or breaks its schema) become `internal` with a fixed public
+  message; the detail goes to the node's log only.
+
+  One exception to the shape: a call whose arguments miss a `required` key
+  or break the input schema is refused by snodo before it reaches here, as
+  an `isError` result with a plain text message.
   """
 
   require Logger
@@ -21,6 +29,8 @@ defmodule Fio.Facility.Call do
   alias Fio.Facility.Tool
   alias Snodo.Result
   alias Snodo.Schema.Validator.Basic, as: Validator
+
+  @internal_message "internal error; the node's log has the details"
 
   @doc "True when `access` (an atom or its string) may call `tool`."
   @spec allowed?(Tool.t(), term()) :: boolean()
@@ -43,14 +53,9 @@ defmodule Fio.Facility.Call do
   def run(%Tool{} = tool, args, ctx) do
     caller = caller(ctx)
     start = System.monotonic_time()
-
-    outcome =
-      if allowed?(tool, caller["access"]),
-        do: invoke(tool, args, caller),
-        else:
-          {:error, "forbidden", "#{tool.name} is not available with #{caller["access"]} access"}
-
-    {result, ok?, code} = shape(tool, outcome)
+    payload = payload(tool, args, caller)
+    ok? = payload["ok"] == true
+    code = if ok?, do: nil, else: payload["error"]["code"]
 
     :telemetry.execute(
       [:fio, :tool, :call],
@@ -58,13 +63,18 @@ defmodule Fio.Facility.Call do
       %{tool: tool.name, facility: tool.facility, access: caller["access"], ok: ok?, code: code}
     )
 
+    result =
+      if ok?,
+        do: Result.structured(payload),
+        else: Result.error(Jason.encode!(payload))
+
     {:ok, result}
   end
 
   @doc """
   Runs a facility function as a tool call would and returns the shaped
-  payload as plain data, without MCP. Useful in tests and for in-process
-  callers that want the exact wire shape.
+  payload as plain data: `%{"ok" => true, ...}` or the error shape. Always
+  JSON-encodable. Used by `run/3`, and by in-process callers and tests.
   """
   @spec payload(Tool.t(), map(), Fio.Facility.caller()) :: map()
   def payload(%Tool{} = tool, args, caller) do
@@ -78,56 +88,34 @@ defmodule Fio.Facility.Call do
       {:ok, map} -> map
       {:error, code, message} -> error_payload(code, message)
     end
+  rescue
+    e ->
+      log(tool, "failed while shaping its result", Exception.format(:error, e, __STACKTRACE__))
+      error_payload("internal", @internal_message)
   end
 
-  defp invoke(%Tool{module: module, fun: fun, arity: 1}, args, _caller),
-    do: safely(module, fun, [args])
-
-  defp invoke(%Tool{module: module, fun: fun, arity: 2}, args, caller),
-    do: safely(module, fun, [args, caller])
-
-  defp safely(module, fun, argv) do
+  defp invoke(%Tool{module: module, fun: fun, arity: arity} = tool, args, caller) do
+    argv = if arity == 2, do: [args, caller], else: [args]
     apply(module, fun, argv)
   rescue
     e ->
-      Logger.error(
-        "tool function #{inspect(module)}.#{fun} raised: " <>
-          Exception.format(:error, e, __STACKTRACE__)
-      )
-
-      {:error, "internal", "the tool failed: #{Exception.message(e)}"}
+      log(tool, "raised", Exception.format(:error, e, __STACKTRACE__))
+      {:error, "internal", @internal_message}
   end
 
-  defp shape(tool, outcome) do
-    case normalize(tool, outcome) do
-      {:ok, map} ->
-        {Result.structured(map), true, nil}
-
-      {:error, code, message} ->
-        {Result.error(Jason.encode!(error_payload(code, message))), false, code}
-    end
-  end
-
-  # Returns {:ok, json_map_with_ok} | {:error, code, message}.
+  # Returns {:ok, payload_with_ok} | {:error, code, message}.
   defp normalize(tool, {:ok, payload}) when is_map(payload) do
-    case to_json(payload) do
-      {:ok, map} ->
-        map = Map.put(map, "ok", true)
-
-        case Validator.validate(map, Tool.advertised_output(tool)) do
-          :ok ->
-            {:ok, map}
-
-          {:error, reason} ->
-            Logger.error("tool #{tool.name} broke its output schema: #{inspect(reason)}")
-
-            {:error, "internal",
-             "the tool returned a payload that does not match its output schema"}
-        end
-
+    with {:ok, map} <- to_json(payload),
+         :ok <- Validator.validate(map, tool.output) do
+      {:ok, Map.put(map, "ok", true)}
+    else
       :error ->
-        Logger.error("tool #{tool.name} returned a payload that is not JSON: #{inspect(payload)}")
-        {:error, "internal", "the tool returned a payload that is not plain data"}
+        log(tool, "returned a payload that is not plain data", inspect(payload, limit: 20))
+        {:error, "internal", @internal_message}
+
+      {:error, reason} ->
+        log(tool, "broke its output schema", inspect(reason))
+        {:error, "internal", @internal_message}
     end
   end
 
@@ -135,26 +123,39 @@ defmodule Fio.Facility.Call do
        when (is_atom(code) or is_binary(code)) and is_binary(message) do
     code = to_string(code)
 
-    if code in tool.module.__fio_facility__().errors do
-      {:error, code, message}
-    else
-      Logger.error("tool #{tool.name} returned undeclared error code #{inspect(code)}")
-      {:error, "internal", "undeclared error #{code}: #{message}"}
+    cond do
+      code not in tool.module.__fio_facility__().errors ->
+        log(tool, "returned undeclared error code #{inspect(code)}", "")
+        {:error, "internal", @internal_message}
+
+      not String.valid?(message) ->
+        log(tool, "returned an error message that is not UTF-8", "")
+        {:error, code, "(message was not valid UTF-8)"}
+
+      true ->
+        {:error, code, message}
     end
   end
 
   defp normalize(tool, other) do
-    Logger.error("tool #{tool.name} returned an invalid result: #{inspect(other)}")
-    {:error, "internal", "the tool returned an invalid result"}
+    log(tool, "returned an invalid result", inspect(other, limit: 20))
+    {:error, "internal", @internal_message}
   end
 
   defp error_payload(code, message),
     do: %{"ok" => false, "error" => %{"code" => code, "message" => message}}
 
+  # Plain data only: string or atom keys, JSON values. A round trip through
+  # Jason gives string keys and refuses anything else.
   defp to_json(payload) do
     case Jason.encode(payload) do
       {:ok, json} -> {:ok, Jason.decode!(json)}
       {:error, _} -> :error
     end
+  rescue
+    _ -> :error
   end
+
+  defp log(tool, what, detail),
+    do: Logger.error("tool #{tool.name} #{what}#{if detail != "", do: ": " <> detail, else: ""}")
 end

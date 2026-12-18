@@ -11,6 +11,7 @@ defmodule Fio.NodeTest do
              {:ok, %{"node" => "test-node", "kind" => "event", "local" => "42"}}
 
     assert Fio.Node.parse_id("nope") == :error
+    assert Fio.Node.parse_id("Bad Node/owner/x") == :error
   end
 
   test "node names are lower case letters, digits and inner dashes" do
@@ -19,5 +20,6 @@ defmodule Fio.NodeTest do
     refute Fio.Node.valid_name?("-x")
     refute Fio.Node.valid_name?("a/b")
     refute Fio.Node.valid_name?(nil)
+    refute Fio.Node.valid_name?("laptop\n")
   end
 end

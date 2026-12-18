@@ -35,7 +35,8 @@ defmodule Fio.MCP.Gate do
   end
 
   defp serve(conn, state) do
-    with :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
+    with {:ok, conn} <- authority(conn),
+         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
          :ok <- check_origin(get_req_header(conn, "origin"), state.allowed_origins),
          {:ok, access} <- authenticate(get_req_header(conn, "authorization"), state.tokens) do
       conn
@@ -54,6 +55,41 @@ defmodule Fio.MCP.Gate do
       _ = e
       send_resp(conn, 403, "")
   end
+
+  # The authority Bandit routed by (conn.host and conn.port: the Host
+  # header, an HTTP/2 :authority, or an absolute-form target) must agree with
+  # the Host header. With no Host header (HTTP/2 with :authority only), one is
+  # added from conn so this gate and snodo check the same value.
+  defp authority(conn) do
+    case get_req_header(conn, "host") do
+      [] ->
+        {:ok, %{conn | req_headers: [{"host", authority_of(conn)} | conn.req_headers]}}
+
+      [host] ->
+        if routed_host?(host, conn), do: {:ok, conn}, else: :forbidden
+
+      _repeated ->
+        :forbidden
+    end
+  end
+
+  defp routed_host?(host, conn) do
+    case parse_authority(String.trim(host)) do
+      {:ok, name, _port} -> same_host?(strip_brackets(name), strip_brackets(conn.host))
+      :error -> false
+    end
+  end
+
+  defp authority_of(%Plug.Conn{host: host, port: port}) do
+    host =
+      if String.contains?(host, ":") and not String.starts_with?(host, "["),
+        do: "[#{host}]",
+        else: host
+
+    "#{host}:#{port}"
+  end
+
+  defp strip_brackets(name), do: name |> String.trim_leading("[") |> String.trim_trailing("]")
 
   @doc false
   def check_host([host], allowed) do

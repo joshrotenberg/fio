@@ -53,6 +53,27 @@ defmodule Fio.FacilityTest do
         )
       end
 
+      assert_raise ArgumentError, ~r/single underscores/, fn ->
+        compile(
+          "tool :foo__bar, description: \"d\", access: [:admin]\ndef foo__bar(_), do: {:ok, %{}}"
+        )
+      end
+
+      assert_raise ArgumentError, ~r/"oneOf" .* is not enforced/, fn ->
+        compile("""
+        tool :x, description: "d", access: [:admin],
+          input: %{"v" => %{"oneOf" => [%{"type" => "string"}]}}
+        def x(_), do: {:ok, %{}}
+        """)
+      end
+
+      assert_raise ArgumentError, ~r/"ok" is reserved/, fn ->
+        compile("""
+        tool :x, description: "d", access: [:admin], output: %{"ok" => %{"type" => "boolean"}}
+        def x(_), do: {:ok, %{}}
+        """)
+      end
+
       assert_raise CompileError, ~r/not defined/, fn ->
         compile("tool :x, description: \"d\", access: [:admin]")
       end
@@ -86,12 +107,26 @@ defmodule Fio.FacilityTest do
              }
     end
 
-    test "an undeclared code, an exception, or non-JSON data becomes internal" do
-      for name <- ~w(sample_undeclared sample_crash sample_not_json) do
+    test "an undeclared code, an exception, or non-plain data becomes internal, with no detail" do
+      for name <- ~w(sample_undeclared sample_crash sample_not_json sample_tuple_keys) do
         resp = call_tool(name)
         assert resp["result"]["isError"] == true, name
-        assert %{"ok" => false, "error" => %{"code" => "internal"}} = payload!(resp)
+
+        assert %{"ok" => false, "error" => %{"code" => "internal", "message" => msg}} =
+                 payload!(resp)
+
+        refute msg =~ "SECRET", name
+        refute msg =~ "kaboom", name
       end
+    end
+
+    test "an error message that is not UTF-8 is replaced" do
+      assert %{"error" => %{"code" => "not_found", "message" => "(message was not valid UTF-8)"}} =
+               "sample_bad_utf8" |> call_tool() |> payload!()
+    end
+
+    test "output count limits are checked on the payload, not counting ok" do
+      assert %{"ok" => true, "only" => 1} = "sample_one_key" |> call_tool() |> payload!()
     end
 
     test "a payload that breaks its output schema becomes internal" do
@@ -118,9 +153,11 @@ defmodule Fio.FacilityTest do
       assert "nodes_self" in runner and "nodes_self" in scoped
     end
 
-    test "a level that may not call a tool is refused before it runs" do
+    test "a level that may not call a tool gets fio's forbidden shape" do
       resp = call_tool("sample_admin_only", %{}, access: :runner)
-      assert resp["error"]["code"] == -32_003
+      assert resp["result"]["isError"] == true
+
+      assert %{"ok" => false, "error" => %{"code" => "forbidden"}} = payload!(resp)
     end
 
     test "nodes_self reports the caller's level" do

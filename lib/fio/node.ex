@@ -8,7 +8,7 @@ defmodule Fio.Node do
   "Nodes" in `docs/fio2/design.md`.
   """
 
-  @name_format ~r/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+  @name_format ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
 
   @doc "The node's name, for example `\"laptop\"`."
   @spec name() :: String.t()
@@ -38,8 +38,10 @@ defmodule Fio.Node do
   @spec parse_id(String.t()) :: {:ok, %{String.t() => String.t()}} | :error
   def parse_id(id) when is_binary(id) do
     case String.split(id, "/", parts: 3) do
-      [node, kind, local] when node != "" and kind != "" and local != "" ->
-        {:ok, %{"node" => node, "kind" => kind, "local" => local}}
+      [node, kind, local] when kind != "" and local != "" ->
+        if valid_name?(node),
+          do: {:ok, %{"node" => node, "kind" => kind, "local" => local}},
+          else: :error
 
       _ ->
         :error

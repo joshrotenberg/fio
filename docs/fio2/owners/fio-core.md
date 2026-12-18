@@ -28,6 +28,8 @@
 | 2026-12-18 | Host, Origin and bearer checks ported from gen_agent_server's `RequestGate` into `Fio.MCP.Gate`; snodo's own Host/Origin checks get the same lists | "as gen_agent_server does" (Brief A step 5) |
 | 2026-12-18 | Tokens: config, else `FIO_*_TOKEN`, else `<data_dir>/tokens.json` created on first start (0600) | Survives restarts; nothing to set up on the laptop |
 | 2026-12-18 | Errors over MCP are `isError` results whose text is `{ok:false,error:{code,message}}`, not structured content | snodo sends no structured content with an error result and MCP checks no schema on errors. design.md Conventions updated |
+| 2026-12-18 | Access: the MCP policy only filters `tools/list`; a call from a level that may not use a tool gets fio's `forbidden` shape from `Fio.Facility.Call` | One error shape (Codex review of PR 2) |
+| 2026-12-18 | Schemas may use only keywords snodo's Basic validator enforces, plus annotations; others fail at compile time. `ok` is reserved in output schemas | Nothing advertised that is not enforced (Codex review of PR 2) |
 | 2026-12-18 | The template validates the success payload against the declared output schema itself, so a bad payload is an `internal` error result and not a JSON-RPC failure | One place for shapes |
 | 2026-12-18 | Tool reference is one file, `docs/fio2/tools.md`, from `mix fio.tools`; CI runs `--check` in the dev-env job | Josh reviews the MCP surface regularly. design.md Docs row updated |
 | 2026-12-18 | Dev node name `laptop`; a release uses `FIO_NODE_NAME`, else the short host name | |

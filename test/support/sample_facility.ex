@@ -55,7 +55,7 @@ defmodule Fio.Test.Sample do
     access: [:admin]
   )
 
-  def crash(_args), do: raise("kaboom")
+  def crash(_args), do: raise("kaboom SECRET")
 
   tool(:bad_output,
     description: "Returns a payload that breaks its own output schema.",
@@ -75,4 +75,30 @@ defmodule Fio.Test.Sample do
   )
 
   def not_json(_args), do: {:ok, %{"pid" => self()}}
+
+  tool(:tuple_keys,
+    description: "Returns a map with a key that is not a string or atom.",
+    access: [:admin]
+  )
+
+  def tuple_keys(_args), do: {:ok, %{{:a, "SECRET"} => 1}}
+
+  tool(:bad_utf8,
+    description: "Returns an error message that is not UTF-8.",
+    access: [:admin]
+  )
+
+  def bad_utf8(_args), do: {:error, :not_found, <<0xFF, 0xFE>>}
+
+  tool(:one_key,
+    description: "One property, with maxProperties 1.",
+    access: [:admin],
+    output: %{
+      "type" => "object",
+      "properties" => %{"only" => %{"type" => "integer"}},
+      "maxProperties" => 1
+    }
+  )
+
+  def one_key(_args), do: {:ok, %{"only" => 1}}
 end
