@@ -73,10 +73,10 @@ Each facility is one Elixir module with its own tables and one MCP namespace. A 
 | Agents | `agents_*` | Run agent sessions: personas, named agents, jobs, one-off runs, usage | gen\_agent\_server, embedded as a library |
 | Owners | `owners_*` | The registry of owners: subject, kind, checkouts, persona, state | New. Thin layer over Agents |
 | Tasks | `tasks_*` | One-off work with a lifecycle: working, needs input, ready for review, stopped, done, dropped | gen\_agent\_server’s experimental tasks |
-| Context | `context_*` | Shared context every agent reads and writes, scoped to node, owner or task | custode’s memories and journal |
+| Context | `context_*` | Shared memory every agent reads and writes, scoped to node, owner or task: decisions, findings, history, like global ADRs. Not rules | custode’s memories and journal |
 | Activity | `activity_*` | What is happening now, as one ordered stream | custode’s feed |
 | Attention | `attention_*` | What needs you: questions, approvals, and one derived signal per owner | custode’s asks, gates and attention resolver |
-| Policy | `policy_*` | Act, ask or off for each kind of action, with per-owner overrides | custode’s gates and grants |
+| Policy | `policy_*` | Every standing rule in one place: instructions agents are given, and mechanical rules fio applies at hook points (act, ask or off; persona choice; follow-ups; session rotation), layered node, owner, task | custode’s gates and grants |
 | Conversation | `conversation_*` | Messages between you, the leader and owners, in threads | New. Needed when fio runs its own leader |
 | Schedule | `schedule_*` | Time, interval and event triggers; cheap sensors that wake an agent only on change | custode’s routines, beats and sensors |
 | Nodes | `nodes_*` | This node, its peers, and delegating across them | New |
@@ -113,6 +113,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 - Record: Entry `{id, scope: node | owner | task, scope_id, kind: plan | decision | finding | note | fact, text, author, revision, at}`.
 - Tools: `context_put`, `context_get`, `context_list`, `context_search`, `context_brief` (the pack an agent is handed when it starts work in a scope), `context_changes`.
+- Context holds what is known and decided. How work must be done lives in Policy (Josh, 2026-12-18).
 - Rule from the facilities design, unchanged: a session is disposable and context is not. A task started by an owner gets the owner’s brief without being re-told.
 
 ### Activity
@@ -121,11 +122,43 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Tools: `activity_tail`, `activity_changes` (snapshot, then pages after a cursor), `activity_now` (what is running this moment).
 - Every facility writes here. The screens’ live updates and the morning digest both read from it.
 
-### Attention and Policy
+### Attention
 
-- Records: Ask `{id, from, question, options, answer?, state}`, Gate `{id, from, action, risk, state, decided_by?}`, Rule `{action, scope, mode: act | ask | off}`.
-- Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`, `policy_list`, `policy_set`, `policy_check`.
+- Records: Ask `{id, from, question, options, answer?, state}`, Gate `{id, from, action, risk, state, decided_by?}`.
+- Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`.
 - The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
+
+### Policy
+
+The one home for standing rules (Josh, 2026-12-18). No other facility, persona or skill hard-codes a rule; a persona says only who an agent is. Shape proposed and agreed in principle; details to settle when it is built.
+
+- Record: Rule `{id, scope: node | owner | task-kind, scope_id?, kind: instruction | mechanical, hook?, match?, text? | effect?, enabled, source, revision}`.
+- Two kinds of rule:
+  - **Instruction**: text an agent is given. Layered node, then owner, then task, on top of the repository’s own AGENTS.md or CLAUDE.md, which is read as an input and never overwritten. The result is written into the session’s instructions at `agent_start`.
+  - **Mechanical**: applied by fio at a hook point; the agent never has to remember it. Example: `{hook: task_start, match: {kind: review}, effect: {provider: other_than_parent}}`.
+- Hook points, the only places rules act:
+
+| Hook | Rules that act there |
+| --- | --- |
+| `agent_start` | Assemble and write the instructions |
+| `task_start` | Choose persona and provider: alternate Claude and Codex, the other provider reviews |
+| `job_settled` | Follow-ups, such as a review task for a write job |
+| `tool_call` | Act, ask or off for a kind of action, with per-owner overrides |
+| `session_rotate` | When a long-running session rotates (see below) |
+
+- With one backend, provider rules fall back to the same provider in a fresh session.
+- Tools: `policy_list` (everything in force and where it came from), `policy_get`, `policy_set`, `policy_disable`, `policy_check` (what applies to a given hook and subject), `policy_brief` (the instructions a session in a scope would get).
+
+### Session rotation
+
+Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-18). It is the same handover as the leader flip: the session is disposable, the context is not.
+
+1. A trigger fires: a Policy rule at `session_rotate` (context use, tokens, age or turns over a threshold), the agent asking for it, or a person or the leader calling it.
+2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps.
+3. fio starts a fresh session for the same named agent, with the Policy brief, the Context brief and that note.
+4. The old session ends. Running jobs finish under it or are marked lost, as for a restart.
+
+Tool: `agents_rotate` (or `owners_rotate` once Owners exists). Rotation is recorded in Activity.
 
 ### Conversation
 
@@ -230,13 +263,13 @@ In the order I’d take them. Each is one owner-sized job for fio, reviewed by t
 
 | Order | Package | Why here |
 | --- | --- | --- |
-| 1 | Owners and Tasks | fio needs an owner for its own repository before it can steward itself properly |
+| 1 | Owners and Tasks, minimal Policy, session rotation | fio needs an owner for its own repository before it can steward itself properly. Tasks need the provider rules (alternate, cross-review) from the start, and owners need rotation to run for long |
 | 2 | Context | Owners and tasks start sharing what they know instead of being re-told |
 | 3 | Activity in full, and Attention | You can see what is happening and what needs you |
 | 4 | Screens for 1 to 3 | The phone becomes useful |
 | 5 | System: settings, self-update, restart | fio can ship its own fixes end to end |
 | 6 | Conversation, and a leader fio runs itself | The outside session becomes optional |
-| 7 | Policy and Schedule | It acts within rules and speaks first |
+| 7 | Policy in full, and Schedule | It acts within rules and speaks first |
 | 8 | Nodes | A second node joins |
 
 ### What each session is handed
