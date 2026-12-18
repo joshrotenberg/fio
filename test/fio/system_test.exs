@@ -4,6 +4,8 @@ defmodule Fio.SystemTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
   import Phoenix.LiveViewTest
 
+  alias Fio.System.ProviderCheck
+
   @endpoint FioWeb.Endpoint
 
   setup do
@@ -97,7 +99,7 @@ defmodule Fio.SystemTest do
     System.put_env("FIO_FAKE_PROVIDER_SLEEP", "30")
 
     assert {:timeout, message} =
-             Fio.System.ProviderCheck.run("claude", ["auth", "status"], 300)
+             ProviderCheck.run("claude", ["auth", "status"], 300)
 
     assert message =~ "did not answer"
     pid = Path.join(System.fetch_env!("FIO_FAKE_PROVIDER_DIR"), "claude.pid") |> File.read!()
