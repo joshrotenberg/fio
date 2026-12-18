@@ -11,7 +11,7 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| D1: init, plugin, skills, check, notes | `fio2/plugin-d1` | draft PR |
+| D1: init, plugin, skills, check, notes | `fio2/plugin-d1` | #185, draft |
 | D2: verify "done when" once B's `agents_*` tools land; adjust skill names to what B ships | | waiting on B |
 
 ## Decisions
