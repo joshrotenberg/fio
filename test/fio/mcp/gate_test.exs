@@ -1,5 +1,5 @@
 defmodule Fio.MCP.GateTest do
-  use Fio.MCPCase, async: true
+  use Fio.MCPCase
 
   defp status(headers), do: rpc("tools/list", %{}, headers: headers).status
   defp bearer(access \\ :admin), do: {"authorization", "Bearer " <> token(access)}

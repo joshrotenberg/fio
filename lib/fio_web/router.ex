@@ -17,7 +17,7 @@ defmodule FioWeb.Router do
   scope "/", FioWeb do
     pipe_through :browser
 
-    get "/", PageController, :home
+    live "/", ActivityLive
   end
 
   # Other scopes may use custom stacks.

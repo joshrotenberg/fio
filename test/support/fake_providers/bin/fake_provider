@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stand-in for the claude and codex command line tools in tests. It records
+# every invocation and prints a canned reply, so no test can reach a provider.
+# See Fio.FakeProviders.
+name=$(basename "$0")
+log="${FIO_FAKE_PROVIDER_LOG:?FIO_FAKE_PROVIDER_LOG not set}"
+printf '%s' "$name" >> "$log"
+for arg in "$@"; do printf '\t%s' "$arg" >> "$log"; done
+printf '\n' >> "$log"
+reply="${FIO_FAKE_PROVIDER_DIR}/${name}.reply"
+if [ -f "$reply" ]; then
+  cat "$reply"
+else
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"fake %s reply"}\n' "$name"
+fi
+exit "${FIO_FAKE_PROVIDER_EXIT:-0}"
