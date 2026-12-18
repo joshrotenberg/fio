@@ -16,8 +16,9 @@
 | 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, merged |
 | 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
 | 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
-| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, reviewed, findings applied |
-| Release prep: changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; stays 0.7.0 (never released); no tag or Hex publish until Josh says so |
+| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, merged |
+| Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, merged; CHANGELOG lists everything since 0.6.0 under Unreleased; version stays 0.7.0, no tag or publish |
+| 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, merged |
 
 ## Decisions
 
@@ -37,6 +38,9 @@
 | 2026-12-18 | Session agent inference keys on "the session agent is busy", not on the caller; the principal token must stay with the session agent only | Review of #198; documented in the README, delegation depth is effectively 1 under inference |
 | 2026-12-18 | Job change subscription is in-VM only (`subscribe_job_changes`), admin only, no MCP tool; the ref is a monitor alias of the Jobs process | MCP over HTTP has no push channel here; the alias drops late messages after unsubscribe (review of #199) |
 | 2026-12-18 | Agents run under `<server>.Agents` with prompt tasks under `<server>.AgentTasks`; a new manager stops the previous manager's agents before boot | Agents stop with the server, so an in-VM restart relaunches them instead of quarantining them. `GenAgent.stop(name)` with the default supervisor no longer stops them |
+| 2026-12-18 | Stay on a git dependency with no tag or Hex publish until the API settles in M2; 0.7.0 stays unreleased, changes listed under Unreleased | Josh's decision |
+| 2026-12-18 | `run` takes `labels`; a scope's label selector never matches a run agent (internal `"run"` spec key); at boot, the `"principal"` and `"run"` keys are removed from seeds and stored definitions | Labels a caller chooses must not place its run agent in another principal's reach (#202) |
+| 2026-12-18 | Run agents' labels match the `agent_list` labels filter like any agent's; they show `ephemeral: true` so a router can tell | Package B asked for it; flagged in review of #202 and documented rather than filtered; accepted by the build leader on #202 |
 
 ## Next session needs to know
 
@@ -49,8 +53,10 @@
   The repo has no credo or dialyzer.
 - Every PR body has "Tool surface", "Review" and "Local checks" sections and
   updates README.md in the same PR. No version bump, tag or Hex publish: a
-  release is Josh's call. Nothing since v0.6.0 is released; 0.7.0 was never
-  tagged or published, so #201 keeps that number.
+  release is Josh's call (see Decisions). fio pins gen_agent_server by git
+  ref; package B owns the pin. fio main pins `0cca4a2` (#201); the next pin
+  target is `52e034abd975b0843682f5353d4b14fc426e1653` (#202 merge), which
+  includes #196 through #202.
 
 ## Open items
 
@@ -66,6 +72,9 @@ Parts of #153 not covered by #198:
 Known limits:
 
 - The plain runner token can still reach a principal's `run` agents.
+- Run agents' labels are chosen by their caller, so a host that routes work
+  by label with the runner token can match a principal's run agent. Its only
+  marker is `ephemeral: true` (#202).
 - Session agent detection keys on the session agent being busy, not on the
   caller. The principal token must stay with the session agent only, and
   delegation depth is effectively 1 under inference.
