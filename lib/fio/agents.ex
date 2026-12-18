@@ -1176,8 +1176,9 @@ defmodule Fio.Agents do
     match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
   end
 
-  # A call into the job scheduler that timed out or exited: it may still
-  # take effect once the scheduler catches up (a stalled job store holds it).
+  # A call into the job scheduler that exited: Jobs restarted, or fell more
+  # than the facade's call timeout behind. The call may still take effect
+  # once it catches up. (A stalled job store alone is refused cleanly.)
   defp outcome(call) do
     call.()
   catch
