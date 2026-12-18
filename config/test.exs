@@ -34,7 +34,7 @@ config :phoenix,
 # Node identity and MCP tokens for tests. The data directory is per run.
 config :fio,
   node_name: "test-node",
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Test.Sample],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.Test.Sample],
   data_dir: Path.join(System.tmp_dir!(), "fio-test-#{System.os_time()}")
 
 config :fio, Fio.MCP,
@@ -59,3 +59,11 @@ System.put_env(
   "PATH",
   Path.expand("../test/support/fake_providers/bin", __DIR__) <> ":" <> System.get_env("PATH", "")
 )
+
+# Agents run on a fake backend registered under both provider names, so the
+# configured personas load and no test starts a provider.
+config :fio, Fio.Agents,
+  backends: %{
+    "claude" => %{module: Fio.Test.FakeAgentBackend},
+    "codex" => %{module: Fio.Test.FakeAgentBackend}
+  }

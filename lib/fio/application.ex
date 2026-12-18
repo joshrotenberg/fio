@@ -16,6 +16,8 @@ defmodule Fio.Application do
       {Ecto.Migrator, repos: Application.fetch_env!(:fio, :ecto_repos), skip: skip_migrations?()},
       {Phoenix.PubSub, name: Fio.PubSub},
       Fio.MCP.executor_child_spec(),
+      # The agent runner: gen_agent_server with its state in the data dir.
+      Fio.Agents.Runtime,
       # Start to serve requests, typically the last entry
       FioWeb.Endpoint
     ]

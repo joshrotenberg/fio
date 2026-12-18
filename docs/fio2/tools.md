@@ -9,6 +9,15 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | Tool | Access | Description |
 |---|---|---|
 | [`activity_tail`](#activity_tail) | admin | The most recent activity events, oldest first. Each is {seq, at, node, facility, kind, subject, summary, ref}. |
+| [`agents_agent_get`](#agents_agent_get) | admin, scoped | One agent: persona, overrides, effective options, status, session id and whether its working directory exists. |
+| [`agents_agent_list`](#agents_agent_list) | admin, scoped | Named and one-off agents: persona, backend, status, queue and turns. Scoped callers see only agents open to runner access. |
+| [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
+| [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent and status. |
+| [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. |
+| [`agents_monitor`](#agents_monitor) | admin, scoped | Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health. |
+| [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
+| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
+| [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 
 ## Facility `nodes`
@@ -168,6 +177,481 @@ Output:
   "required": [
     "ok",
     "events"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `agents`
+
+Run agent sessions: personas, named agents, jobs, one-off runs, usage.
+
+Error codes: `not_found`, `invalid_input`, `forbidden`, `internal`
+
+### agents_persona_list
+
+Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.persona_list/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {},
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "personas": {
+      "items": {
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extends": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "extends",
+          "backend",
+          "description"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "personas"
+  ],
+  "type": "object"
+}
+```
+
+### agents_persona_get
+
+A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]".
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.persona_get/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "persona"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "ok": {
+      "const": true
+    },
+    "persona": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "name",
+    "persona"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_list
+
+Named and one-off agents: persona, backend, status, queue and turns. Scoped callers see only agents open to runner access.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.agent_list/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {},
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agents": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "agents"
+  ],
+  "type": "object"
+}
+```
+
+### agents_agent_get
+
+One agent: persona, overrides, effective options, status, session id and whether its working directory exists.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.agent_get/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "agent"
+  ],
+  "type": "object"
+}
+```
+
+### agents_job_get
+
+One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error. Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.job_get/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "job_id": {
+      "description": "Job id, from submit, run or job_list.",
+      "type": "string"
+    },
+    "view": {
+      "description": "summary: id, status, timestamps and progress counters only. Default full.",
+      "enum": [
+        "full",
+        "summary"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "job_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "job"
+  ],
+  "type": "object"
+}
+```
+
+### agents_job_wait
+
+Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.job_wait/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "job_id": {
+      "description": "Job id, from submit, run or job_list.",
+      "type": "string"
+    },
+    "view": {
+      "description": "summary: id, status, timestamps and progress counters only. Default full.",
+      "enum": [
+        "full",
+        "summary"
+      ],
+      "type": "string"
+    },
+    "wait_seconds": {
+      "maximum": 600,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "job_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "job"
+  ],
+  "type": "object"
+}
+```
+
+### agents_job_list
+
+Recent jobs, newest first, as brief entries. Filter by agent and status.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.job_list/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "limit": {
+      "description": "Default 20.",
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "status": {
+      "enum": [
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+        "lost"
+      ],
+      "type": "string"
+    },
+    "view": {
+      "description": "summary: id, status, timestamps and progress counters only. Default full.",
+      "enum": [
+        "full",
+        "summary"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "jobs": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "jobs"
+  ],
+  "type": "object"
+}
+```
+
+### agents_monitor
+
+Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health.
+
+- Access: admin, scoped
+- Calls: `Fio.Agents.monitor/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "limit": {
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### agents_usage
+
+Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents.
+
+- Access: admin
+- Calls: `Fio.Agents.usage/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona name.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
   ],
   "type": "object"
 }
