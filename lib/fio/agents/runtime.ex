@@ -84,10 +84,29 @@ defmodule Fio.Agents.Runtime do
     do: config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
 
   @doc "Where the agent state file and the job log live."
-  @spec paths() :: %{state: String.t(), jobs: String.t()}
+  @spec paths() :: %{state: String.t(), jobs: String.t(), work: String.t()}
   def paths do
     dir = Path.join(Fio.Node.data_dir(), "agents")
-    %{state: Path.join(dir, "agents.json"), jobs: Path.join(dir, "jobs.jsonl")}
+
+    %{
+      state: Path.join(dir, "agents.json"),
+      jobs: Path.join(dir, "jobs.jsonl"),
+      work: Path.join(dir, "work")
+    }
+  end
+
+  @doc """
+  An agent started without a working directory runs in `work`, not in the
+  directory the node was started from (often fio's own checkout). A base
+  layer that names one keeps it.
+  """
+  @spec with_work_dir(map(), String.t()) :: map()
+  def with_work_dir(base, work) do
+    options = base["options"] || %{}
+
+    if options["working_dir"],
+      do: base,
+      else: Map.put(base, "options", Map.put(options, "working_dir", work))
   end
 
   @doc false
@@ -96,14 +115,18 @@ defmodule Fio.Agents.Runtime do
     paths = paths()
     File.mkdir_p!(Path.dirname(paths.state))
     File.chmod!(Path.dirname(paths.state), 0o700)
+    File.mkdir_p!(paths.work)
 
     config = config()
     available = available(config)
 
+    seeds = seeds(config, available)
+    seeds = Keyword.update!(seeds, :base, &with_work_dir(&1, paths.work))
+
     opts =
       config
       |> Keyword.take(@passthrough)
-      |> Keyword.merge(seeds(config, available))
+      |> Keyword.merge(seeds)
       |> Keyword.merge(
         name: @server,
         store: {GenAgentServer.Store.File, path: paths.state},
