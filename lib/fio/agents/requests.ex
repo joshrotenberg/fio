@@ -125,6 +125,29 @@ defmodule Fio.Agents.Requests do
 
   defp now, do: DateTime.utc_now()
 
+  @doc """
+  Deletes stored keys older than `ttl_ms` (default: config `requests:
+  [ttl_ms:]`, 24 hours). A repeat after that starts the work again. Claims
+  still in flight are left to the stale-claim rule. Returns the count.
+  """
+  def prune(ttl_ms \\ ttl_ms()) do
+    cutoff = DateTime.add(now(), -ttl_ms, :millisecond)
+
+    {count, _} =
+      Repo.delete_all(
+        from r in __MODULE__, where: not is_nil(r.result) and r.inserted_at < ^cutoff
+      )
+
+    count
+  end
+
+  @doc false
+  def ttl_ms do
+    Application.get_env(:fio, Fio.Agents, [])
+    |> Keyword.get(:requests, [])
+    |> Keyword.get(:ttl_ms, :timer.hours(24))
+  end
+
   @doc false
   def fingerprint(tool, args) do
     canonical = args |> Map.drop(@ignored) |> canonical()

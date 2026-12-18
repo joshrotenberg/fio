@@ -22,6 +22,7 @@ defmodule Fio.Application do
       Fio.Agents.Runtime,
       # Job changes into Activity.
       Fio.Agents.Feed,
+      Fio.Agents.RequestsPruner,
       # Start to serve requests, typically the last entry
       FioWeb.Endpoint
     ]
