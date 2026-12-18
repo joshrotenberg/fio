@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content={get_csrf_token()} />
+    <.live_title default="fio" suffix=" · fio" phx-no-format>{assigns[:page_title]}</.live_title>
+    <%!-- daisyUI 5 and the Tailwind 4 browser build from CDN, LiveView and
+          Phoenix JS from the hex packages' own priv/static: no Node, no asset
+          pipeline (ported from custode's lib/custode_web/layouts.ex). --%>
+    <script>
+      document.documentElement.dataset.theme =
+        window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    </script>
+    <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4">
+    </script>
+    <script src="/vendor/phoenix/phoenix.min.js">
+    </script>
+    <script src="/vendor/phoenix_live_view/phoenix_live_view.min.js">
+    </script>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content");
+        const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
+          longPollFallbackMs: 2500,
+          params: {_csrf_token: csrfToken}
+        });
+        liveSocket.connect();
+        window.liveSocket = liveSocket;
+      });
+    </script>
+  </head>
+  <body class="min-h-screen bg-base-200">
+    {@inner_content}
+  </body>
+</html>

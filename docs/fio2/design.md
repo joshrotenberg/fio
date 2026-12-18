@@ -1,0 +1,281 @@
+# fio 2: detailed design and work packages
+
+Dec 18, 2026 · @Josh Rotenberg
+
+## Shape
+
+fio 2 is an Elixir application. A running copy is a **node**. Every node is a full node: it has every facility, its own store, and its own agents. Nodes know about each other and can delegate to each other. This design builds on [fio 2: facilities design](facilities.md) and replaces the milestone list in [fio 2: staged plan](plan.md). Screens are in the [mockups canvas](mockups/README.md).
+
+Status of this doc: decided points come from Josh on 2026-12-18. Module names, tool names and the work split are my proposal and are meant to be argued with.
+
+### Three kinds of agent
+
+All three are agent sessions. The rules are defaults, not walls.
+
+| Kind | How many | Lifetime | Responsible for | May delegate to | In gen\_agent\_server |
+| --- | --- | --- | --- | --- | --- |
+| Leader | One per node | Long running | The node itself: the main interface and the root of the system | Owners and tasks, on this node or a peer | A named agent, admin access |
+| Owner | Many | Long running | One subject: a repository, a set of repositories, or a topic such as cars or music | Tasks | A named agent with a persona, access scoped to its subject |
+| Task | Many | One job, then gone | One thing: do it, research it, review it, report back | Usually nobody | `run`, a throwaway agent, runner access |
+
+- The leader can do work itself, hand it to an owner, or start a task.
+- An owner can do work itself or start a task.
+- You talk to the leader in the main conversation and to an owner in its own thread. A task reports to whoever started it.
+- Claude and Codex are both available for every kind. A persona names the provider, so “the reviewer is the other provider” is a rule about personas.
+
+### The leader, outside or inside
+
+The leader is a seat, not a process. Whoever holds it has admin access and is where you talk to the node.
+
+|  | Outside leader | Inside leader |
+| --- | --- | --- |
+| What it is | Your ordinary Claude or Codex session, with the fio plugin | A named agent that fio runs, given fio’s own tools |
+| Where you talk to it | In that session, including by Remote Control from the phone | In fio’s Everything screen |
+| Survives you closing the laptop | Only if the session does | Yes |
+| Available from | M1 | M4 |
+
+Flipping between them should be possible because a session is disposable and context is not. The proposal, to be tested and not yet settled:
+
+- The node records who holds the seat. One holder at a time.
+- The leader keeps its working notes in Context under the node’s scope, not only in its own session.
+- A flip is a handover: the outgoing leader writes a short note of what is in flight, the seat changes, and the incoming leader starts from the node’s brief and that note.
+- Worth trying: when both run on the same machine, the inside leader may be able to resume the outside session itself, since gen\_agent\_server can start an agent from an existing session id.
+
+### Layers
+
+| Layer | What it is | Who uses it |
+| --- | --- | --- |
+| Core | Plain Elixir modules, one per facility, with a store and events | Everything below |
+| MCP | One namespaced set of tools per facility, generated from the core | Every agent, including the leader, and any outside session |
+| Screens | Phoenix LiveView, calling the core in-process and following its events | You, on laptop and phone |
+
+Two consequences worth stating:
+
+- **The leader can be an ordinary session.** Because everything is reachable over MCP, the leader can start as your normal Claude or Codex session with the fio plugin installed. fio does not need its own chat screen to be useful. A leader that fio runs itself comes later and uses the same tools.
+- **No side doors.** If a screen can do something an agent cannot, the tool is missing. The reverse is allowed only for reads the screens do not show yet.
+
+### Nodes
+
+| Rule | Detail |
+| --- | --- |
+| Every record has one home node | Ids carry the node, for example `sprite-1/owner/tower-mcp`. Nothing is copied between nodes, so nothing needs syncing |
+| An owner stays on its node | Its checkouts and sessions are there. Another node’s leader reaches it by delegating, not by moving it |
+| Leaders share knowledge | A leader can read a peer’s activity, attention and context through the peer’s tools, with a token for that peer |
+| One node is fine | Local only is a single node. Nothing in M0 to M4 needs a second one |
+| Aware, not identical | Nodes know about each other and can work with each other. A node keeps a rough picture of what its peers have, refreshed now and then and on demand. There is no shared live view of everything, and each node’s leader keeps its own conversation |
+
+## Facilities
+
+Each facility is one Elixir module with its own tables and one MCP namespace. A facility may call another facility’s public functions and nothing else of it. The agents facility comes first; fio builds the rest with it.
+
+| Facility | Namespace | What it is for | Starts from |
+| --- | --- | --- | --- |
+| Agents | `agents_*` | Run agent sessions: personas, named agents, jobs, one-off runs, usage | gen\_agent\_server, embedded as a library |
+| Owners | `owners_*` | The registry of owners: subject, kind, checkouts, persona, state | New. Thin layer over Agents |
+| Tasks | `tasks_*` | One-off work with a lifecycle: working, needs input, ready for review, stopped, done, dropped | gen\_agent\_server’s experimental tasks |
+| Context | `context_*` | Shared context every agent reads and writes, scoped to node, owner or task | custode’s memories and journal |
+| Activity | `activity_*` | What is happening now, as one ordered stream | custode’s feed |
+| Attention | `attention_*` | What needs you: questions, approvals, and one derived signal per owner | custode’s asks, gates and attention resolver |
+| Policy | `policy_*` | Act, ask or off for each kind of action, with per-owner overrides | custode’s gates and grants |
+| Conversation | `conversation_*` | Messages between you, the leader and owners, in threads | New. Needed when fio runs its own leader |
+| Schedule | `schedule_*` | Time, interval and event triggers; cheap sensors that wake an agent only on change | custode’s routines, beats and sensors |
+| Nodes | `nodes_*` | This node, its peers, and delegating across them | New |
+| System | `system_*` | Settings, health check, usage and spend, self-update and restart | custode’s doctor and spend ledger |
+
+### Agents
+
+The core. Everything else is useless without it, and it is nearly all there already.
+
+- Records: Persona, Agent, Job. All three exist in gen\_agent\_server.
+- Tools, kept as gen\_agent\_server names them where they exist: `persona_put`, `persona_get`, `persona_list`, `persona_delete`, `agent_start`, `agent_update`, `agent_stop`, `agent_get`, `agent_list`, `agent_notify`, `agent_message`, `submit`, `run`, `job_get`, `job_list`, `job_wait`, `job_cancel`, `job_changes`, `monitor`, `usage`.
+- What fio adds on top: a `kind` on every agent (leader, owner, task), the parent that started it, and the three access levels below.
+- What fio needs from gen\_agent\_server that is not there yet: scoped runner access (its issue 153), so an owner reaches only its own tasks, and job lineage, so a task’s parent is known. Both are better done upstream than worked around.
+
+| Kind | Access | Can | Cannot |
+| --- | --- | --- | --- |
+| Leader | Admin | Everything | Nothing is closed |
+| Owner | Scoped | Run tasks, read and write its own context, raise questions, read shared context | Change personas, touch another owner, change settings |
+| Task | Runner | Report on itself, read the context it was given | Start agents, read other work |
+
+### Owners
+
+- Record: Owner `{id, name, kind: repo | project | topic, subject, checkouts, persona, agent, state, node}`.
+- Tools: `owners_create`, `owners_get`, `owners_list`, `owners_update`, `owners_pause`, `owners_resume`, `owners_retire`, `owners_ask` (send a prompt to the owner and get a job back).
+- An owner’s agent is started on first use and resumed after a restart, which gen\_agent\_server already does.
+
+### Tasks
+
+- Record: Task `{id, title, state, started_by, owner?, persona, job, last_report, question?, options?, outputs, tags, priority}`. This is gen\_agent\_server’s task record plus `started_by` and `owner`.
+- Tools: `tasks_start`, `tasks_get`, `tasks_list`, `tasks_update` (the worker’s own report), `tasks_message`, `tasks_stop`, `tasks_close`, `tasks_changes`.
+- A task that sets `needs_input` shows up in Attention without any other step.
+
+### Context
+
+- Record: Entry `{id, scope: node | owner | task, scope_id, kind: plan | decision | finding | note | fact, text, author, revision, at}`.
+- Tools: `context_put`, `context_get`, `context_list`, `context_search`, `context_brief` (the pack an agent is handed when it starts work in a scope), `context_changes`.
+- Rule from the facilities design, unchanged: a session is disposable and context is not. A task started by an owner gets the owner’s brief without being re-told.
+
+### Activity
+
+- Record: Event `{seq, at, node, facility, kind, subject, summary, ref}`. Append only.
+- Tools: `activity_tail`, `activity_changes` (snapshot, then pages after a cursor), `activity_now` (what is running this moment).
+- Every facility writes here. The screens’ live updates and the morning digest both read from it.
+
+### Attention and Policy
+
+- Records: Ask `{id, from, question, options, answer?, state}`, Gate `{id, from, action, risk, state, decided_by?}`, Rule `{action, scope, mode: act | ask | off}`.
+- Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`, `policy_list`, `policy_set`, `policy_check`.
+- The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
+
+### Conversation
+
+- Records: Thread `{id, with: leader | owner}`, Message `{id, thread, from, text, at, refs}`.
+- Tools: `conversation_post`, `conversation_list`, `conversation_threads`, `conversation_changes`.
+- Not needed while the leader is an outside session, because that session is the conversation.
+
+### Schedule
+
+- Records: Trigger `{id, kind: time | interval | event, spec, target, prompt, enabled, next_at}`, Sensor `{id, source, last_value}`.
+- Tools: `schedule_create`, `schedule_list`, `schedule_update`, `schedule_enable`, `schedule_disable`, `schedule_run_now`, `schedule_next`.
+
+### Nodes
+
+- Record: Peer `{name, url, token, last_seen}`.
+- Tools: `nodes_self`, `nodes_peers`, `nodes_join`, `nodes_leave`, `nodes_call` (call a named tool on a peer), `nodes_delegate` (start a task on a peer or ask one of its owners).
+
+### System
+
+- Tools: `system_settings_get`, `system_settings_set`, `system_doctor`, `system_usage`, `system_spend`, `system_update` (pull, build, load or restart, report back), `system_restart`.
+- This is where “fio builds fio” lives. The health check says plainly when a provider is logged out, because custode’s silent stall in September came from exactly that.
+
+## Where each piece lives
+
+Rule (Josh, 2026-12-18): if it is general purpose enough it goes into gen\_agent\_server, and if it is fio specific it goes in fio. This extends the test already written in gen\_agent\_server’s layering note: every agent needs it (gen\_agent), every multi-agent host needs it (gen\_agent\_server), or it encodes one team’s choices (the user, here fio).
+
+fio is an umbrella in spirit. Every facility is written so it could be lifted out as its own gen\_agent package, but it starts inside fio and moves only when a second consumer wants it. Separate packages from day one would mean a release and a version bump between fio and each fix to itself.
+
+| Piece | Lives in | Why |
+| --- | --- | --- |
+| Running agents, personas, jobs, usage | gen\_agent\_server | Already there |
+| Scoped access, job lineage, labels on agents | gen\_agent\_server | Any host with more than one tier of agent needs them |
+| Task records | gen\_agent\_server | Already there as experimental; fio’s Tasks is a thin layer over it |
+| Context | fio, a candidate to lift out | Useful to any host, but its shape should be proven in use first |
+| Activity | fio, a candidate to lift out | Same |
+| Schedule | fio, a candidate to lift out | Same |
+| Owners, Attention, Policy, Conversation | fio | They encode how you work with your agents |
+| Nodes, System, screens | fio | They are the product |
+
+## Conventions every facility follows
+
+These are what let several sessions build facilities at once without colliding.
+
+| Topic | Rule |
+| --- | --- |
+| Module | `Fio.<Facility>` is the only public module. It takes and returns plain data: strings, numbers, booleans, lists and maps |
+| Tools | Declared next to the function they call, with an input and output schema. The MCP server is generated from the declarations, so a tool cannot drift from the core |
+| Names | `<facility>_<verb>`, lower case. The agents tools keep gen\_agent\_server’s names under the `agents_` prefix |
+| Results | `{ok: true, ...}` or `{ok: false, error: {code, message}}`. Error codes are a fixed list per facility |
+| Change feeds | Any `*_changes` tool returns a snapshot and a cursor first, then pages after the cursor, and says `resync_required` when the reader fell behind. This is gen\_agent\_server’s pattern |
+| Idempotency | Any tool that starts something takes an `idempotency_key`. A repeat returns the first result |
+| Access | Each tool lists which of admin, scoped and runner may call it. Reads for lower levels leave out free text they should not see |
+| Events | Every write appends to Activity and broadcasts on PubSub. Screens subscribe; they never poll |
+| Tests | Each facility has tests that run with a fake backend and make no provider calls |
+| Docs | Each facility has a short page generated from its tool declarations |
+
+## Storage
+
+- One SQLite database per node, through Ecto. Backup is one file.
+- custode’s rule carries over: records the machine queries live in the database, and text written once for an agent or person to read lives in files.
+- gen\_agent\_server keeps its own state file, job log and task store at first. Moving them into the node’s database is a later choice, made only if two stores cause real trouble.
+- Everything needed after a restart is on disk before the call returns. A Sprite that sleeps loses memory, and a self-update restarts the node.
+
+## Screens
+
+LiveView, daisyUI and Tailwind without a Node build step, as custode does. Each screen reads one or two facilities.
+
+| Screen | Mockup | Reads |
+| --- | --- | --- |
+| Everything | Design C main | Conversation, Activity, Attention |
+| Owner thread | Stream thread | Conversation, Owners, Tasks, Context |
+| Tasks and run trace | Run trace | Tasks, Agents |
+| Needs you | Needs-you inbox, decision | Attention |
+| Shared context | Shared context | Context |
+| Nodes | Where work runs | Nodes, Agents |
+| Schedules and rules | Schedules and rules | Schedule, Policy |
+| Settings and health | Not drawn yet | System |
+
+The mockups still say “stream” where this doc says “owner”. I’ll rename them on the canvas when the design settles.
+
+## Work packages
+
+The build has two stages. In stage one, outside sessions build the skeleton and the agents facility. In stage two, fio builds the rest of itself, with your ordinary Claude or Codex session as its leader.
+
+The build itself runs in fio's shape (Josh, 2026-12-18): the project session is the leader, each subject has a long-running local session as its owner, and reviews and spikes are tasks. Once the agents facility can hold an owner, that owner moves into fio with its notes. The handoff brief has the steps.
+
+### Stage one: built by outside sessions
+
+| Package | Scope | Needs | Done when |
+| --- | --- | --- | --- |
+| A. Skeleton | Park the old fio on a branch. New Phoenix app, node identity, database, the facility template with tool declarations, the generated MCP endpoint with tokens, a minimal Activity (append and tail), fake-backend test setup, checks in CI, a release that runs on the laptop | Nothing | A tool call from an ordinary session reaches the local node and appears in the activity tail |
+| B. Agents | Embed gen\_agent\_server. Expose its tools under `agents_`. Add kind and parent to agents. Wire the three access levels. Provider login shown in the health check. Personas for Claude and Codex builders and reviewers | A’s template | From your session, a Claude task and a Codex review both run through fio, and a restart in the middle loses nothing |
+| C. Upstream | In gen\_agent\_server: scoped runner access and job lineage | Nothing | Released, and B uses the release |
+| D. Plugin | `mix fio.init` installs the fio plugin for Claude Code and Codex, pointing at a node, with a skill that teaches the leader role | A’s endpoint | A fresh session with the plugin can list agents and run a task with no hand-holding |
+| E. Screen shell (optional) | Layout, navigation, theme and the Everything and Needs-you screens on fake data | A | The shell works at phone width |
+
+A goes first and alone, because it fixes the template the others build on. B, C, D and E can then run in parallel, one session each. The seams between them are the facility template and the tool declarations, which is why A must land those before anything else starts.
+
+### Stage two: built through fio
+
+In the order I’d take them. Each is one owner-sized job for fio, reviewed by the other provider.
+
+| Order | Package | Why here |
+| --- | --- | --- |
+| 1 | Owners and Tasks | fio needs an owner for its own repository before it can steward itself properly |
+| 2 | Context | Owners and tasks start sharing what they know instead of being re-told |
+| 3 | Activity in full, and Attention | You can see what is happening and what needs you |
+| 4 | Screens for 1 to 3 | The phone becomes useful |
+| 5 | System: settings, self-update, restart | fio can ship its own fixes end to end |
+| 6 | Conversation, and a leader fio runs itself | The outside session becomes optional |
+| 7 | Policy and Schedule | It acts within rules and speaks first |
+| 8 | Nodes | A second node joins |
+
+### What each session is handed
+
+- This doc, with its package’s row and the conventions section.
+- The facility’s section above for records and tools.
+- The custode or gen\_agent\_server module to lift from, by path.
+- The rule that tool names and record shapes change only by editing this doc first.
+
+## Milestones
+
+| Milestone | Packages | What you can do when it is done |
+| --- | --- | --- |
+| M0 Skeleton | A | Reach a local node from an ordinary session |
+| M1 Agents | B, C, D | Run Claude and Codex work through fio from an ordinary session. **fio takes over here** |
+| M2 Owners, tasks, context | Stage two 1 and 2 | Tell fio’s own owner to fix a fio bug; it runs a task, the other provider reviews |
+| M3 See it | Stage two 3 and 4 | Watch activity and answer what needs you, from your phone. The node moves to a Sprite here |
+| M4 Its own leader | Stage two 5 and 6 | Talk to fio in fio, and have it update and restart itself |
+| M5 Speaks first | Stage two 7 | Get a digest and scheduled checks, within act and ask rules |
+| M6 Peers | Stage two 8 | Delegate from the laptop node to an owner on the Sprite node |
+| M7 Live on it | None | Do a week of real work on it, then choose what is next |
+
+### Where fio takes over
+
+At the end of M1, on your laptop, before any Sprite is involved. From then on the work is done by agents that fio runs, led by your ordinary session with the fio plugin. That is early on purpose: custode’s design note 010 counted about eight restarts that never became a daily driver, and the surest guard is that fio is in daily use, on itself, before most of it exists.
+
+The second handover is M4, when fio’s own leader replaces the outside session.
+
+## Open questions
+
+| Question | Status |
+| --- | --- |
+| Is Owners its own facility? | Settled: its own, but thin |
+| One conversation across nodes, or one per node? | Settled: one per node. Nodes are aware of each other, not identical |
+| How does the phone sign in? | Settled: a token per device, and it can wait. An outside leader with Remote Control covers the phone for now |
+| Does gen\_agent\_server keep its own stores? | Settled: yes at first |
+| What happens to a running job during a self-update? | Settled: it finishes or is marked lost and reported. Hiccups are expected and sessions recover well |
+| Toolchain | Settled: the latest stable Elixir and OTP |
+| When does a Sprite come in? | Settled: not during bootstrap. Proposed for M3 |
+| How does the leader flip between outside and inside? | Open. Proposal above |
+| How much of custode’s code ports, and how much only its design? | Open. Decide per module in each package |
+| How does a Sprite that sleeps run schedules? | Open. Settle in M5 |

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fio 2 needs you inbox</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16181D}
+a{color:#2448C8;text-decoration:none}a:hover{color:#1A3596}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#F4F5F7;display:flex;flex-direction:column;overflow:hidden">
+  <header style="display:flex;align-items:center;gap:10px;padding:16px 18px 12px;background:#FBFBFC;border-bottom:1px solid #E1E3E8">
+    <div style="width:28px;height:28px;border-radius:8px;background:#16181D;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center">f</div>
+    <b style="font-size:17px">Needs you</b><span style="font-size:15px;font-weight:700;color:#B4500A">{{ count }}</span>
+    <span style="margin-left:auto;font-size:12px;color:#5B6170">leader online</span>
+  </header>
+
+  <div style="flex:1;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+    <div style="background:#16181D;color:#fff;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px">
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:#B9BECB"><span style="width:18px;height:18px;border-radius:5px;background:#fff;color:#16181D;font-weight:700;font-size:11px;display:flex;align-items:center;justify-content:center">f</span>fio · notification · 2:36 PM</div>
+      <div style="font-size:14px;font-weight:600">Merge adrs #434?</div>
+      <div style="font-size:13px;color:#D5D8E0">Claude built it, Codex approved. Checks pass.</div>
+    </div>
+    <div style="font-size:12px;color:#5B6170;text-align:center">You only get a notification for a decision. Everything else waits for the digest.</div>
+
+    <sc-for list="{{ asks }}" as="a" hint-placeholder-count="2">
+      <div style="background:#fff;border:1px solid #F1C9A6;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;font-size:11px;font-weight:700;color:#B4500A;letter-spacing:.04em">{{ a.stream }}<span style="margin-left:auto;font-weight:500;color:#5B6170;letter-spacing:0">{{ a.age }}</span></div>
+        <div style="font-size:15px;font-weight:600;line-height:1.35">{{ a.q }}</div>
+        <div style="font-size:13px;color:#4A4F5C;line-height:1.45">{{ a.why }}</div>
+        <sc-if value="{{ a.open }}" hint-placeholder-val="{{ true }}">
+          <div style="display:flex;gap:8px"><button onClick="{{ a.yes }}" style="flex:1;height:44px;border:0;border-radius:10px;background:#16181D;color:#fff;font-size:14px;font-weight:600">{{ a.primary }}</button><button style="flex:1;height:44px;border:1px solid #C9CDD6;border-radius:10px;background:#fff;font-size:14px">{{ a.secondary }}</button></div>
+          <div style="font-size:12px;color:#5B6170">If you don't answer: {{ a.fallback }}</div>
+        </sc-if>
+        <sc-if value="{{ a.done }}" hint-placeholder-val="{{ false }}">
+          <div style="font-size:13px;font-weight:600;color:#1F7A4D">Done: {{ a.primary }}</div>
+        </sc-if>
+      </div>
+    </sc-for>
+
+    <div style="font-size:12px;font-weight:600;color:#5B6170;letter-spacing:.06em;text-transform:uppercase;padding-top:4px">Handled without you · since 1:30 PM</div>
+    <div style="background:#fff;border:1px solid #E1E3E8;border-radius:14px;padding:4px 14px;font-size:13px;line-height:1.45">
+      <div style="padding:9px 0">Linux box went to sleep. Its queued job moved to the laptop.</div>
+      <div style="padding:9px 0;border-top:1px solid #EEF0F3">Codex hit its hourly limit at 1:50 PM. Claude took the next review.</div>
+      <div style="padding:9px 0;border-top:1px solid #EEF0F3">regia #90 merged under your "merge reviewed PRs" rule.</div>
+    </div>
+  </div>
+
+  <nav style="display:flex;border-top:1px solid #E1E3E8;background:#FBFBFC;padding:6px 8px 18px">
+    <a href="D-Main.dc.html" style="flex:1;height:44px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#4A4F5C">Chat</a>
+    <span style="flex:1;height:44px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;border-radius:10px;background:#E8EDFB">Needs you</span>
+    <a href="E-Thread.dc.html" style="flex:1;height:44px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#4A4F5C">Owners</a>
+    <a href="E-Places.dc.html" style="flex:1;height:44px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#4A4F5C">Nodes</a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { done: {} }; }
+  renderVals() {
+    const base = [
+      { id: 1, stream: 'ADRS DOGFOOD', age: '4 min ago', q: 'Merge adrs #434?', why: 'serde_json bump. Claude built it on the Sprite, Codex approved it on your laptop.', primary: 'Merge', secondary: 'Open run', fallback: 'it waits. Merges always ask for this owner.' },
+      { id: 2, stream: 'REGIA', age: '26 min ago', q: "Should banco's CLI and regia's ops converge?", why: 'Blocks the next ADR. Recommended: keep going, converge later.', primary: 'Take the recommendation', secondary: 'See options', fallback: 'work continues on scheduling; the ADR waits.' }
+    ];
+    const d = this.state.done;
+    return { count: base.filter(a => !d[a.id]).length,
+      asks: base.map(a => ({ ...a, open: !d[a.id], done: !!d[a.id], yes: () => this.setState({ done: { ...d, [a.id]: true } }) })) };
+  }
+}
+</script>
+</body>
+</html>
