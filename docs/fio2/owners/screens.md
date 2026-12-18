@@ -20,8 +20,8 @@ Two stacked pull requests.
 
 | Slice | Branch | State |
 |---|---|---|
-| E1: shell, themes, components | `fio2/e-screens` | draft |
-| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | not started |
+| E1: shell, themes, components | `fio2/e-screens` | #180, draft |
+| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | draft, stacked on #180 |
 
 ## Decisions
 
@@ -35,15 +35,28 @@ Two stacked pull requests.
 | 2026-12-18 | Muted text is at least `text-base-content/60` (4.5:1 on cards); `/40` only for disabled navigation | Review of E1 (contrast) |
 | 2026-12-18 | Relative times are computed at render and do not tick; the absolute time is on hover | Kept for the shell; a ticking clock can come with the real screens if it matters |
 | 2026-12-18 | Reviews: E1 by Codex (ran before the switch); from E2 on, a fresh Claude session with no shared context | Josh's Codex usage is nearly out until next week |
+| 2026-12-18 | Screens read facilities through `FioWeb.Sources`, configured by `config :fio, :screen_sources`. Until a facility exists its key points at a fake in `lib/fio/fake` with the design's function names (`list/1` for `attention_list`, `answer/1` for `attention_answer`, ...) | Brief E: fake the data behind the same function names; swapping in the real facility is a config change and deleting the fake |
+| 2026-12-18 | Fake records live in one in-memory Agent (`Fio.Fake.Store`), seeded with invented sample data; fakes broadcast but write nothing to Activity | Stand-in data must not pollute the real event stream |
+| 2026-12-18 | PubSub topic is the facility's name and the message is `{:<facility>, change}`; screens re-read on any message | Matches Activity; written into design.md Conventions |
+| 2026-12-18 | design.md: Ask and Gate gain `at`, `context`, `if_unanswered`; Task gains `provider` and `at`; `attention_list` returns `{items}` ordered | The Needs-you card and the task row need them; ordering "oldest first" needs a time |
+| 2026-12-18 | `FioWeb.Shell` on_mount assigns the needs-you count and owners for the navigation and follows Attention and Owners | One place for what every page's shell shows |
+| 2026-12-18 | DOM ids for records go through `dom_id/2` | Record ids contain `/`, which breaks CSS selectors |
 | 2026-12-18 | No sign-in on the screens | Leader's decision: the release binds loopback and Host is checked on every path; sign-in lands before M3 |
 
 ## Open questions
 
-- None yet.
+- design.md says Everything reads Conversation, Activity and Attention; the mockup's side pane is Tasks. E2 shows Conversation, an Attention banner and the Tasks pane; Activity appears on the Needs-you screen ("Recent activity") and its own page. The leader may want the Screens table updated to add Tasks to Everything.
+- The owner dot in the navigation should show the derived owner signal from Attention. The fake puts signal words in Owner `state`; the real wiring waits for Attention.
 
 ## Next session needs to know
 
 - Read `docs/fio2/README.md`, `design.md` ("Screens" and "Conventions"),
   Brief E in `briefs.md`, and `mockups/README.md`.
-- Every screen wraps its content in `<Layouts.app>`; shared components are in
-  `FioWeb.Components` and are imported into every LiveView.
+- Every screen wraps its content in `<Layouts.app>` (pass `counts={@shell_counts}`
+  and `owners={@shell_owners}`), lives in the `:screens` live_session, and reads
+  facilities through `FioWeb.Sources`. Shared components are in
+  `FioWeb.Components`, imported everywhere.
+- To push a fake event into a running dev node: start it with
+  `elixir --sname fio -S mix phx.server`, then `:rpc.call` into
+  `Fio.Fake.Attention.push/1`, `Fio.Fake.Tasks.push/1` or
+  `Fio.Fake.Conversation.post/1`.

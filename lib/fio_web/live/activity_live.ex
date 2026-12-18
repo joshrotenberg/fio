@@ -37,7 +37,7 @@ defmodule FioWeb.ActivityLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current={:activity}>
+    <Layouts.app flash={@flash} current={:activity} counts={@shell_counts} owners={@shell_owners}>
       <Layouts.pane_header title="Activity" subtitle={"every event on node #{@node_name}"} />
       <div class="mx-auto w-full max-w-3xl p-4">
         <p :if={@count == 0} id="activity-empty" class="text-sm text-base-content/60">

@@ -82,6 +82,14 @@ defmodule FioWeb.Components do
   defp text_class(:success), do: "text-success"
   defp text_class(nil), do: "text-base-content/60"
 
+  @doc """
+  A DOM id for a record id. Record ids carry slashes (`laptop/ask/3`), which
+  are legal in an id but not in a CSS selector; this keeps ids selectable.
+  """
+  @spec dom_id(String.t(), String.t()) :: String.t()
+  def dom_id(prefix, record_id),
+    do: prefix <> "-" <> String.replace(record_id, ~r/[^A-Za-z0-9_-]/, "-")
+
   attr :status, :any, required: true, doc: "a status from `statuses/0` (atom or string)"
   attr :class, :any, default: nil
 

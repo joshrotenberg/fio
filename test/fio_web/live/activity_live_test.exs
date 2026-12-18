@@ -6,7 +6,7 @@ defmodule FioWeb.ActivityLiveTest do
   test "shows the tail and appends new events live", %{conn: conn} do
     {:ok, _} = Fio.Activity.append(%{facility: "test", kind: "note", summary: "before mount"})
 
-    {:ok, view, html} = live(conn, ~p"/")
+    {:ok, view, html} = live(conn, ~p"/activity")
     assert html =~ "before mount"
     assert html =~ "node test-node"
 
@@ -16,7 +16,7 @@ defmodule FioWeb.ActivityLiveTest do
   end
 
   test "an MCP tool call shows up on the page", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
+    {:ok, view, _html} = live(conn, ~p"/activity")
     Fio.MCPCase.call_tool("nodes_self")
     assert render(view) =~ "nodes_self by admin: ok"
   end
