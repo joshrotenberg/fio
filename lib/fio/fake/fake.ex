@@ -16,7 +16,7 @@ defmodule Fio.Fake do
     Phoenix.PubSub.broadcast(Fio.PubSub, Atom.to_string(facility), {facility, change})
   end
 
-  @doc "Validates that `id` names an open record in `records`."
+  @doc "Finds the record with `id` in `records`, in any state."
   @spec find([map()], term()) :: {:ok, map()} | {:error, :not_found, String.t()}
   def find(records, id) do
     case Enum.find(records, &(&1["id"] == id)) do

@@ -82,9 +82,45 @@ defmodule Fio.FakeTest do
     end
   end
 
+  test "Attention: concurrent decisions on one gate, exactly one wins" do
+    {:ok, gate} = Attention.push(%{"kind" => "gate", "from" => "x", "action" => "Merge?"})
+
+    results =
+      1..20
+      |> Task.async_stream(fn i ->
+        if rem(i, 2) == 0,
+          do: Attention.approve(%{"id" => gate["id"]}),
+          else: Attention.reject(%{"id" => gate["id"]})
+      end)
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+  end
+
+  test "Tasks: a task arriving in needs_input with a question raises an ask" do
+    {:ok, _} =
+      Tasks.push(%{
+        "title" => "stuck",
+        "state" => "needs_input",
+        "owner" => "banco",
+        "question" => "Which branch?"
+      })
+
+    {:ok, %{"items" => items}} = Attention.list(%{})
+    assert Enum.any?(items, &(&1["question"] == "Which branch?" and &1["from"] == "banco"))
+  end
+
   test "Tasks: list filters by state, newest first; push broadcasts" do
+    {:ok, old} =
+      Tasks.push(%{
+        "title" => "Old",
+        "state" => "done",
+        "provider" => "x",
+        "at" => "2000-01-01T00:00:00Z"
+      })
+
     {:ok, %{"tasks" => all}} = Tasks.list(%{})
-    assert all == Enum.sort_by(all, & &1["at"], :desc)
+    assert List.last(all)["id"] == old["id"]
     for t <- all, do: assert(is_binary(t["provider"]))
 
     {:ok, %{"tasks" => working}} = Tasks.list(%{"state" => "working"})

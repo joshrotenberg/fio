@@ -152,7 +152,7 @@ defmodule FioWeb.Layouts do
       aria-current={@current == @screen.id && "page"}
     >
       {@screen.label}
-      <span :if={@count} class="ml-auto font-mono text-xs text-base-content/60">{@count}</span>
+      <span :if={@count} data-count class="ml-auto font-mono text-xs text-base-content/60">{@count}</span>
     </.link>
     """
   end

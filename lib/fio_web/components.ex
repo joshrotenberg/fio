@@ -87,8 +87,11 @@ defmodule FioWeb.Components do
   are legal in an id but not in a CSS selector; this keeps ids selectable.
   """
   @spec dom_id(String.t(), String.t()) :: String.t()
-  def dom_id(prefix, record_id),
-    do: prefix <> "-" <> String.replace(record_id, ~r/[^A-Za-z0-9_-]/, "-")
+  def dom_id(prefix, record_id) do
+    # The hash keeps ids apart that differ only in replaced characters.
+    hash = record_id |> :erlang.phash2() |> Integer.to_string(36)
+    "#{prefix}-#{String.replace(record_id, ~r/[^A-Za-z0-9_-]/, "-")}-#{hash}"
+  end
 
   attr :status, :any, required: true, doc: "a status from `statuses/0` (atom or string)"
   attr :class, :any, default: nil

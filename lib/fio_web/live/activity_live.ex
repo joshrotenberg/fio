@@ -34,6 +34,9 @@ defmodule FioWeb.ActivityLive do
      |> stream(:events, Enum.reverse(events), reset: true, limit: @limit)}
   end
 
+  # Attention, Owners and the like: the shell hook already handled them.
+  def handle_info(_message, socket), do: {:noreply, socket}
+
   @impl true
   def render(assigns) do
     ~H"""

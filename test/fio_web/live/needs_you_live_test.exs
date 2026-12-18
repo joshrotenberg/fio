@@ -15,12 +15,13 @@ defmodule FioWeb.NeedsYouLiveTest do
        %{conn: conn} do
     {:ok, view, html} = live(conn, ~p"/needs-you")
 
-    {:ok, %{"items" => [ask, gate]}} = Attention.list(%{})
-    assert ask["kind"] == "ask" and gate["kind"] == "gate"
+    {:ok, %{"items" => [ask, ask2, gate]}} = Attention.list(%{})
+    assert ask["kind"] == "ask" and ask2["kind"] == "ask" and gate["kind"] == "gate"
+    assert ask["at"] <= ask2["at"]
 
     doc = LazyHTML.from_document(html)
     ids = doc |> LazyHTML.query("article") |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> hd()))
-    assert ids == [dom_id("item", ask["id"]), dom_id("item", gate["id"])]
+    assert ids == Enum.map([ask, ask2, gate], &dom_id("item", &1["id"]))
 
     assert has_element?(
              view,
@@ -30,12 +31,12 @@ defmodule FioWeb.NeedsYouLiveTest do
 
     assert has_element?(view, "##{dom_id("item", gate["id"])} button", "Approve")
     assert has_element?(view, "##{dom_id("item", gate["id"])} p", "If you don't answer")
-    assert has_element?(view, "#pane-header h1", "2")
+    assert has_element?(view, "#pane-header h1", "3")
   end
 
   test "answering and approving close items, live", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/needs-you")
-    {:ok, %{"items" => [ask, gate]}} = Attention.list(%{})
+    {:ok, %{"items" => [ask, ask2, gate]}} = Attention.list(%{})
 
     view
     |> element("##{dom_id("item", ask["id"])} button", hd(ask["options"]))
@@ -44,8 +45,14 @@ defmodule FioWeb.NeedsYouLiveTest do
     refute has_element?(view, "##{dom_id("item", ask["id"])}")
     view |> element("##{dom_id("item", gate["id"])} button", "Approve") |> render_click()
     refute has_element?(view, "##{dom_id("item", gate["id"])}")
+    assert has_element?(view, "#nav-needs_you [data-count]", "1")
+
+    view
+    |> element("##{dom_id("item", ask2["id"])} button", hd(ask2["options"]))
+    |> render_click()
+
     assert has_element?(view, "#needs-you-empty")
-    refute has_element?(view, "#nav-needs_you span")
+    refute has_element?(view, "#nav-needs_you [data-count]")
   end
 
   test "a fake ask pushed on PubSub appears without a reload", %{conn: conn} do
@@ -63,7 +70,7 @@ defmodule FioWeb.NeedsYouLiveTest do
 
   test "an item closed elsewhere disappears, and acting on it shows the error", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/needs-you")
-    {:ok, %{"items" => [_ask, gate]}} = Attention.list(%{})
+    {:ok, %{"items" => [_ask, _ask2, gate]}} = Attention.list(%{})
 
     {:ok, _} = Attention.approve(%{"id" => gate["id"]})
     refute has_element?(view, "##{dom_id("item", gate["id"])}")

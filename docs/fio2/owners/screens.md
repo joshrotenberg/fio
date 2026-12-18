@@ -20,8 +20,8 @@ Two stacked pull requests.
 
 | Slice | Branch | State |
 |---|---|---|
-| E1: shell, themes, components | `fio2/e-screens` | #180, draft |
-| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | draft, stacked on #180 |
+| E1: shell, themes, components | `fio2/e-screens` | #180, merged |
+| E2: Everything and Needs-you on fake data | `fio2/e-screens-data` | draft, on main |
 
 ## Decisions
 
@@ -41,11 +41,14 @@ Two stacked pull requests.
 | 2026-12-18 | design.md: Ask and Gate gain `at`, `context`, `if_unanswered`; Task gains `provider` and `at`; `attention_list` returns `{items}` ordered | The Needs-you card and the task row need them; ordering "oldest first" needs a time |
 | 2026-12-18 | `FioWeb.Shell` on_mount assigns the needs-you count and owners for the navigation and follows Attention and Owners | One place for what every page's shell shows |
 | 2026-12-18 | DOM ids for records go through `dom_id/2` | Record ids contain `/`, which breaks CSS selectors |
+| 2026-12-18 | A fake Task that arrives in `needs_input` with a question raises an Ask; the seed has a matching Ask for its `needs_input` task | design.md: such a task "shows up in Attention without any other step" (review of E2) |
+| 2026-12-18 | Fake Attention checks and closes an item in one store step | Two decisions on one item must not both succeed (review of E2); the real facility needs the same |
+| 2026-12-18 | Every screen's `handle_info` ends with a catch-all | The shell hook passes Attention and Owners messages through to every screen (review of E2) |
 | 2026-12-18 | No sign-in on the screens | Leader's decision: the release binds loopback and Host is checked on every path; sign-in lands before M3 |
 
 ## Open questions
 
-- design.md says Everything reads Conversation, Activity and Attention; the mockup's side pane is Tasks. E2 shows Conversation, an Attention banner and the Tasks pane; Activity appears on the Needs-you screen ("Recent activity") and its own page. The leader may want the Screens table updated to add Tasks to Everything.
+- design.md's Screens table now says Everything reads Conversation, Attention and Tasks, and Needs you reads Attention and Activity (E2 changed it to match the mockup's side pane). The leader should confirm.
 - The owner dot in the navigation should show the derived owner signal from Attention. The fake puts signal words in Owner `state`; the real wiring waits for Attention.
 
 ## Next session needs to know

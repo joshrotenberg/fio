@@ -48,10 +48,14 @@ defmodule FioWeb.EverythingLive do
       else: {:noreply, socket}
   end
 
+  # Track the draft, so clearing it after a post is a change LiveView sends.
+  def handle_event("draft", %{"message" => params}, socket),
+    do: {:noreply, assign(socket, form: to_form(params, as: :message))}
+
   def handle_event("post", %{"message" => %{"text" => text}}, socket) do
     case Sources.conversation().post(%{"text" => text}) do
       {:ok, _} -> {:noreply, assign(socket, form: to_form(%{"text" => ""}, as: :message))}
-      {:error, _code, _message} -> {:noreply, socket}
+      {:error, _code, message} -> {:noreply, put_flash(socket, :error, message)}
     end
   end
 
@@ -91,7 +95,10 @@ defmodule FioWeb.EverythingLive do
         </:actions>
       </Layouts.pane_header>
 
-      <div class={["flex min-h-0 flex-1 flex-col", @pane == "tasks" && "max-lg:hidden"]}>
+      <div
+        id="conversation-pane"
+        class={["flex min-h-0 flex-1 flex-col", @pane == "tasks" && "max-lg:hidden"]}
+      >
         <.link
           :if={@shell_counts[:needs_you]}
           id="needs-you-banner"
@@ -138,6 +145,7 @@ defmodule FioWeb.EverythingLive do
         <.form
           for={@form}
           id="composer"
+          phx-change="draft"
           phx-submit="post"
           class="sticky bottom-0 flex gap-2 border-t border-base-300 bg-base-100 p-3"
         >
@@ -154,7 +162,10 @@ defmodule FioWeb.EverythingLive do
         </.form>
       </div>
 
-      <div class={["flex min-h-0 flex-1 flex-col bg-base-100 lg:hidden", @pane != "tasks" && "hidden"]}>
+      <div
+        id="tasks-phone-wrap"
+        class={["flex min-h-0 flex-1 flex-col bg-base-100 lg:hidden", @pane != "tasks" && "hidden"]}
+      >
         <.tasks_pane id="tasks-phone" tasks={@tasks} filter={@filter} filters={@filters} />
       </div>
 

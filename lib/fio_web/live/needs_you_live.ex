@@ -6,6 +6,10 @@ defmodule FioWeb.NeedsYouLive do
   `FioWeb.Sources`, a fake until stage two, and the latest Activity.
   Answers call the design's `attention_answer`, `attention_approve` and
   `attention_reject` functions, so there is no side door.
+
+  It does not subscribe to Attention itself: `FioWeb.Shell` (the
+  `:screens` live_session's on_mount) does, and lets each `{:attention, _}`
+  message through to here. Mount it in that live_session.
   """
 
   use FioWeb, :live_view
@@ -87,6 +91,7 @@ defmodule FioWeb.NeedsYouLive do
                 phx-click="answer"
                 phx-value-id={item["id"]}
                 phx-value-answer={option}
+                phx-disable-with="Sending…"
                 class={[
                   "btn h-auto min-h-10 py-2",
                   if(i == 0, do: "btn-neutral", else: "btn-outline")
@@ -99,6 +104,7 @@ defmodule FioWeb.NeedsYouLive do
                 type="button"
                 phx-click="approve"
                 phx-value-id={item["id"]}
+                phx-disable-with="Approving…"
                 class="btn btn-neutral"
               >
                 Approve
@@ -107,6 +113,7 @@ defmodule FioWeb.NeedsYouLive do
                 type="button"
                 phx-click="reject"
                 phx-value-id={item["id"]}
+                phx-disable-with="Rejecting…"
                 class="btn btn-outline"
               >
                 Reject

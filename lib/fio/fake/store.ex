@@ -24,6 +24,19 @@ defmodule Fio.Fake.Store do
   @spec update(atom(), ([map()] -> [map()])) :: :ok
   def update(facility, fun), do: Agent.update(__MODULE__, &Map.update!(&1, facility, fun))
 
+  @doc """
+  Reads and replaces one fake facility's records in one step: `fun.(records)`
+  returns `{reply, new_records}`. Check-then-write goes here, so two
+  decisions on the same record cannot both succeed.
+  """
+  @spec get_and_update(atom(), ([map()] -> {term(), [map()]})) :: term()
+  def get_and_update(facility, fun) do
+    Agent.get_and_update(__MODULE__, fn state ->
+      {reply, records} = fun.(Map.fetch!(state, facility))
+      {reply, Map.put(state, facility, records)}
+    end)
+  end
+
   @doc "Puts the sample records back, for tests."
   @spec reset() :: :ok
   def reset, do: Agent.update(__MODULE__, fn _ -> seed() end)
@@ -53,7 +66,7 @@ defmodule Fio.Fake.Store do
       ],
       attention: [
         %{
-          "id" => "#{node}/gate/1",
+          "id" => id("gate"),
           "kind" => "gate",
           "from" => "adrs dogfood",
           "action" => "Merge adrs #434?",
@@ -65,7 +78,7 @@ defmodule Fio.Fake.Store do
           "at" => ago(4)
         },
         %{
-          "id" => "#{node}/ask/1",
+          "id" => id("ask"),
           "kind" => "ask",
           "from" => "fio",
           "question" => "Should the screens and the plugin share one status vocabulary?",
@@ -75,47 +88,55 @@ defmodule Fio.Fake.Store do
           "answer" => nil,
           "state" => "open",
           "at" => ago(26)
+        },
+        %{
+          "id" => id("ask"),
+          "kind" => "ask",
+          "from" => "adrs dogfood",
+          "question" => "Approve the review session?",
+          "context" => "The review task needs a session on the laptop to read the checkout.",
+          "options" => ["Approve", "Not now"],
+          "if_unanswered" => "The review waits; the build carries on.",
+          "answer" => nil,
+          "state" => "open",
+          "at" => ago(12)
         }
       ],
       tasks: [
         task(
-          node,
           "Approve the review session",
           "needs_input",
-          "codex",
+          "codex-reviewer",
           "adrs dogfood",
           "asked 12 min ago",
           12
         ),
         task(
-          node,
           "Cross-review banco 0.1.0-pre.1",
           "ready_for_review",
-          "codex",
+          "codex-reviewer",
           "banco",
           "3 findings, all fixed",
           40
         ),
-        task(node, "Unattended worker pools", "working", "claude", "fio", "35%", 2),
+        task("Unattended worker pools", "working", "claude-builder", "fio", "35%", 2),
         task(
-          node,
           "#434 serde_json bump",
           "working",
-          "claude",
+          "claude-builder",
           "adrs dogfood",
           "paused, laptop asleep",
           18
         ),
         task(
-          node,
           "Summarize the storage chapter",
           "stopped",
-          "codex",
+          "codex-builder",
           "datalevin reading",
           "stopped by you",
           300
         ),
-        task(node, "Merge fio #90", "done", "claude", "fio", "reviewed", 90)
+        task("Merge fio #90", "done", "claude-builder", "fio", "reviewed", 90)
       ],
       conversation: [
         message(node, "leader", "Overnight, 3 owners made progress and 1 needs you.", 400),
@@ -150,15 +171,23 @@ defmodule Fio.Fake.Store do
     }
   end
 
-  defp task(node, title, state, provider, owner, report, minutes) do
+  # The persona names the backend; the task keeps the backend it started on.
+  # These sample personas match the starter personas in config.exs.
+  @sample_backends %{
+    "claude-builder" => "claude",
+    "codex-builder" => "codex",
+    "codex-reviewer" => "codex"
+  }
+
+  defp task(title, state, persona, owner, report, minutes) do
     %{
-      "id" => "#{node}/task/#{System.unique_integer([:positive])}",
+      "id" => id("task"),
       "title" => title,
       "state" => state,
       "started_by" => "leader",
       "owner" => owner,
-      "persona" => "#{provider}-builder",
-      "provider" => provider,
+      "persona" => persona,
+      "provider" => Map.fetch!(@sample_backends, persona),
       "job" => nil,
       "last_report" => report,
       "question" => nil,
@@ -172,7 +201,7 @@ defmodule Fio.Fake.Store do
 
   defp message(node, from, text, minutes) do
     %{
-      "id" => "#{node}/message/#{System.unique_integer([:positive])}",
+      "id" => id("message"),
       "thread" => "#{node}/thread/leader",
       "from" => from,
       "text" => text,

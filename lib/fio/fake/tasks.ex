@@ -5,7 +5,7 @@ defmodule Fio.Fake.Tasks do
   """
 
   alias Fio.Fake
-  alias Fio.Fake.Store
+  alias Fio.Fake.{Attention, Store}
 
   @doc "Subscribes to `{:tasks, change}` messages."
   @spec subscribe() :: :ok | {:error, term()}
@@ -22,7 +22,11 @@ defmodule Fio.Fake.Tasks do
     {:ok, %{"tasks" => tasks}}
   end
 
-  @doc "Adds a task, or replaces the one with the same id, and broadcasts."
+  @doc """
+  Adds a task, or replaces the one with the same id, and broadcasts. A task
+  that arrives in `needs_input` with a `question` raises an Ask, as design.md
+  says ("shows up in Attention without any other step").
+  """
   @spec push(map()) :: {:ok, map()}
   def push(task) do
     task = Map.merge(%{"id" => Store.id("task"), "at" => Store.ago(0)}, task)
@@ -32,6 +36,16 @@ defmodule Fio.Fake.Tasks do
     end)
 
     Fake.broadcast(:tasks, %{"change" => "updated", "id" => task["id"]})
+
+    if task["state"] == "needs_input" and is_binary(task["question"]) do
+      Attention.push(%{
+        "kind" => "ask",
+        "from" => task["owner"] || task["started_by"] || "a task",
+        "question" => task["question"],
+        "options" => task["options"] || ["Yes", "No"]
+      })
+    end
+
     {:ok, task}
   end
 end

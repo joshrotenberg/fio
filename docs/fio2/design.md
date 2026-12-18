@@ -197,10 +197,10 @@ LiveView, daisyUI and Tailwind without a Node build step, as custode does. Each 
 
 | Screen | Mockup | Reads |
 | --- | --- | --- |
-| Everything | Design C main | Conversation, Activity, Attention |
+| Everything | Design C main | Conversation, Attention, Tasks (the side pane) |
 | Owner thread | Stream thread | Conversation, Owners, Tasks, Context |
 | Tasks and run trace | Run trace | Tasks, Agents |
-| Needs you | Needs-you inbox, decision | Attention |
+| Needs you | Needs-you inbox, decision | Attention, Activity (recent) |
 | Shared context | Shared context | Context |
 | Nodes | Where work runs | Nodes, Agents |
 | Schedules and rules | Schedules and rules | Schedule, Policy |
