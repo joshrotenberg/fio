@@ -96,6 +96,11 @@ defmodule Fio.Agents.Requests do
 
   defp run(key, start, present) do
     case start.() do
+      # The start may have taken effect: keep the claim so a repeat waits
+      # (until the stale-claim rule frees it) instead of starting twice.
+      {:keep_claim, code, message} ->
+        {:error, code, message}
+
       {:ok, stored} when is_map(stored) ->
         Repo.update_all(from(r in __MODULE__, where: r.key == ^key),
           set: [result: Jason.encode!(stored)]
@@ -121,6 +126,7 @@ defmodule Fio.Agents.Requests do
     do: Repo.delete_all(from r in __MODULE__, where: r.key == ^key and is_nil(r.result))
 
   defp with_ok({:ok, stored}, present), do: present.(stored)
+  defp with_ok({:keep_claim, code, message}, _present), do: {:error, code, message}
   defp with_ok(other, _present), do: other
 
   defp now, do: DateTime.utc_now()

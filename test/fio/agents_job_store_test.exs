@@ -34,4 +34,37 @@ defmodule Fio.AgentsJobStoreTest do
     %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"agent" => name}))
     assert jobs == []
   end
+
+  test "a scheduler that does not answer gives an unknown outcome and keeps the key" do
+    name = "stall-#{System.unique_integer([:positive])}"
+
+    assert %{"ok" => true} =
+             payload!(
+               call_tool("agents_agent_start", %{"agent" => name, "persona" => "claude-builder"})
+             )
+
+    on_exit(fn -> GenAgentServer.stop_agent(name, server: Runtime.server()) end)
+    jobs = Fio.AgentServer.Jobs
+    assert Process.whereis(jobs)
+    args = %{"agent" => name, "prompt" => "x", "idempotency_key" => "k-#{name}"}
+
+    :sys.suspend(jobs)
+
+    result =
+      try do
+        payload!(call_tool("agents_submit", args))
+      after
+        :sys.resume(jobs)
+      end
+
+    assert %{"error" => %{"code" => "unavailable", "message" => message}} = result
+    assert message =~ "outcome is unknown"
+
+    # The submit was still queued and went through; a repeat does not start
+    # a second job.
+    assert %{"error" => %{"code" => "unavailable", "message" => again}} =
+             payload!(call_tool("agents_submit", args))
+
+    assert again =~ "still starting"
+  end
 end
