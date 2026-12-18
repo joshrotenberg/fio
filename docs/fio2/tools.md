@@ -30,6 +30,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
+| [`system_doctor`](#system_doctor) | admin, scoped | Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on. |
 
 ## Facility `nodes`
 
@@ -1336,6 +1337,88 @@ Output:
   },
   "required": [
     "ok"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `system`
+
+Settings, health check, usage and spend, self-update and restart.
+
+Error codes: `invalid_input`, `forbidden`, `internal`
+
+### system_doctor
+
+Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on.
+
+- Access: admin, scoped
+- Calls: `Fio.System.doctor/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {},
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "backends": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "message"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "fail"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "status",
+    "backends",
+    "checks"
   ],
   "type": "object"
 }

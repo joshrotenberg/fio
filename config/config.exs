@@ -11,7 +11,7 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.System],
   generators: [timestamp_type: :utc_datetime]
 
 # The agent runner (gen_agent_server). Personas live here, not in code;
@@ -46,6 +46,14 @@ config :fio, Fio.Agents,
       "description" => "Codex, reviews: reads and reports, changes nothing.",
       "options" => %{"sandbox" => "read_only", "approval_policy" => "never"}
     }
+  }
+
+# Health checks for agent backends, by backend name. A backend without one is
+# reported as unknown by system_doctor.
+config :fio, Fio.System,
+  provider_checks: %{
+    "claude" => Fio.System.Checks.Claude,
+    "codex" => Fio.System.Checks.Codex
   }
 
 # Configure the endpoint

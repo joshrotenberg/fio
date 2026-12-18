@@ -37,6 +37,8 @@
 | 2026-12-18 | Idempotency keys are scoped by access level, the job id is stored as soon as the job starts and repeats re-read the job through the caller's projection; a claim with no result older than 2 minutes is free again, a fresh one answers `unavailable` | Fresh Claude review of B2 |
 | 2026-12-18 | Leader reads (from package D): `agents_persona_list` gives each persona's resolved backend and `available`; `agents_job_get`/`agents_job_wait` return `done`, and a timed-out wait adds a "still running" message; `agents_job_list` entries carry `kind` and `parent` and take a `parent` filter | Package D's leader skill had to explain these |
 | 2026-12-18 | No provider or reviewer choice in the facility: personas are identity, the caller picks one | Design PR 182 and Josh's Policy decisions (PR 186) |
+| 2026-12-18 | `system_doctor` lives in a new `Fio.System` facility (admin and scoped). One check per available backend, configured by backend name in `config :fio, Fio.System, provider_checks:`; Claude asks `claude auth status --json`, Codex `codex login status`; no check means `unknown`. The smoke page runs it after mount and shows failing checks in a red alert | Brief B step 6; backend-agnostic rule (PR 182) |
+| 2026-12-18 | The fake provider stub writes its log line in one write | Concurrent doctor checks interleaved its lines |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C

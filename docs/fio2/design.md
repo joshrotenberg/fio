@@ -154,6 +154,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 - Tools: `system_settings_get`, `system_settings_set`, `system_doctor`, `system_usage`, `system_spend`, `system_update` (pull, build, load or restart, report back), `system_restart`.
 - This is where “fio builds fio” lives. The health check says plainly when a provider is logged out, because custode’s silent stall in September came from exactly that.
+- `system_doctor` returns `{status: pass | fail, backends, checks: [{name, status: pass | fail | unknown, message}]}`. It has one check per agent backend the node has (`backend:<name>`): the backend's command line tool is installed and logged in, asked without starting a turn. Checks are configured by backend name, so no facility names a provider; a backend with no check is `unknown`. Any failing check fails the status, and the smoke page shows it.
 
 ## Where each piece lives
 

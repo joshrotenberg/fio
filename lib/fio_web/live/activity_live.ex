@@ -17,9 +17,27 @@ defmodule FioWeb.ActivityLive do
     {:ok,
      socket
      |> assign(page_title: "Activity", node_name: Fio.Node.name(), count: length(events))
+     |> assign(failing: [])
+     |> doctor()
      |> stream_configure(:events, dom_id: &"event-#{&1["seq"]}")
      |> stream(:events, Enum.reverse(events), limit: @limit)}
   end
+
+  # The health check runs provider commands, so it runs after the page is up.
+  defp doctor(socket) do
+    if connected?(socket),
+      do: start_async(socket, :doctor, fn -> Fio.System.doctor() end),
+      else: socket
+  end
+
+  @impl true
+  def handle_async(:doctor, {:ok, {:ok, %{"checks" => checks}}}, socket),
+    do: {:noreply, assign(socket, failing: Enum.filter(checks, &(&1["status"] == "fail")))}
+
+  def handle_async(:doctor, _failed, socket),
+    do:
+      {:noreply,
+       assign(socket, failing: [%{"name" => "doctor", "message" => "health check failed to run"}])}
 
   # A broadcast means "something changed": re-read the tail in seq order, so
   # out-of-order broadcasts from concurrent appends cannot reorder or evict
@@ -40,6 +58,16 @@ defmodule FioWeb.ActivityLive do
     <Layouts.app flash={@flash} current={:activity}>
       <Layouts.pane_header title="Activity" subtitle={"every event on node #{@node_name}"} />
       <div class="mx-auto w-full max-w-3xl p-4">
+        <div :if={@failing != []} id="doctor-failing" role="alert" class="alert alert-error mb-4">
+          <div>
+            <div class="font-semibold">Health check failing</div>
+            <ul>
+              <li :for={c <- @failing} id={"doctor-" <> c["name"]}>
+                <span class="font-mono">{c["name"]}</span>: {c["message"]}
+              </li>
+            </ul>
+          </div>
+        </div>
         <p :if={@count == 0} id="activity-empty" class="text-sm text-base-content/60">
           Nothing yet. Call a tool, for example <code class="font-mono">nodes_self</code>, over MCP.
         </p>

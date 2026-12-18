@@ -4,9 +4,10 @@
 # See Fio.FakeProviders.
 name=$(basename "$0")
 log="${FIO_FAKE_PROVIDER_LOG:?FIO_FAKE_PROVIDER_LOG not set}"
-printf '%s' "$name" >> "$log"
-for arg in "$@"; do printf '\t%s' "$arg" >> "$log"; done
-printf '\n' >> "$log"
+# One write per call, so concurrent calls cannot interleave their lines.
+line="$name"
+for arg in "$@"; do line="$line$(printf '\t%s' "$arg")"; done
+printf '%s\n' "$line" >> "$log"
 reply="${FIO_FAKE_PROVIDER_DIR}/${name}.reply"
 if [ -f "$reply" ]; then
   cat "$reply"
