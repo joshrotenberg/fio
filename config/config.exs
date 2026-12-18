@@ -51,6 +51,7 @@ config :fio, Fio.Agents,
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a
 # call reported is still there after a power loss, not only after a restart.
+# `Fio.Repo.prepare!` switches a fresh database to WAL before the pool starts.
 config :fio, Fio.Repo, journal_mode: :wal, synchronous: :full
 
 config :fio, FioWeb.Endpoint,
