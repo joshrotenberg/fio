@@ -20,6 +20,8 @@ defmodule Fio.Application do
       Fio.MCP.executor_child_spec(),
       # The agent runner: gen_agent_server with its state in the data dir.
       Fio.Agents.Runtime,
+      # Job changes into Activity.
+      Fio.Agents.Feed,
       # Start to serve requests, typically the last entry
       FioWeb.Endpoint
     ]

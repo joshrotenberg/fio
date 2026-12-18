@@ -14,9 +14,9 @@
 | Slice | Branch | State |
 |---|---|---|
 | B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | #179, merged |
-| B2: write tools, kind and parent, idempotency, leader reads | `fio2/b-agents-write` | #183 |
-| B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184 |
-| B4: job changes in Activity, restart and lost jobs | | not started |
+| B2: write tools, kind and parent, idempotency, leader reads | `fio2/b-agents-write` | #183, merged |
+| B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184, merged |
+| B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | draft PR |
 
 ## Decisions
 
@@ -40,6 +40,8 @@
 | 2026-12-18 | `system_doctor` lives in a new `Fio.System` facility (admin and scoped). One check per available backend, configured by backend name in `config :fio, Fio.System, provider_checks:`; Claude asks `claude auth status --json`, Codex `codex login status`; no check means `unknown`. The smoke page runs it after mount and shows failing checks in a red alert | Brief B step 6; backend-agnostic rule (PR 182) |
 | 2026-12-18 | The fake provider stub writes its log line in one write | Concurrent doctor checks interleaved its lines |
 | 2026-12-18 | `system_doctor` checks only the backends `:enabled_backends` keeps (same list as the seeds); a status command over its timeout has its OS process killed; the smoke page reads a result shared by open pages (60 s) and re-checks every 5 minutes; check messages say "logged in" without the auth method; checks use the tool on the node's PATH and its environment, not a persona's binary or env | Fresh Claude review of B3 |
+| 2026-12-18 | `Fio.Agents.Feed` reads gen_agent_server's job change feed every 500 ms and appends one Activity event per change (facility `agents`, kind `job_<status>`, subject agent, ref job id). It starts each new run of the agent server from that run's first change, so lost jobs from recovery are reported once. Run and position are kept in `:persistent_term`, so a feed restart carries on; a failed read keeps the position; falling behind the server's 256-change window appends one `job_changes_skipped` event and carries on from the newest | Brief B step 7; fresh Claude review of B4 found a rewind loop and duplicates in the first version; the feed has no push and recovery emits no telemetry |
+| 2026-12-18 | Restart test: stop the agent server with a job running, stop the agent processes, start the server again; the job is `lost`, reported, not replayed; the named agent has its session id | Brief B step 8 |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
@@ -55,6 +57,8 @@
 | Labels on agents | None | `agents_meta` table; one-off run agents leave a row behind (small, not pruned yet) |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, never pruned yet; a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
+| Job changes pushed to a listener, and lost jobs from recovery in that feed | `job_changes` is pull only; recovery marks jobs lost before any reader has a cursor | `Fio.Agents.Feed` polls every 500 ms and rewinds the cursor to position 0 of the run (`<epoch>:0`), which relies on the cursor format. Changes of the old run not yet read when the server stops (up to one poll interval) are not reported. Ask: a subscription, or a documented "from the start of this run" cursor |
+| Agents stopped with the server | Agent processes run under gen_agent's global `GenAgent.AgentSupervisor`, outside `Fio.AgentServer`'s tree. If the server restarts inside a running VM, the old agents are still registered and every seed is quarantined as `already_started` | Not handled in fio; a whole node restart is fine because the VM ends. The restart test stops the agents itself. Ask: start agents under the server's own supervisor, or adopt or stop live ones on boot |
 | Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
 
 ## Next session needs to know

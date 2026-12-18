@@ -1,0 +1,197 @@
+defmodule Fio.AgentsFeedTest do
+  use Fio.MCPCase
+
+  import Ecto.Query
+
+  alias Fio.Activity.Event
+  alias Fio.Agents.{Feed, Runtime}
+
+  defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  defp start!(name) do
+    assert %{"ok" => true} =
+             payload!(
+               call_tool("agents_agent_start", %{"agent" => name, "persona" => "claude-builder"})
+             )
+
+    on_exit(fn -> GenAgentServer.stop_agent(name, server: Runtime.server()) end)
+    name
+  end
+
+  defp events(ref) do
+    Feed.sync()
+
+    from(e in Event, where: e.ref == ^ref, order_by: e.seq)
+    |> Fio.Repo.all()
+    |> Enum.map(&Event.to_data/1)
+  end
+
+  defp lost_events(ref), do: ref |> events() |> Enum.filter(&(&1["kind"] == "job_lost"))
+
+  defp restart_feed! do
+    old = Process.whereis(Feed)
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    wait_until(fn -> Process.whereis(Feed) not in [nil, old] end)
+  end
+
+  defp wait_until(fun, tries \\ 100) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(50) && wait_until(fun, tries - 1)
+    end
+  end
+
+  test "a job's changes show in Activity as they happen" do
+    name = start!(uniq("feed"))
+
+    %{"job" => %{"id" => id}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "hi", "wait_seconds" => 5})
+      )
+
+    kinds = id |> events() |> Enum.map(& &1["kind"])
+    assert "job_completed" in kinds
+    assert "job_queued" in kinds or "job_running" in kinds
+
+    assert [%{"subject" => ^name, "summary" => summary} | _] =
+             id |> events() |> Enum.filter(&(&1["kind"] == "job_completed"))
+
+    assert summary =~ id
+  end
+
+  test "a restart mid-job: the named agent resumes, the job is lost and reported, never replayed" do
+    name = start!(uniq("restart"))
+
+    # A first turn, so the agent has a conversation to resume.
+    %{"job" => %{"status" => "completed"}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "remember", "wait_seconds" => 5})
+      )
+
+    %{"agent" => %{"session_id" => session}} =
+      payload!(call_tool("agents_agent_get", %{"agent" => name}))
+
+    assert is_binary(session)
+
+    %{"job" => %{"id" => cut}} =
+      payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "slow:5000"}))
+
+    wait_until(fn ->
+      match?(
+        %{"job" => %{"status" => "running"}},
+        payload!(call_tool("agents_job_get", %{"job_id" => cut}))
+      )
+    end)
+
+    # The node going down: the agent server stops with the job running,
+    # then starts again from its files.
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
+    # Agent processes live under gen_agent's own supervisor, outside the
+    # server's tree, and would outlive it in this VM. A node restart ends the
+    # VM, so end them too.
+    for {agent, _pid} <- GenAgent.list(), do: GenAgent.stop(agent)
+    wait_until(fn -> GenAgent.whereis(name) == nil end)
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
+
+    wait_until(fn ->
+      try do
+        match?({:ok, _}, GenAgentServer.get_agent(name, server: Runtime.server()))
+      catch
+        :exit, _ -> false
+      end
+    end)
+
+    # The cut-off job is lost.
+    assert %{"job" => %{"status" => "lost"}, "done" => true} =
+             payload!(call_tool("agents_job_get", %{"job_id" => cut}))
+
+    # Activity reports it once, saying it was not replayed, and again only
+    # once after the feed itself restarts.
+    assert [%{"summary" => summary}] = lost_events(cut)
+    assert summary =~ "not replayed"
+    restart_feed!()
+    assert [_] = lost_events(cut)
+
+    # The named agent is back with its conversation.
+    assert %{"agent" => %{"session_id" => ^session}} =
+             payload!(call_tool("agents_agent_get", %{"agent" => name}))
+
+    # Nothing re-ran the cut-off prompt: no job after it started on this agent.
+    %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"agent" => name, "limit" => 50}))
+    assert Enum.all?(jobs, &(&1["status"] in ["completed", "lost"]))
+    assert length(jobs) == 2
+
+    # The agent takes new work in the same conversation.
+    assert %{"job" => %{"status" => "completed"}} =
+             payload!(
+               call_tool("agents_submit", %{
+                 "agent" => name,
+                 "prompt" => "again",
+                 "wait_seconds" => 5
+               })
+             )
+  end
+
+  test "a feed restart does not report a run again" do
+    name = start!(uniq("again"))
+
+    %{"job" => %{"id" => id}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "x", "wait_seconds" => 5})
+      )
+
+    before = events(id)
+    assert Enum.any?(before, &(&1["kind"] == "job_completed"))
+    restart_feed!()
+    assert events(id) == before
+  end
+
+  test "a feed that fell behind the server's window says so once and carries on" do
+    name = start!(uniq("behind"))
+
+    # More changes than the server keeps (256), unread.
+    :sys.suspend(Feed)
+
+    ids =
+      for i <- 1..100 do
+        %{"job" => %{"id" => id}} =
+          payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "n#{i}"}))
+
+        id
+      end
+
+    last = List.last(ids)
+
+    wait_until(
+      fn ->
+        match?(%{"done" => true}, payload!(call_tool("agents_job_get", %{"job_id" => last})))
+      end,
+      400
+    )
+
+    :sys.resume(Feed)
+    Feed.sync()
+
+    skipped =
+      from(e in Event, where: e.kind == "job_changes_skipped") |> Fio.Repo.all()
+
+    assert [_ | _] = skipped
+    count = length(skipped)
+
+    # It carries on: new work shows up.
+    %{"job" => %{"id" => next}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "after", "wait_seconds" => 5})
+      )
+
+    assert Enum.any?(events(next), &(&1["kind"] == "job_completed"))
+
+    assert length(
+             from(e in Event, where: e.kind == "job_changes_skipped")
+             |> Fio.Repo.all()
+           ) == count
+  end
+end

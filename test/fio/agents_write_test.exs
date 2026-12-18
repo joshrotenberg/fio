@@ -222,6 +222,11 @@ defmodule Fio.AgentsWriteTest do
       %{"jobs" => jobs} = payload!(call_tool("agents_job_list", %{"parent" => parent}))
       assert [%{"agent" => ^mine, "kind" => "owner", "parent" => ^parent}] = jobs
 
+      %{"jobs" => summaries} =
+        payload!(call_tool("agents_job_list", %{"parent" => parent, "view" => "summary"}))
+
+      assert [%{"kind" => "owner", "parent" => ^parent}] = summaries
+
       %{"jobs" => all} = payload!(call_tool("agents_job_list", %{"limit" => 200}))
       assert %{"parent" => nil, "kind" => "owner"} = Enum.find(all, &(&1["agent"] == other))
     end

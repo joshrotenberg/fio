@@ -66,4 +66,6 @@ config :fio, Fio.Agents,
   backends: %{
     "claude" => %{module: Fio.Test.FakeAgentBackend},
     "codex" => %{module: Fio.Test.FakeAgentBackend}
-  }
+  },
+  # Tests read the feed with Fio.Agents.Feed.sync/0.
+  feed: [interval: 3_600_000]
