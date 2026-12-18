@@ -21,7 +21,8 @@ description: Use when the user asks to check the fio connection, whether this se
    - the node's name and version from `nodes_self`;
    - the `fio` tools in your catalog, grouped by facility (the part of the
      name before the first underscore), one line per facility;
-   - whether `agents_run` is present, since without it the node cannot
-     start agents.
+   - whether `agents_run` is present. Without it this session cannot start
+     agents: either the node has no agents facility, or the token is not
+     the admin token (`nodes_self` returns its access level).
 
 Do not start any work as part of the check.

@@ -14,8 +14,10 @@ seat, with admin access. You talk to the user here. fio runs the work.
 Call `nodes_self` once at the start to learn the node's name and version.
 The tools the `fio` server lists are everything the node can do. They are
 named `<facility>_<verb>`. Use only tools that are in your catalog. If
-`agents_run` is not listed, the node cannot start agents: tell the user and
-do the work yourself.
+`agents_run` is not listed, this session cannot start agents, either
+because the node has none or because the token is not its admin token
+(`nodes_self` says which access you have): tell the user and do the work
+yourself.
 
 Every result is `{ok: true, ...}` or `{ok: false, error: {code, message}}`.
 `forbidden` means the token is not the node's admin token. `invalid_input`
