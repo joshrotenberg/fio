@@ -28,7 +28,22 @@ config :fio, Fio.Agents,
       "backend" => "claude",
       "description" =>
         "Claude, writes code: edits files and runs commands in its working directory.",
-      "options" => %{"permission_mode" => "accept_edits"}
+      # Unattended: file edits inside its working directory, and git and mix
+      # commands. Anything else still asks, and an unattended turn cannot
+      # answer, so it is refused. Policy will own these rules (design PR 186).
+      # The rtk forms: on a machine whose Claude Code hook rewrites commands
+      # through rtk, rules are matched against the rewritten command.
+      "options" => %{
+        "permission_mode" => "accept_edits",
+        "allowed_tools" => [
+          "Edit(./**)",
+          "Write(./**)",
+          "Bash(git *)",
+          "Bash(mix *)",
+          "Bash(rtk git *)",
+          "Bash(rtk mix *)"
+        ]
+      }
     },
     "codex-builder" => %{
       "backend" => "codex",
