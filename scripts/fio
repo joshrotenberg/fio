@@ -5,14 +5,18 @@
 #   scripts/fio --rebuild  # always rebuild first
 #
 # Data lives in $FIO_DATA_DIR (default ~/.fio). The node listens on
-# http://localhost:${PORT:-4747}; MCP is at /mcp. See README.md.
+# http://localhost:${PORT:-4747}; MCP is at /mcp. Stop it with Ctrl-C.
+# See README.md.
 set -eu
 cd "$(dirname "$0")/.."
 rel=_build/prod/rel/fio
 stamp=$rel/.built-from
 
-current=$(git rev-parse HEAD 2>/dev/null || echo unknown)$(git status --porcelain 2>/dev/null | shasum | cut -c1-12)
-if [ "${1:-}" = "--rebuild" ] || [ ! -x "$rel/bin/fio" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$current" ]; then
+# Rebuild whenever the commit changed or the worktree has any change: a dirty
+# tree cannot be fingerprinted by its status listing alone.
+current=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+dirty=$(git status --porcelain 2>/dev/null | head -c1)
+if [ "${1:-}" = "--rebuild" ] || [ -n "$dirty" ] || [ ! -x "$rel/bin/fio" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$current" ]; then
   echo "building release..." >&2
   MIX_ENV=prod mix do deps.get --only prod + release --overwrite --quiet
   echo "$current" > "$stamp"

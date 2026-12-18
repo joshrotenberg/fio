@@ -90,32 +90,51 @@ if config_env() == :prod do
     database: System.get_env("DATABASE_PATH") || Path.join(data_dir, "fio.db"),
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
+  # The data directory holds the database, the MCP tokens and the signing
+  # secret, so it must be private: created 0700, and refused at boot if
+  # group or other can read, write or enter it.
+  unless File.dir?(data_dir) do
+    File.mkdir_p!(data_dir)
+    File.chmod!(data_dir, 0o700)
+  end
+
+  private! = fn path ->
+    mode = Bitwise.band(File.stat!(path).mode, 0o777)
+
+    if Bitwise.band(mode, 0o077) != 0 do
+      raise "#{path} has mode #{Integer.to_string(mode, 8)}; fio needs it private to its user " <>
+              "(chmod 700 for the directory, 600 for files)"
+    end
+  end
+
+  private!.(data_dir)
+
   # SECRET_KEY_BASE, else a secret generated once into the data directory
-  # (mode 0600, the directory made 0700 when it is created).
+  # (0600, published with a hard link so concurrent first starts agree).
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
       (
         path = Path.join(data_dir, "secret_key_base")
 
         unless File.exists?(path) do
-          unless File.dir?(data_dir) do
-            File.mkdir_p!(data_dir)
-            File.chmod!(data_dir, 0o700)
+          suffix = :crypto.strong_rand_bytes(12) |> Base.url_encode64(padding: false)
+          tmp = Path.join(data_dir, ".secret_key_base.#{suffix}.tmp")
+
+          try do
+            File.write!(tmp, "", [:exclusive])
+            File.chmod!(tmp, 0o600)
+            File.write!(tmp, :crypto.strong_rand_bytes(48) |> Base.encode64())
+
+            case :file.make_link(tmp, path) do
+              :ok -> :ok
+              {:error, :eexist} -> :ok
+            end
+          after
+            File.rm(tmp)
           end
-
-          tmp = path <> ".#{System.unique_integer([:positive])}.tmp"
-          File.write!(tmp, "", [:exclusive])
-          File.chmod!(tmp, 0o600)
-          File.write!(tmp, :crypto.strong_rand_bytes(48) |> Base.encode64())
-
-          case :file.make_link(tmp, path) do
-            :ok -> :ok
-            {:error, :eexist} -> :ok
-          end
-
-          File.rm(tmp)
         end
 
+        private!.(path)
         path |> File.read!() |> String.trim()
       )
 

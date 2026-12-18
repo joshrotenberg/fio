@@ -38,6 +38,10 @@ Either way the node is at http://localhost:4747: the live activity page at
 | `FIO_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` with the port | Comma list; entries without a port accept any port |
 | `FIO_ALLOWED_ORIGINS` | none | Comma list of origins allowed to call `/mcp` |
 | `SECRET_KEY_BASE`, `DATABASE_PATH` | generated / `FIO_DATA_DIR/fio.db` | Override only if needed |
+| `RELEASE_DISTRIBUTION` | `none` | No Erlang distribution, so no cookie-controlled channel. Stop the node with Ctrl-C; `sname` brings back `bin/fio remote` and `stop` |
+
+The data directory must be private to your user (0700, files 0600); the node
+refuses to start otherwise.
 
 `scripts/release-smoke` boots the built release from a copy outside the
 checkout with a fresh data directory and checks the page, the vendored JS and
