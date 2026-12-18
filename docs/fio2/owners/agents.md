@@ -13,7 +13,7 @@
 
 | Slice | Branch | State |
 |---|---|---|
-| B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | draft PR |
+| B1: embed gen_agent_server, personas from config, read tools | `fio2/b-agents` | #179, draft |
 | B2: write tools, kind and parent, idempotency | | not started |
 | B3: `system_doctor`, provider login on the smoke page | | not started |
 | B4: job changes in Activity, restart and lost jobs | | not started |
@@ -22,11 +22,22 @@
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
+| 2026-12-18 | No task store yet | Tasks is stage two |
+| 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
+| 2026-12-18 | Starter personas in `config :fio, Fio.Agents, personas:`: `claude-builder` (accept_edits), `codex-builder` (workspace_write, never ask), `claude-reviewer` (plan), `codex-reviewer` (read_only, never ask). Saved state wins over the seeds | Brief B step 5 |
+| 2026-12-18 | Access: admin maps to gen_agent_server admin, scoped to its runner role, runner gets no agents tools | Design: a task cannot start agents or read other work; until C, the runner role is one shared principal |
+| 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
 
 | What fio needed | What gen_agent_server has | What fio does instead |
 |---|---|---|
+| Runner projection of jobs (metadata only for admin jobs, error codes only) from the facade | Lives in `GenAgentServer.MCP.Helpers` (`project_job`, `list_entry`, `brief`); `get_job`/`await` ignore role | Ported into `Fio.Agents` using the `@doc false` facade functions `job_created_by`, `job_error_code`, `job_hidden_from_runners?`. Ask: a `role:` option on `get_job`, `await` and `list_jobs` |
+| Safe error text for runners | `runner_describe` is private to `MCP.Helpers` | fio writes its own messages from the error tag and never passes backend text |
+| More than one restricted principal | One runner principal (issue 153) | Every scoped caller is the same runner subject and sees all runner-created work |
+| gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
 
 ## Next session needs to know
 
