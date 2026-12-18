@@ -16,8 +16,8 @@
 | 2: job lineage, depth and fan-out limits | `feat/job-lineage` | genagent/gen_agent_server#197, merged |
 | 3: scoped principals (#153) | `feat/scoped-principals` | genagent/gen_agent_server#198, merged |
 | 4: job change subscription (package B ask) | `feat/job-change-subscription` | genagent/gen_agent_server#199, merged |
-| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, draft, reviewed, findings applied |
-| Release prep: changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; stays 0.7.0 (never released); no tag or Hex publish until Josh says so |
+| 5: agents supervised under the server (package B ask) | `feat/supervised-agents` | genagent/gen_agent_server#200, merged |
+| Changelog and Hex package metadata | `chore/release-0.7.0` | genagent/gen_agent_server#201, draft; changes under "Unreleased", no release |
 
 ## Decisions
 
@@ -49,8 +49,9 @@
   The repo has no credo or dialyzer.
 - Every PR body has "Tool surface", "Review" and "Local checks" sections and
   updates README.md in the same PR. No version bump, tag or Hex publish: a
-  release is Josh's call. Nothing since v0.6.0 is released; 0.7.0 was never
-  tagged or published, so #201 keeps that number.
+  release is Josh's call. Nothing since v0.6.0 is released. Josh decided
+  (2026-12-18) to stay on a git dependency with no Hex publish until the API
+  settles in M2; fio pins gen_agent_server by git ref (package B owns that).
 
 ## Open items
 
