@@ -3,7 +3,8 @@ defmodule Fio.Agents do
   The Agents facility: run Claude and Codex sessions. See "Agents" in
   `docs/fio2/design.md`.
 
-  fio embeds gen_agent_server (`Fio.Agents.Runtime` starts it) and exposes its
+  fio embeds gen_agent_server (`Fio.Agents.Runtime` starts it, with whichever
+  gen_agent backends the node has) and exposes its
   operations as `agents_*` tools, keeping gen_agent_server's names. Every
   function here calls the `GenAgentServer` facade only.
 
@@ -53,7 +54,7 @@ defmodule Fio.Agents do
 
   tool(:persona_list,
     description:
-      "Saved personas: reusable agent definitions (a backend, claude or codex, plus its options). " <>
+      "Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). " <>
         "Each entry is {name, extends, backend, description}.",
     access: @read,
     annotations: @read_only,

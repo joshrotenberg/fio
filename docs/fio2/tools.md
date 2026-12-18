@@ -16,7 +16,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_job_wait`](#agents_job_wait) | admin, scoped | Wait up to wait_seconds (default 60, at most 600) for a job to finish, then return it either way, in the shape of job_get. |
 | [`agents_monitor`](#agents_monitor) | admin, scoped | Queue depth, running and queued counts, the oldest active jobs (default 10, at most 50) and retained outcomes, in the caller's scope. Admins also see backend capacity, why a job is queued and job log health. |
 | [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
-| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
+| [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 
@@ -190,7 +190,7 @@ Error codes: `not_found`, `invalid_input`, `forbidden`, `internal`
 
 ### agents_persona_list
 
-Saved personas: reusable agent definitions (a backend, claude or codex, plus its options). Each entry is {name, extends, backend, description}.
+Saved personas: reusable agent definitions (a backend, such as claude or codex, plus its options). Each entry is {name, extends, backend, description}.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.persona_list/2`

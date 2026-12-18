@@ -17,7 +17,9 @@ config :fio,
 # The agent runner (gen_agent_server). Personas live here, not in code;
 # saved state wins over these seeds, so a persona changed with
 # agents_persona_put keeps its change across restarts. Options are the
-# backend's own (see options_reference in gen_agent_server).
+# backend's own (see options_reference in gen_agent_server). fio names no
+# provider: personas whose backend is not installed are skipped, and
+# `enabled_backends: ["codex"]` limits a node to the backends listed.
 config :fio, Fio.Agents,
   base: %{"backend" => "claude"},
   max_concurrent: 4,
