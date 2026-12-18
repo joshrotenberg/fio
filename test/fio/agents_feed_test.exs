@@ -1,6 +1,9 @@
 defmodule Fio.AgentsFeedTest do
   use Fio.MCPCase
 
+  import Ecto.Query
+
+  alias Fio.Activity.Event
   alias Fio.Agents.{Feed, Runtime}
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
@@ -17,8 +20,20 @@ defmodule Fio.AgentsFeedTest do
 
   defp events(ref) do
     Feed.sync()
-    {:ok, %{"events" => events}} = Fio.Activity.tail(%{"limit" => 200, "facility" => "agents"})
-    Enum.filter(events, &(&1["ref"] == ref))
+
+    from(e in Event, where: e.ref == ^ref, order_by: e.seq)
+    |> Fio.Repo.all()
+    |> Enum.map(&Event.to_data/1)
+  end
+
+  defp lost_events(ref), do: ref |> events() |> Enum.filter(&(&1["kind"] == "job_lost"))
+
+  defp restart_feed! do
+    old = Process.whereis(Feed)
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    wait_until(fn -> Process.whereis(Feed) not in [nil, old] end)
   end
 
   defp wait_until(fun, tries \\ 100) do
@@ -71,8 +86,6 @@ defmodule Fio.AgentsFeedTest do
       )
     end)
 
-    # Give the asynchronous job log a moment to write the running record.
-    Process.sleep(200)
     # The node going down: the agent server stops with the job running,
     # then starts again from its files.
     :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
@@ -95,11 +108,12 @@ defmodule Fio.AgentsFeedTest do
     assert %{"job" => %{"status" => "lost"}, "done" => true} =
              payload!(call_tool("agents_job_get", %{"job_id" => cut}))
 
-    # Activity reports it once, saying it was not replayed.
-    assert [%{"kind" => "job_lost", "summary" => summary}] =
-             cut |> events() |> Enum.filter(&(&1["kind"] == "job_lost"))
-
+    # Activity reports it once, saying it was not replayed, and again only
+    # once after the feed itself restarts.
+    assert [%{"summary" => summary}] = lost_events(cut)
     assert summary =~ "not replayed"
+    restart_feed!()
+    assert [_] = lost_events(cut)
 
     # The named agent is back with its conversation.
     assert %{"agent" => %{"session_id" => ^session}} =
@@ -119,5 +133,65 @@ defmodule Fio.AgentsFeedTest do
                  "wait_seconds" => 5
                })
              )
+  end
+
+  test "a feed restart does not report a run again" do
+    name = start!(uniq("again"))
+
+    %{"job" => %{"id" => id}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "x", "wait_seconds" => 5})
+      )
+
+    before = events(id)
+    assert Enum.any?(before, &(&1["kind"] == "job_completed"))
+    restart_feed!()
+    assert events(id) == before
+  end
+
+  test "a feed that fell behind the server's window says so once and carries on" do
+    name = start!(uniq("behind"))
+
+    # More changes than the server keeps (256), unread.
+    :sys.suspend(Feed)
+
+    ids =
+      for i <- 1..100 do
+        %{"job" => %{"id" => id}} =
+          payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "n#{i}"}))
+
+        id
+      end
+
+    last = List.last(ids)
+
+    wait_until(
+      fn ->
+        match?(%{"done" => true}, payload!(call_tool("agents_job_get", %{"job_id" => last})))
+      end,
+      400
+    )
+
+    :sys.resume(Feed)
+    Feed.sync()
+
+    skipped =
+      from(e in Event, where: e.kind == "job_changes_skipped") |> Fio.Repo.all()
+
+    assert [_ | _] = skipped
+    count = length(skipped)
+
+    # It carries on: new work shows up.
+    %{"job" => %{"id" => next}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "after", "wait_seconds" => 5})
+      )
+
+    assert Enum.any?(events(next), &(&1["kind"] == "job_completed"))
+
+    assert length(
+             from(e in Event, where: e.kind == "job_changes_skipped")
+             |> Fio.Repo.all()
+           ) == count
   end
 end
