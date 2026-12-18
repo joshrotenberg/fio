@@ -8,6 +8,7 @@ defmodule Fio.Application do
   @impl true
   def start(_type, _args) do
     :ok = Fio.MCP.install!()
+    :ok = Fio.Repo.prepare!()
 
     children = [
       FioWeb.Telemetry,
