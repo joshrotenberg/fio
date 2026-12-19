@@ -23,7 +23,7 @@
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 9bd6bc0 (job_changes from: :oldest, per-call acceptance) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; now the release tag v0.7.1, the release commit on top of 9bd6bc0 (job_changes from: :oldest, per-call acceptance), with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
 | 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
 | 2026-12-18 | No task store yet | Tasks is stage two |
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
