@@ -21,12 +21,13 @@
 | 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, merged |
 | 7: job labels and a `job_list` labels filter (package B ask) | `feat/job-labels` | genagent/gen_agent_server#203, merged |
 | 8: `runner_labels` for runs (package B ask) | none | No PR: the server already gives a run's caller visibility of its labels |
-| 9: acknowledged, synced job acceptance and settlement (package B ask) | `feat/durable-job-writes` | genagent/gen_agent_server#204, merged; follow-up fix #206 moved the store wait out of the scheduler, merged; remaining timeout windows in #209 |
+| 9: acknowledged, synced job acceptance and settlement (package B ask) | `feat/durable-job-writes` | genagent/gen_agent_server#204, merged; follow-up fix #206 moved the store wait out of the scheduler, merged; remaining timeout windows fixed by #216 (closes #209), merged |
 | Project standard: credo, dialyxir, quality gate, CI, guides | `chore/credo-dialyzer-findings`, `chore/project-standard-tooling` | genagent/gen_agent_server#207 and #208, merged |
 | Releases with release-please | `chore/release-please` | genagent/gen_agent_server#210, merged; release PR #211 merged and `v0.7.0` tagged at `086cfb1` (everything through #205, slice 10); not on Hex |
 | 10: runner job visibility (package B ask) | `feat/runner-job-visibility` | genagent/gen_agent_server#205, merged (breaking); fio main pins its merge `75389bc` |
 | 11: public runner projection, `actor: :runner` on reads | `feat/runner-view` | genagent/gen_agent_server#212, merged |
 | 12: `job_changes` cursor documented as stable | `docs/job-changes-cursor` | genagent/gen_agent_server#213, merged |
+| 13: `job_changes(from: :oldest)` replay with a `complete` flag (package B ask, #217) | `feat/job-changes-from-oldest` | genagent/gen_agent_server#219, draft |
 
 ## Decisions
 
@@ -77,17 +78,17 @@
 - No version bump, release PR merge, tag or Hex publish: a release is
   Josh's call. fio pins gen_agent_server by git ref and package B owns the
   pin. fio main pins `75389bc` (#205), which includes everything through
-  slice 10. The next pin target is
-  `5e60803286e6e62d7117605ed0c95acd1ab508e3` (#213 merge, current main),
-  which adds slices 11 and 12. Package B's server asks are all merged; see
-  the cursor item under Open items for what fio still relies on.
-- `v0.7.0` (`086cfb1`) covers everything through #205. #212 and #213 are on
-  main but untagged. release-please keeps release PR #214 open
+  slice 10. Current main is `acce041ee0604061cbc7097f39948ac204c769a8`
+  (#216 merge), which adds slices 11 and 12 and the #209 fix. The next pin
+  target for package B is the #219 merge, once it lands: fio's feed needs
+  `from: :oldest`.
+- `v0.7.0` (`086cfb1`) covers everything through #205. #212, #213, #215
+  and #216 are on main but untagged. release-please keeps release PR #214 open
   ("release 0.7.1": a `feat` before 1.0 bumps the patch). Leave it alone:
   merging it tags `v0.7.1`, which is Josh's call; package B can then pin
   the tag.
-- Next for package C, unless Josh picks otherwise: #209. It was deferred
-  until after the project standard and slices 10 to 12, all merged.
+- Next for package C, unless Josh picks otherwise: #219 to merge, then
+  #218 (low priority).
 
 ## Open items
 
@@ -100,33 +101,31 @@ Parts of #153 not covered by #198:
   `hook_event`. Scoped principals are refused these with
   `scope_unsupported` until then.
 
-Follow-ups to #204 and #206 (#209):
+Follow-ups to #216 (#218, low priority):
 
-- A submit can be accepted after its caller timed out when the scheduler
-  lags.
-- A `Jobs` kill during an acceptance write leaves a job that recovery marks
-  `lost`, although its caller saw the submit refused (an exit).
-- The cancel worker plus the outcome write are not timed from the caller's
-  request, so a cancel caller can get an exit instead of a reply.
-- Recommended fix: the writer replies to the caller directly and owns
-  accept-or-delete. It covers the second item only if the writer outlives a
-  `Jobs` restart (to confirm).
+- The delete of a refused acceptance record is not synced, so after an OS
+  crash or a failed delete that record can come back as `lost`. Proposed:
+  an optional synced-delete store callback.
+- No test covers a writer restart during an acceptance (the claims table
+  by id).
 
-The `job_changes` cursor (#213):
+The `job_changes` feed (#213, #219):
 
-- fio's `lib/fio/agents/feed.ex` builds `<epoch>:0` cursors and expects
-  each change at `position + 1`. #213 documents both as current behaviour,
-  not promised, and tells clients to use only cursors the server returned.
-  The `<epoch>:0` read is also what recovers the `lost` transitions a
-  resync skips after a restart. Either fio moves to server-returned cursors
-  and calls `job_get` on its tracked jobs after a resync (package B), or
-  package C asks Josh to promise `<epoch>:0` and the position count.
-
-Release cleanup:
-
-- Remove `last-release-sha` from gen_agent_server's
-  `release-please-config.json` (#210 left it for a later cleanup; harmless
-  after `v0.7.0`).
+- #213 made the cursor format stable but not the position arithmetic, so
+  fio's `lib/fio/agents/feed.ex` must stop building `<epoch>:0` cursors.
+  #219 replaces that read with `job_changes(from: :oldest)`, a page from
+  the oldest transition still kept plus `"complete"`, and
+  `subscribe_job_changes(from: :oldest)`, which returns every retained
+  change with the subscription.
+- What package B changes in the feed, once #219 merges and is pinned:
+  - subscribe (and resubscribe after `:DOWN`) with `from: :oldest`, and
+    process the returned `"changes"` before the pushed messages; this
+    covers the jobs recovered as `lost` at the start of a run;
+  - on `resync_required`, read `job_changes(from: :oldest)` and page on with
+    the returned cursors instead of building `<epoch>:0`;
+  - when `"complete"` is false, `job_get` the jobs it tracks and list
+    retained jobs for any it never saw; expired jobs cannot be recovered;
+  - use only cursors the server returned.
 
 Known limits:
 
