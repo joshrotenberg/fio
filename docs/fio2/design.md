@@ -42,6 +42,15 @@ Flipping between them should be possible because a session is disposable and con
 - A flip is a handover: the outgoing leader writes a short note of what is in flight, the seat changes, and the incoming leader starts from the node’s brief and that note.
 - Worth trying: when both run on the same machine, the inside leader may be able to resume the outside session itself, since gen\_agent\_server can start an agent from an existing session id.
 
+### One leader across projects
+
+A requirement (Josh, 2026-12-19). Claude projects already work well as owners: each is one subject with its own threads, memory and coordinator. But they can't talk to each other, and nothing coordinates all of them. Today the only bridges are a shared repository, GitHub issues, or Josh pasting a handoff. fio must supply the missing layer:
+
+- **One leader, many owners, any subject.** A single leader coordinates owners whose subjects are different repositories, projects or topics, on this node or a peer. Nothing assumes one repository per leader, or one owner per repository.
+- **Over MCP only.** Owners, their sessions and the leader talk through fio's tools (`owners_ask`, Attention, Context, Activity), never through side channels. So any MCP client can hold a seat: an ordinary session, an agent fio runs, or the coordinator of a Claude project with fio connected. The project then acts as an owner's front end, or as the leader.
+- **Addressable across the boundary.** An owner is reached by its id (`node/owner/name`), whoever asks and wherever it runs. A message between owners goes through the leader, or through a tool the leader's Policy allows, so one place sees all the cross-project traffic.
+- **What this asks of stage two.** Owners (stage two, item 1) and Nodes (item 8) are designed for this from the start. Owner-to-owner asks, and a leader holding many owners across repositories, are tested cases, not later additions.
+
 ### Layers
 
 | Layer | What it is | Who uses it |
