@@ -20,7 +20,9 @@ defmodule Fio.Agents.Feed do
   meanwhile is reported with its status, so a job cut off by a restart,
   which gen_agent_server marks lost and never replays, is reported once.
   Falling behind within one run of the server also appends one
-  `job_changes_skipped` event.
+  `job_changes_skipped` event. What this cannot report: a job the feed never
+  tracked (it started and settled unseen, or was past the 50 active jobs a
+  snapshot lists), and a tracked job gen_agent_server has since expired.
 
   Where the feed is kept: its cursor and tracked jobs, in `:persistent_term`,
   so a restart of this process carries on where it stopped instead of
@@ -82,12 +84,19 @@ defmodule Fio.Agents.Feed do
   def handle_call(:sync, _from, s), do: {:reply, :ok, s |> subscribe() |> poll(1_000)}
 
   # The subscription's snapshot cursor starts the chain. A feed with no
-  # cursor yet starts there too, tracking the snapshot's active jobs.
+  # cursor yet starts there too, tracking the snapshot's active jobs; so does
+  # a feed whose cursor is from an earlier run of the server, after settling
+  # what it tracked.
   defp subscribe(%{sub: nil} = s) do
     case GenAgentServer.subscribe_job_changes(limit: @snapshot, server: Runtime.server()) do
       {:ok, ref, %{"cursor" => cursor} = snap} ->
         s = %{s | sub: ref, chain: cursor}
-        if s.cursor == nil, do: s |> take_snapshot(snap) |> save(), else: s
+
+        cond do
+          s.cursor == nil -> s |> take_snapshot(snap) |> save()
+          not same_run?(s.cursor, cursor) -> s |> resync(snap) |> save()
+          true -> s
+        end
 
       other ->
         Logger.debug("agents feed: subscribe: #{inspect(other)}")
@@ -198,7 +207,7 @@ defmodule Fio.Agents.Feed do
   defp settle({id, status}, s) do
     case GenAgentServer.get_job(id, server: Runtime.server()) do
       {:ok, %{"status" => ^status}} -> track(s, id, status)
-      {:ok, %{"status" => now}} -> report(s, %{"id" => id, "status" => now})
+      {:ok, %{"status" => now} = job} -> report(s, %{"id" => id, "status" => now}, job)
       _ -> s
     end
   end
@@ -241,13 +250,17 @@ defmodule Fio.Agents.Feed do
 
   defp split(_cursor), do: nil
 
-  defp report(s, %{"id" => id, "status" => status}) do
+  defp report(s, %{"id" => id} = change) do
     job =
       case GenAgentServer.get_job(id, server: Runtime.server()) do
         {:ok, job} -> job
         _ -> %{}
       end
 
+    report(s, change, job)
+  end
+
+  defp report(s, %{"id" => id, "status" => status}, job) do
     agent = job["agent"]
 
     append(%{
