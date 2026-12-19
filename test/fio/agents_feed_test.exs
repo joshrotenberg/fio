@@ -265,4 +265,33 @@ defmodule Fio.AgentsFeedTest do
              |> Fio.Repo.all()
            ) == count
   end
+
+  test "a refused cursor: the feed settles the jobs it tracked and carries on" do
+    name = start!(uniq("refused"))
+
+    %{"job" => %{"id" => id}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "x", "wait_seconds" => 5})
+      )
+
+    Feed.sync()
+    before = id |> events() |> Enum.count(&(&1["kind"] == "job_completed"))
+
+    # As if the feed had last seen the job running, with a cursor the server
+    # cannot read.
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Feed)
+    :persistent_term.put({Feed, :state}, {"not-a-cursor", %{id => "running"}})
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Feed)
+    Feed.sync()
+
+    assert id |> events() |> Enum.count(&(&1["kind"] == "job_completed")) == before + 1
+    refute Map.has_key?(:sys.get_state(Feed).tracked, id)
+
+    %{"job" => %{"id" => next}} =
+      payload!(
+        call_tool("agents_submit", %{"agent" => name, "prompt" => "y", "wait_seconds" => 5})
+      )
+
+    assert Enum.any?(events(next), &(&1["kind"] == "job_completed"))
+  end
 end
