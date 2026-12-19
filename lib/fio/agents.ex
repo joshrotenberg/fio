@@ -846,14 +846,25 @@ defmodule Fio.Agents do
   end
 
   tool(:job_cancel,
-    description: "Cancel a queued job or interrupt a running one.",
+    description:
+      "Cancel a queued job or interrupt a running one. A running job may come back as " <>
+        "cancelling (done false) while its agent is interrupted; agents_job_wait gives its " <>
+        "final status.",
     access: @read,
     input: %{
       "type" => "object",
       "properties" => %{"job_id" => @job_id},
       "required" => ["job_id"]
     },
-    output: @job_payload
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "job" => @object,
+        "done" => %{"type" => "boolean"},
+        "message" => %{"type" => "string"}
+      },
+      "required" => ["job"]
+    }
   )
 
   @doc "Cancels a job."
@@ -1113,9 +1124,10 @@ defmodule Fio.Agents do
     match?({:ok, %{"agent" => ^agent}}, GenAgentServer.get_job(id, server: Runtime.server()))
   end
 
-  # A call into the job scheduler that exited: Jobs restarted, or fell more
-  # than the facade's call timeout behind. The call may still take effect
-  # once it catches up. (A stalled job store alone is refused cleanly.)
+  # A call into the job scheduler that exited: Jobs restarted or is not
+  # there. gen_agent_server decides acceptance against each call's own
+  # deadline, so a stall or backlog is refused cleanly and never accepted
+  # late; only an exit leaves the outcome open.
   defp outcome(call) do
     call.()
   catch
@@ -1131,8 +1143,18 @@ defmodule Fio.Agents do
       {:error, :unavailable,
        "the job scheduler did not answer; check the job with agents_job_get"}
 
+  # An interrupt still out to the agent: the job is not settled yet.
+  defp cancelled({:ok, %{"status" => "cancelling"} = job}, access, _caller),
+    do:
+      {:ok,
+       %{
+         "job" => project(job, access),
+         "done" => false,
+         "message" => "the job is still stopping; call agents_job_wait for its final status"
+       }}
+
   defp cancelled(result, access, caller),
-    do: reply(result, caller, &%{"job" => project(&1, access)})
+    do: reply(result, caller, &%{"job" => project(&1, access), "done" => true})
 
   # The idempotency key stays claimed (Requests keeps a :keep_claim result),
   # so a retry within the stale-claim window is told to wait, not run twice.

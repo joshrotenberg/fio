@@ -6,23 +6,26 @@ defmodule Fio.Agents.Feed do
   live on every screen that follows Activity.
 
   The feed uses only cursors the server returned. The subscription's
-  messages form an unbroken chain from its snapshot cursor; while the feed's
-  own cursor is the chain's last link, each message is reported at once.
-  Otherwise (a gap, a restart of this process or of the agent server) the
-  feed reads the change feed from its cursor. It also reads every
-  `:interval` milliseconds (default 5000) as a fallback, and subscribes
-  again after the agent server restarts.
+  messages form an unbroken chain from its cursor; while the feed's own
+  cursor is the chain's last link, each message is reported at once.
+  Otherwise (a gap, a restart of this process) the feed reads the change
+  feed from its cursor. It also reads every `:interval` milliseconds
+  (default 5000) as a fallback, and subscribes again after the agent server
+  restarts.
 
-  When its cursor can no longer be read (`resync_required` or
-  `invalid_cursor`: the agent server restarted, or the feed fell behind the
-  256 changes the server keeps), the feed takes the fresh snapshot and reads
-  each job it was tracking (seen queued or running). A job that settled
-  meanwhile is reported with its status, so a job cut off by a restart,
-  which gen_agent_server marks lost and never replays, is reported once.
-  Falling behind within one run of the server also appends one
-  `job_changes_skipped` event. What this cannot report: a job the feed never
-  tracked (it started and settled unseen, or was past the 50 active jobs a
-  snapshot lists), and a tracked job gen_agent_server has since expired.
+  A new run of the agent server, a feed with no cursor, or a cursor that can
+  no longer be read (`resync_required`, `invalid_cursor`) starts from the
+  oldest change the server keeps (`from: :oldest`). Those changes are
+  reported first; with `complete`, they begin at the run's first change, so
+  each job recovered as lost is reported once. Jobs the feed still tracks
+  (seen queued or running) are then read once and reported if they settled.
+
+  What this cannot report: when the server no longer keeps the run's first
+  change (more than 256 changes since; `complete` false), the changes before
+  its oldest. The feed then appends one `job_changes_skipped` event, settles
+  the jobs it tracked and tracks the jobs active now; a job that started and
+  settled in between is not reported. Nor is a tracked job gen_agent_server
+  has since expired.
 
   Where the feed is kept: its cursor and tracked jobs, in `:persistent_term`,
   so a restart of this process carries on where it stopped instead of
@@ -37,8 +40,9 @@ defmodule Fio.Agents.Feed do
   @page 50
   # Pages read in one tick at most, so a backlog cannot hold the process.
   @pages_per_tick 20
-  # Active jobs taken from a snapshot.
-  @snapshot 50
+  # Active jobs in the subscription's snapshot (unused: the feed tracks jobs
+  # from changes), at the smallest size.
+  @snapshot 1
   @active ~w(queued running)
   @key {__MODULE__, :state}
 
@@ -88,15 +92,15 @@ defmodule Fio.Agents.Feed do
   # a feed whose cursor is from an earlier run of the server, after settling
   # what it tracked.
   defp subscribe(%{sub: nil} = s) do
-    case GenAgentServer.subscribe_job_changes(limit: @snapshot, server: Runtime.server()) do
-      {:ok, ref, %{"cursor" => cursor} = snap} ->
+    opts = [from: :oldest, limit: @snapshot, server: Runtime.server()]
+
+    case GenAgentServer.subscribe_job_changes(opts) do
+      {:ok, ref, %{"cursor" => cursor} = reply} ->
         s = %{s | sub: ref, chain: cursor}
 
-        cond do
-          s.cursor == nil -> s |> take_snapshot(snap) |> save()
-          not same_run?(s.cursor, cursor) -> s |> resync(snap) |> save()
-          true -> s
-        end
+        # Within the same run the feed keeps its own cursor; otherwise the
+        # run's retained changes, which end at the chain's start.
+        if same_run?(s.cursor, cursor), do: s, else: s |> start_run(reply) |> save()
 
       other ->
         Logger.debug("agents feed: subscribe: #{inspect(other)}")
@@ -155,13 +159,8 @@ defmodule Fio.Agents.Feed do
       %{s | cursor: cursor, tracked: tracked}
   end
 
-  # Without a cursor, start from the server's current snapshot.
-  defp locate(%{cursor: nil} = s) do
-    case snapshot() do
-      %{"cursor" => _} = snap -> s |> take_snapshot(snap) |> save()
-      _ -> s
-    end
-  end
+  # Without a cursor, start from the oldest change the server keeps.
+  defp locate(%{cursor: nil} = s), do: from_oldest(s)
 
   defp locate(s), do: s
 
@@ -170,20 +169,16 @@ defmodule Fio.Agents.Feed do
 
   defp read(s, pages) do
     case GenAgentServer.job_changes(cursor: s.cursor, limit: @page, server: Runtime.server()) do
-      %{"resync_required" => true} = snap ->
-        s |> resync(snap) |> save() |> read(pages - 1)
+      %{"resync_required" => true} ->
+        s |> from_oldest() |> read(pages - 1)
 
       %{"changes" => changes, "has_more" => more, "cursor" => cursor} ->
         s = changes |> Enum.reduce(s, &report(&2, &1)) |> Map.put(:cursor, cursor) |> save()
         if more, do: read(s, pages - 1), else: s
 
       {:error, :invalid_cursor} ->
-        Logger.warning("agents feed: cursor refused; taking a fresh snapshot")
-
-        case snapshot() do
-          %{"cursor" => _} = snap -> s |> resync(snap) |> save()
-          _ -> s
-        end
+        Logger.warning("agents feed: cursor refused; reading from the oldest change kept")
+        from_oldest(s)
 
       other ->
         Logger.warning("agents feed: #{inspect(other)}; trying again")
@@ -191,17 +186,49 @@ defmodule Fio.Agents.Feed do
     end
   end
 
-  defp snapshot, do: GenAgentServer.job_changes(limit: @snapshot, server: Runtime.server())
+  # A fresh start in the server's current run: its retained changes, paged.
+  defp from_oldest(s) do
+    case GenAgentServer.job_changes(from: :oldest, limit: @page, server: Runtime.server()) do
+      %{"cursor" => _} = page -> s |> start_run(page) |> save()
+      _ -> s
+    end
+  end
 
-  # The cursor cannot be read on: settle what the feed was tracking by
-  # reading each job, then go on from the snapshot. Within the same run of
-  # the server, changes went unseen: say so once.
-  defp resync(s, %{"cursor" => cursor} = snap) do
-    if same_run?(s.cursor, cursor), do: skipped()
+  # The run's retained changes are reported first (with "complete", they
+  # include the jobs recovered as lost). Jobs still tracked after them are
+  # read once: they settled where the feed cannot see. Without "complete",
+  # changes went unseen: say so once, and track the jobs active now.
+  defp start_run(s, %{"changes" => changes, "cursor" => cursor} = page) do
+    s = changes |> Enum.reduce(s, &report(&2, &1)) |> Map.put(:cursor, cursor)
+    s = if page["has_more"], do: more(s), else: s
+    settled = Enum.reduce(s.tracked, %{s | tracked: %{}}, &settle/2)
 
-    s.tracked
-    |> Enum.reduce(%{s | tracked: %{}}, &settle/2)
-    |> take_snapshot(snap)
+    if page["complete"] == true do
+      settled
+    else
+      skipped()
+      track_active(settled)
+    end
+  end
+
+  # The rest of a run's retained changes, before settling.
+  defp more(s) do
+    case GenAgentServer.job_changes(cursor: s.cursor, limit: @page, server: Runtime.server()) do
+      %{"changes" => changes, "has_more" => more, "cursor" => cursor} ->
+        s = changes |> Enum.reduce(s, &report(&2, &1)) |> Map.put(:cursor, cursor)
+        if more, do: more(s), else: s
+
+      _ ->
+        s
+    end
+  end
+
+  defp track_active(s) do
+    for status <- @active,
+        job <- GenAgentServer.list_jobs(status: status, limit: 200, server: Runtime.server()),
+        reduce: s do
+      acc -> track(acc, job["id"], status)
+    end
   end
 
   defp settle({id, status}, s) do
@@ -210,12 +237,6 @@ defmodule Fio.Agents.Feed do
       {:ok, %{"status" => now} = job} -> report(s, %{"id" => id, "status" => now}, job)
       _ -> s
     end
-  end
-
-  defp take_snapshot(s, %{"cursor" => cursor} = snap) do
-    (get_in(snap, ["snapshot", "active_jobs"]) || [])
-    |> Enum.reject(&Map.has_key?(s.tracked, &1["id"]))
-    |> Enum.reduce(%{s | cursor: cursor}, &track(&2, &1["id"], &1["status"]))
   end
 
   defp track(s, id, status) when status in @active,

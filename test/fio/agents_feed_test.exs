@@ -294,4 +294,40 @@ defmodule Fio.AgentsFeedTest do
 
     assert Enum.any?(events(next), &(&1["kind"] == "job_completed"))
   end
+
+  test "a job lost in a restart the feed never saw running is still reported once" do
+    name = start!(uniq("unseen"))
+    Feed.sync()
+
+    # The feed is down while the job starts, so it never tracks it.
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Feed)
+
+    %{"job" => %{"id" => cut}} =
+      payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "slow:5000"}))
+
+    wait_until(fn ->
+      match?(
+        %{"job" => %{"status" => "running"}},
+        payload!(call_tool("agents_job_get", %{"job_id" => cut}))
+      )
+    end)
+
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
+
+    wait_until(fn ->
+      try do
+        match?({:ok, _}, GenAgentServer.get_agent(name, server: Runtime.server()))
+      catch
+        :exit, _ -> false
+      end
+    end)
+
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Feed)
+
+    assert [%{"summary" => summary}] = lost_events(cut)
+    assert summary =~ "not replayed"
+    restart_feed!()
+    assert [_] = lost_events(cut)
+  end
 end

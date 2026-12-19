@@ -16,7 +16,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_agent_start`](#agents_agent_start) | admin | Create a named agent from a persona and option overrides. It keeps its conversation across calls and node restarts. kind defaults to owner. |
 | [`agents_agent_stop`](#agents_agent_stop) | admin | Stop and delete an agent, including one whose saved definition is invalid. |
 | [`agents_agent_update`](#agents_agent_update) | admin | Change an agent's persona, backend or options and restart it. It keeps its conversation unless reset_session is set or the backend changes. Changing only kind or parent does not restart it; a run agent's are fixed by agents_run. |
-| [`agents_job_cancel`](#agents_job_cancel) | admin, scoped | Cancel a queued job or interrupt a running one. |
+| [`agents_job_cancel`](#agents_job_cancel) | admin, scoped | Cancel a queued job or interrupt a running one. A running job may come back as cancelling (done false) while its agent is interrupted; agents_job_wait gives its final status. |
 | [`agents_job_changes`](#agents_job_changes) | admin | Follow jobs without rescanning: without a cursor, a snapshot of active jobs and a cursor; with one, the changes after it ({id, status}), has_more and the next cursor. resync_required comes with a fresh snapshot when the reader fell behind. |
 | [`agents_job_get`](#agents_job_get) | admin, scoped | One job: status (queued, running, completed, failed, cancelled, interrupted, lost), progress, result and error, and done (true once the job is settled). Reading never consumes the result. A lost job was unsettled when the node restarted and may have changed files: inspect before resubmitting. |
 | [`agents_job_list`](#agents_job_list) | admin, scoped | Recent jobs, newest first, as brief entries. Filter by agent, status and parent. Each entry carries the kind and parent of its agent, so jobs group by who started them. |
@@ -1275,7 +1275,7 @@ Output:
 
 ### agents_job_cancel
 
-Cancel a queued job or interrupt a running one.
+Cancel a queued job or interrupt a running one. A running job may come back as cancelling (done false) while its agent is interrupted; agents_job_wait gives its final status.
 
 - Access: admin, scoped
 - Calls: `Fio.Agents.job_cancel/2`
@@ -1302,8 +1302,14 @@ Output:
 ```json
 {
   "properties": {
+    "done": {
+      "type": "boolean"
+    },
     "job": {
       "type": "object"
+    },
+    "message": {
+      "type": "string"
     },
     "ok": {
       "const": true
