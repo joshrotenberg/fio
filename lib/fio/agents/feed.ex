@@ -255,8 +255,8 @@ defmodule Fio.Agents.Feed do
   defp code(%{"error" => e}) when is_binary(e) and e != "", do: " (#{e})"
   defp code(_), do: ""
 
-  # gen_agent_server's cursor is "<epoch>:<position>", positions counting from
-  # 0 at each start of the server. A workaround: see docs/fio2/owners/agents.md.
+  # gen_agent_server's documented cursor: "<epoch>:<position>", positions
+  # counting from 0 at each start of the server, valid only on that server.
   defp decode(cursor) do
     [epoch, position] = String.split(cursor, ":")
     {epoch, String.to_integer(position)}

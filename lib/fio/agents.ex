@@ -40,12 +40,10 @@ defmodule Fio.Agents do
 
   alias Fio.Agents.{Meta, Requests, Runtime}
   alias Fio.MCP.Tokens
-  alias GenAgentServer.Scope
+  alias GenAgentServer.{RunnerView, Scope}
 
   @statuses ~w(queued running completed failed cancelled interrupted lost)
   @active ~w(queued running)
-  # What a scoped caller sees of a job an admin created.
-  @runner_visible ~w(id label agent status submitted_at started_at finished_at usage cost_usd depth)
 
   @read [:admin, :scoped]
   # fio's labels on agents.
@@ -1009,57 +1007,22 @@ defmodule Fio.Agents do
     end
   end
 
-  # Ported from GenAgentServer.MCP.Helpers.project_job/2.
-  defp project(job, :admin), do: job
+  # What the caller may read of a job: gen_agent_server's RunnerView, the
+  # rule its MCP adapter applies (full details only on the caller's own
+  # jobs, safe error codes, hidden lineage links and labels as nil or gone).
+  defp project(job, access), do: RunnerView.job(job, view_opts(access))
 
-  defp project(job, access) do
-    opts = [server: Runtime.server()]
+  defp list_entry(job, _access, %{"view" => "summary"}), do: job
 
-    if own?(job["id"], access) do
-      code = GenAgentServer.job_error_code(job["id"], opts)
+  defp list_entry(job, access, _args),
+    do:
+      job |> RunnerView.list_entry(view_opts(access)) |> Map.merge(Map.take(job, ~w(kind parent)))
 
-      %{job | "error" => job["error"] && (code || "backend_error"), "error_info" => nil}
-      |> runner_links(access)
-      |> then(&if(labels_visible?(job["id"], access), do: &1, else: Map.delete(&1, "labels")))
-    else
-      Map.take(job, @runner_visible)
-    end
-  end
+  defp view_opts(:admin), do: [actor: :admin, server: Runtime.server()]
+  defp view_opts(:runner), do: [actor: :runner, server: Runtime.server()]
+  defp view_opts(%Scope{} = scope), do: [scope: scope, server: Runtime.server()]
 
-  # Ported from GenAgentServer.MCP.Helpers.list_entry/2 and brief/1.
-  defp list_entry(job, _role, %{"view" => "summary"}), do: job
-
-  defp list_entry(job, access, _args) do
-    meta = Map.take(job, ~w(kind parent))
-
-    if access != :admin and not own?(job["id"], access) do
-      job |> Map.take(@runner_visible) |> Map.merge(meta)
-    else
-      job
-      |> Map.take(
-        ~w(id agent status label prompt submitted_at finished_at progress parent_job root_job depth)
-      )
-      |> Map.update("progress", nil, &(&1 && Map.take(&1, ~w(events tool_calls last_activity))))
-      |> Map.merge(meta)
-      |> then(&if(access == :admin, do: &1, else: runner_links(&1, access)))
-    end
-  end
-
-  # A scoped caller sees a lineage link only when it can see the job it
-  # points at, as gen_agent_server does for runners.
-  defp runner_links(job, access) do
-    Enum.reduce(~w(parent_job root_job), job, fn key, acc ->
-      if hidden_link?(acc[key], access), do: Map.put(acc, key, nil), else: acc
-    end)
-  end
-
-  defp hidden_link?(id, access) when is_binary(id), do: not visible?(id, access)
-  defp hidden_link?(_id, _access), do: false
-
-  # Whether a non-admin caller started the job, and so gets its full record:
-  # for the shared scoped token, any runner-started job; for a principal, its own.
-  defp own?(id, :runner), do: shared_runner_job?(id)
-
+  # Whether a principal started the job (it may delegate from its own jobs).
   defp own?(id, %Scope{name: name}),
     do: GenAgentServer.job_private(id, :principal, server: Runtime.server()) == name
 
@@ -1296,7 +1259,7 @@ defmodule Fio.Agents do
     do: {:error, :unavailable, "backend error #{e.kind}" <> detail(e.message, caller)}
 
   defp error({:error, reason}, caller),
-    do: {:error, :internal, "request failed" <> detail(reason, caller)}
+    do: {:error, :internal, "request failed" <> unmapped(reason, caller)}
 
   defp tagged(tag, reason, _caller) when tag in @not_found,
     do: {:error, :not_found, "#{noun(tag)} #{inspect(elem(reason, 1))} not found"}
@@ -1331,13 +1294,25 @@ defmodule Fio.Agents do
     do: {:error, :invalid_input, "the agent's labels cannot be saved" <> detail(reason, caller)}
 
   defp tagged(_tag, reason, caller),
-    do: {:error, :internal, "request failed" <> detail(reason, caller)}
+    do: {:error, :internal, "request failed" <> unmapped(reason, caller)}
 
   # Admins see the server's reason; scoped callers never see more than the code.
   defp detail(reason, %{"access" => "admin"}),
     do: ": " <> inspect(reason, limit: 20, printable_limit: 500)
 
   defp detail(_reason, _caller), do: ""
+
+  # For reasons fio does not map itself: admins see the reason, others get
+  # gen_agent_server's runner-safe text (only errors the server produced are
+  # described, never backend text).
+  defp unmapped(reason, %{"access" => "admin"} = caller), do: detail(reason, caller)
+
+  defp unmapped(reason, _caller) do
+    case RunnerView.error_text(reason, actor: :runner) do
+      "request failed (request_failed)" -> ""
+      text -> ": " <> text
+    end
+  end
 
   defp noun(tag), do: tag |> Atom.to_string() |> String.replace_prefix("unknown_", "")
 end

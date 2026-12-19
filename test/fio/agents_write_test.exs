@@ -438,7 +438,8 @@ defmodule Fio.AgentsWriteTest do
       %{"job" => seen} =
         payload!(call_tool("agents_job_get", %{"job_id" => child}, access: :scoped))
 
-      assert seen["depth"] == 1
+      # An admin's job: metadata only, so no lineage at all.
+      refute Map.has_key?(seen, "depth")
       refute Map.get(seen, "parent_job")
       refute Map.get(seen, "root_job")
 

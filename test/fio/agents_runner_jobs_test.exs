@@ -94,4 +94,32 @@ defmodule Fio.AgentsRunnerJobsTest do
     assert own in seen
     refute admin_job in seen
   end
+
+  test "a runner reads its own failed job as a code, and an admin's job as metadata" do
+    agent = start!(%{"runner_access" => true})
+
+    %{"job" => own} =
+      payload!(
+        call_tool(
+          "agents_submit",
+          %{"agent" => agent, "prompt" => "fail", "wait_seconds" => 5},
+          access: :scoped
+        )
+      )
+
+    assert own["status"] == "failed"
+    assert is_binary(own["error"])
+    refute own["error"] =~ "fake_failure"
+    assert own["error_info"] == nil
+
+    admin_job = job!(agent)
+
+    %{"job" => seen} =
+      payload!(call_tool("agents_job_get", %{"job_id" => admin_job}, access: :scoped))
+
+    refute Map.has_key?(seen, "prompt")
+    refute Map.has_key?(seen, "result")
+    # The agent was open to runners at submit, so its labels may be read.
+    assert Map.has_key?(seen, "labels")
+  end
 end
