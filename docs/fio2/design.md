@@ -49,6 +49,8 @@ A requirement (Josh, 2026-12-19). Claude projects already work well as owners: e
 - **One leader, many owners, any subject.** A single leader coordinates owners whose subjects are different repositories, projects or topics, on this node or a peer. Nothing assumes one repository per leader, or one owner per repository.
 - **Over MCP only.** Owners, their sessions and the leader talk through fio's tools (`owners_ask`, Attention, Context, Activity), never through side channels. So any MCP client can hold a seat: an ordinary session, an agent fio runs, or the coordinator of a Claude project with fio connected. The project then acts as an owner's front end, or as the leader.
 - **Addressable across the boundary.** An owner is reached by its id (`node/owner/name`), whoever asks and wherever it runs. A message between owners goes through the leader, or through a tool the leader's Policy allows, so one place sees all the cross-project traffic.
+- **An owner per project, and asks go to the owner** (Josh, 2026-12-19). In the end, each repository or project has its own owner. When work in one project needs a change in another (adrs needs something in mdbook-lint), the first owner asks the second owner through fio instead of making the change itself. Each owner keeps its own project's context (what the project is, its decisions, its history). How the owners work is the same for all of them by default (see Policy: one rule set by default).
+- **The owner set grows as needed.** When an owner needs something from a repository that has no owner, fio suggests creating one, as an Attention item for Josh rather than doing it silently. Owners are added one at a time as the work reaches new projects, not all at once.
 - **What this asks of stage two.** Owners (stage two, item 1) and Nodes (item 8) are designed for this from the start. Owner-to-owner asks, and a leader holding many owners across repositories, are tested cases, not later additions.
 
 ### Layers
@@ -151,10 +153,23 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`.
 - The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
 
+#### Suggestions (open design item)
+
+An idea from Josh (2026-12-19), not yet designed. Sessions notice things while they work: a missing owner, a recurring failure, a better way to do something, a change another project needs. They should be able to put that forward as a suggestion that bubbles up to Josh, instead of acting on it or forgetting it.
+
+- Probably a third Attention kind alongside Ask and Gate: no decision is pending, so it never blocks anyone. It can be accepted (and usually becomes an ask to an owner, a task or a Policy rule), declined or snoozed.
+- One known case: when an owner needs a repository that has no owner, it suggests creating one (see One leader across projects).
+- Open questions:
+  - **Hierarchy.** Who may suggest, and to whom. For example: tasks suggest to their owner, owners to the leader, and only the leader to Josh, so each level filters and merges what comes up from below.
+  - **Throttling.** Josh doesn't want everything suggesting all the time. Options include a budget per session or owner, deduplication, a minimum confidence, batching into the digest (M5), and Policy rules that tune it per owner.
+  - **Memory of declines.** A declined suggestion shouldn't come back unchanged. That probably means Context keeps declined suggestions.
+  - **Where it shows.** The Needs-you screen, the digest, or both.
+
 ### Policy
 
 The one home for standing rules (Josh, 2026-12-18). No other facility, persona or skill hard-codes a rule; a persona says only who an agent is. Shape proposed and agreed in principle; details to settle when it is built.
 
+- **One rule set by default** (Josh, 2026-12-19). This is a guarantee. Every leader, owner and task in every project works from the same rules and working style unless Josh says otherwise for a specific scope. The node scope holds the default, and an owner or task-kind rule exists only as a deliberate, recorded override (`source` says who set it and why). A repository's AGENTS.md or CLAUDE.md adds project facts but does not change the working style. Where it conflicts with a node rule, the node rule wins and `policy_check` reports the conflict, so nothing drifts silently. `policy_list` shows every override in force, so differences between projects are visible, not accidental.
 - Record: Rule `{id, scope: node | owner | task-kind, scope_id?, kind: instruction | mechanical, hook?, match?, text? | effect?, enabled, source, revision}`.
 - Two kinds of rule:
   - **Instruction**: text an agent is given. Layered node, then owner, then task, on top of the repository’s own AGENTS.md or CLAUDE.md, which is read as an input and never overwritten. The result is written into the session’s instructions at `agent_start`.
@@ -345,3 +360,4 @@ Ideas from Josh (2026-12-18) that the facility and backend shapes must not rule 
 | How does the leader flip between outside and inside? | Open. Proposal above |
 | How much of custode’s code ports, and how much only its design? | Open. Decide per module in each package |
 | How does a Sprite that sleeps run schedules? | Open. Settle in M5 |
+| How do suggestions bubble up without noise? | Open. See Suggestions under Attention |
