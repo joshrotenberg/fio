@@ -44,6 +44,7 @@ defmodule Fio.Agents do
 
   @statuses ~w(queued running completed failed cancelled interrupted lost)
   @active ~w(queued running)
+  @terminal ~w(completed failed cancelled interrupted lost)
 
   @read [:admin, :scoped]
   # fio's labels on agents.
@@ -1143,18 +1144,30 @@ defmodule Fio.Agents do
       {:error, :unavailable,
        "the job scheduler did not answer; check the job with agents_job_get"}
 
-  # An interrupt still out to the agent: the job is not settled yet.
-  defp cancelled({:ok, %{"status" => "cancelling"} = job}, access, _caller),
-    do:
-      {:ok,
-       %{
-         "job" => project(job, access),
-         "done" => false,
-         "message" => "the job is still stopping; call agents_job_wait for its final status"
-       }}
+  # cancel answers within the job store's deadline, so the job may not be
+  # settled yet: "cancelling" (an interrupt is out to the agent), or still
+  # running (the interrupt was refused or failed, or its outcome write is
+  # still out). done says which; agents_job_wait gives the final status.
+  defp cancelled({:ok, %{"status" => status} = job}, access, _caller)
+       when status not in @terminal,
+       do:
+         {:ok,
+          %{
+            "job" => project(job, access),
+            "done" => false,
+            "message" => cancel_message(status)
+          }}
 
   defp cancelled(result, access, caller),
     do: reply(result, caller, &%{"job" => project(&1, access), "done" => true})
+
+  defp cancel_message("cancelling"),
+    do: "the job is still stopping; call agents_job_wait for its final status"
+
+  defp cancel_message(status),
+    do:
+      "the job is still #{status}: it could not be stopped yet; call agents_job_wait for its " <>
+        "final status, or cancel again"
 
   # The idempotency key stays claimed (Requests keeps a :keep_claim result),
   # so a retry within the stale-claim window is told to wait, not run twice.

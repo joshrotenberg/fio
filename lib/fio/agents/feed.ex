@@ -59,8 +59,16 @@ defmodule Fio.Agents.Feed do
     {cursor, tracked} = :persistent_term.get(@key, {nil, %{}})
 
     {:ok,
-     %{cursor: cursor, tracked: tracked, chain: nil, interval: interval, sub: nil, retry: nil},
-     {:continue, :poll}}
+     %{
+       cursor: cursor,
+       tracked: tracked,
+       settled: %{},
+       replayed: nil,
+       chain: nil,
+       interval: interval,
+       sub: nil,
+       retry: nil
+     }, {:continue, :poll}}
   end
 
   @impl true
@@ -94,25 +102,45 @@ defmodule Fio.Agents.Feed do
   defp subscribe(%{sub: nil} = s) do
     opts = [from: :oldest, limit: @snapshot, server: Runtime.server()]
 
-    case GenAgentServer.subscribe_job_changes(opts) do
+    case call_subscribe(opts) do
       {:ok, ref, %{"cursor" => cursor} = reply} ->
         s = %{s | sub: ref, chain: cursor}
 
         # Within the same run the feed keeps its own cursor; otherwise the
         # run's retained changes, which end at the chain's start.
-        if same_run?(s.cursor, cursor), do: s, else: s |> start_run(reply) |> save()
+        if same_run?(s.cursor, cursor), do: s, else: begin_run(s, reply)
 
       other ->
         Logger.debug("agents feed: subscribe: #{inspect(other)}")
         s
     end
-  catch
-    :exit, reason ->
-      Logger.debug("agents feed: subscribe: #{inspect(reason)}")
-      s
   end
 
   defp subscribe(s), do: s
+
+  defp call_subscribe(opts) do
+    GenAgentServer.subscribe_job_changes(opts)
+  catch
+    :exit, reason -> {:exit, reason}
+  end
+
+  # A replay that fails part way drops the subscription it was for, so no
+  # subscription is left behind; the next subscribe starts over.
+  defp begin_run(s, reply) do
+    start_run(s, reply)
+  catch
+    kind, reason when kind in [:exit, :error] ->
+      Logger.debug("agents feed: replay: #{inspect(reason)}; subscribing again")
+      _ = unsubscribe(s.sub)
+      {cursor, tracked} = :persistent_term.get(@key, {s.cursor, s.tracked})
+      retry(%{s | sub: nil, chain: nil, cursor: cursor, tracked: tracked})
+  end
+
+  defp unsubscribe(ref) do
+    GenAgentServer.unsubscribe_job_changes(ref, server: Runtime.server())
+  catch
+    :exit, _ -> :ok
+  end
 
   # One pending resubscribe at most, however often the server goes down.
   defp retry(%{retry: nil} = s),
@@ -198,34 +226,64 @@ defmodule Fio.Agents.Feed do
   # include the jobs recovered as lost). Jobs still tracked after them are
   # read once: they settled where the feed cannot see. Without "complete",
   # changes went unseen: say so once, and track the jobs active now.
+  #
+  # Only jobs tracked before the replay and absent from it are settled: the
+  # others are on the chain, and their later changes arrive by message or
+  # page. A job settled here whose change still comes (the same run) has
+  # that one change skipped, so it is not reported twice.
   defp start_run(s, %{"changes" => changes, "cursor" => cursor} = page) do
-    s = changes |> Enum.reduce(s, &report(&2, &1)) |> Map.put(:cursor, cursor)
+    before = s.tracked
+    s = s |> replay(changes, cursor) |> save()
     s = if page["has_more"], do: more(s), else: s
-    settled = Enum.reduce(s.tracked, %{s | tracked: %{}}, &settle/2)
+    seen = MapSet.new(s.replayed)
 
-    if page["complete"] == true do
-      settled
-    else
-      skipped()
-      track_active(settled)
-    end
+    s =
+      before
+      |> Enum.reject(fn {id, _} -> MapSet.member?(seen, id) end)
+      |> Enum.reduce(%{s | replayed: nil}, &settle/2)
+
+    s =
+      if page["complete"] == true do
+        s
+      else
+        skipped()
+        track_active(s)
+      end
+
+    save(s)
+  end
+
+  defp replay(s, changes, cursor) do
+    s = %{s | replayed: s.replayed || []}
+
+    changes
+    |> Enum.reduce(s, fn change, acc ->
+      acc |> report(change) |> Map.update!(:replayed, &[change["id"] | &1])
+    end)
+    |> Map.put(:cursor, cursor)
   end
 
   # The rest of a run's retained changes, before settling.
   defp more(s) do
     case GenAgentServer.job_changes(cursor: s.cursor, limit: @page, server: Runtime.server()) do
       %{"changes" => changes, "has_more" => more, "cursor" => cursor} ->
-        s = changes |> Enum.reduce(s, &report(&2, &1)) |> Map.put(:cursor, cursor)
+        s = s |> replay(changes, cursor) |> save()
         if more, do: more(s), else: s
 
-      _ ->
-        s
+      other ->
+        exit({:replay_page, other})
     end
   end
 
   defp track_active(s) do
     for status <- @active,
-        job <- GenAgentServer.list_jobs(status: status, limit: 200, server: Runtime.server()),
+        job <-
+          GenAgentServer.list_jobs(
+            status: status,
+            view: :summary,
+            limit: 1_000,
+            server: Runtime.server()
+          ),
         reduce: s do
       acc -> track(acc, job["id"], status)
     end
@@ -233,9 +291,16 @@ defmodule Fio.Agents.Feed do
 
   defp settle({id, status}, s) do
     case GenAgentServer.get_job(id, server: Runtime.server()) do
-      {:ok, %{"status" => ^status}} -> track(s, id, status)
-      {:ok, %{"status" => now} = job} -> report(s, %{"id" => id, "status" => now}, job)
-      _ -> s
+      {:ok, %{"status" => ^status}} ->
+        track(s, id, status)
+
+      {:ok, %{"status" => now} = job} ->
+        s
+        |> report(%{"id" => id, "status" => now}, job)
+        |> Map.update!(:settled, &Map.put(&1, id, now))
+
+      _ ->
+        s
     end
   end
 
@@ -270,6 +335,10 @@ defmodule Fio.Agents.Feed do
   end
 
   defp split(_cursor), do: nil
+
+  defp report(%{settled: settled} = s, %{"id" => id, "status" => status})
+       when is_map_key(settled, id) and :erlang.map_get(id, settled) == status,
+       do: %{s | settled: Map.delete(settled, id)}
 
   defp report(s, %{"id" => id} = change) do
     job =
