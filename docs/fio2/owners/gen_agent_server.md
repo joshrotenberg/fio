@@ -21,12 +21,13 @@
 | 6: labels on `run` (package B ask) | `feat/run-labels` | genagent/gen_agent_server#202, merged |
 | 7: job labels and a `job_list` labels filter (package B ask) | `feat/job-labels` | genagent/gen_agent_server#203, merged |
 | 8: `runner_labels` for runs (package B ask) | none | No PR: the server already gives a run's caller visibility of its labels |
-| 9: acknowledged, synced job acceptance and settlement (package B ask) | `feat/durable-job-writes` | genagent/gen_agent_server#204, merged; follow-up fix #206 moved the store wait out of the scheduler, merged; remaining timeout windows in #209 |
+| 9: acknowledged, synced job acceptance and settlement (package B ask) | `feat/durable-job-writes` | genagent/gen_agent_server#204, merged; follow-up fix #206 moved the store wait out of the scheduler, merged; remaining timeout windows fixed by #216 (closes #209), merged |
 | Project standard: credo, dialyxir, quality gate, CI, guides | `chore/credo-dialyzer-findings`, `chore/project-standard-tooling` | genagent/gen_agent_server#207 and #208, merged |
-| Releases with release-please | `chore/release-please` | genagent/gen_agent_server#210, merged; release PR #211 merged and `v0.7.0` tagged at `086cfb1` (everything through #205, slice 10); not on Hex |
-| 10: runner job visibility (package B ask) | `feat/runner-job-visibility` | genagent/gen_agent_server#205, merged (breaking); fio main pins its merge `75389bc` |
+| Releases with release-please | `chore/release-please` | genagent/gen_agent_server#210, merged; release PR #211 merged and `v0.7.0` tagged at `086cfb1` (everything through #205, slice 10); not on Hex; #215 dropped `last-release-sha`, merged |
+| 10: runner job visibility (package B ask) | `feat/runner-job-visibility` | genagent/gen_agent_server#205, merged (breaking) |
 | 11: public runner projection, `actor: :runner` on reads | `feat/runner-view` | genagent/gen_agent_server#212, merged |
-| 12: `job_changes` cursor documented as stable | `docs/job-changes-cursor` | genagent/gen_agent_server#213, merged |
+| 12: `job_changes` cursor documented as stable | `docs/job-changes-cursor` | genagent/gen_agent_server#213, merged; fio main pins its merge `5e60803` |
+| 13: `job_changes(from: :oldest)` replay with a `complete` flag (package B ask, #217) | `feat/job-changes-from-oldest` | genagent/gen_agent_server#219, draft |
 
 ## Decisions
 
@@ -51,9 +52,11 @@
 | 2026-12-18 | `run` takes `labels`; a scope's label selector never matches a run agent (internal `"run"` spec key); at boot, the `"principal"` and `"run"` keys are removed from seeds and stored definitions | Labels a caller chooses must not place its run agent in another principal's reach (#202) |
 | 2026-12-18 | Run agents' labels match the `agent_list` labels filter like any agent's; they show `ephemeral: true` so a router can tell | Package B asked for it; flagged in review of #202 and documented rather than filtered; accepted by the build leader on #202 |
 | 2026-12-18 | Jobs keep a snapshot of their agent's labels from submission (saved; in full job entries and in `job_changes` entries, not the summary view or the change snapshot), with a `labels` filter on `job_list` in both views. The filter only narrows jobs the caller can already see. Over MCP, the plain runner token sees and matches labels only if the agent had `runner_access` at submission, a scoped principal only on its own jobs. In-VM, `get_job`/`list_jobs` return labels as stored and only matching follows the rule; a host that projects jobs itself checks `job_labels_visible?/2`. Older jobs carry `{}` (no key for runners) | Lets fio find a disposed run agent's jobs by label and drop `agents_meta`. Snapshots, because live labels vanish with a run agent. The `runner_access` rule so a runner never learns labels of an agent it could not read, even if the agent is opened later; the scope rule because a snapshot can predate a principal's reach (review of #203) |
-| 2026-12-18 | Job acceptance and settlement are acknowledged, synced writes: with a store that has `put_durable/2` (the file store), an accepted job is synced before `submit` returns, and an outcome before it is announced. A store with only `put/2` writes without a sync; the memory store writes nothing. An outcome whose write fails or misses its deadline is still announced, and the failure shows in `job_store` health. The wait happens outside the scheduler (the writer acks back), with a per-caller deadline from `:job_store_timeout_ms` (default 10000, at most 12000) | An abrupt stop must not lose an accepted job or an announced outcome (#204); a stalled store must not stall the scheduler (#206) |
+| 2026-12-18 | Job acceptance and settlement are acknowledged, synced writes: with a store that has `put_durable/2` (the file store), an accepted job is synced before `submit` returns, and an outcome before it is announced. A store with only `put/2` writes without a sync; the memory store writes nothing. An outcome whose write fails or misses its deadline is still announced, and the failure shows in `job_store` health. The wait happens outside the scheduler, with a per-caller deadline from `:job_store_timeout_ms` (default 10000, at most 12000); since #216 the writer decides acceptance and answers the caller itself (next row) | An abrupt stop must not lose an accepted job or an announced outcome (#204); a stalled store must not stall the scheduler (#206) |
 | 2026-12-18 | The plain runner token sees only its own jobs and jobs on agent definitions (incarnations) it reaches now; `runner_job_visibility: :all` restores the old rule. Applied to `job_list`, `job_get`, `job_wait`, `job_cancel` and lineage links; `usage` is not filtered | Replaces `Fio.Agents.visible/2`, by incarnation rather than name so a recreated agent does not expose its predecessor's jobs (#205). With the in-memory agent store, seeded agents' history hides after a restart |
 | 2026-12-18 | The runner projection is public as `GenAgentServer.RunnerView`; its reads apply visibility and projection together, default to the runner view, and raise on `:role` or an unknown `:actor` | fio serves runners in-VM and needs the same view as MCP without copying private helpers (#212) |
+| 2026-12-18 | The job store's writer decides each acceptance and replies to the caller; a deadline process per submit refuses it at the caller's deadline, and exactly one of the two answers. The writer is supervised before `Jobs` (`rest_for_one`), so it outlives a `Jobs` restart and deletes records of refused acceptances. A cancel answers by `:job_store_timeout_ms` from its request with the job as it stands (`"cancelling"` while an interrupt is out) | Closes the three timeout windows of #209: a late accept after the caller's deadline, a `Jobs` kill leaving a `lost` job its caller saw refused, and a cancel that could exit instead of replying (#216) |
+| 2026-12-18 | `job_changes(from: :oldest)` and `subscribe_job_changes(from: :oldest)` replay the retained transitions of the current run with a `complete` flag. `from` is a request mode, not a cursor value; only `:oldest` is accepted and it cannot be combined with `cursor`. No retention setting | fio's feed must not build `<epoch>:0` (#213) yet needs the jobs lost at the start of a run; the build leader approved #217 without the retention setting (#219) |
 | 2026-12-18 | The `job_changes` cursor contract is the shape `<epoch>:<position>` (at most 53 bytes, case-sensitive), ordering within an epoch, resync for an epoch the server no longer holds, and validity only for the issuing server. Position arithmetic and the random epoch are current behaviour, not promised | fio stores the cursor; the narrow contract leaves room for filtered or durable feeds (#213) |
 
 ## Next session needs to know
@@ -76,18 +79,19 @@
   `BREAKING CHANGE:` footer.
 - No version bump, release PR merge, tag or Hex publish: a release is
   Josh's call. fio pins gen_agent_server by git ref and package B owns the
-  pin. fio main pins `75389bc` (#205), which includes everything through
-  slice 10. The next pin target is
-  `5e60803286e6e62d7117605ed0c95acd1ab508e3` (#213 merge, current main),
-  which adds slices 11 and 12. Package B's server asks are all merged; see
-  the cursor item under Open items for what fio still relies on.
-- `v0.7.0` (`086cfb1`) covers everything through #205. #212 and #213 are on
-  main but untagged. release-please keeps release PR #214 open
+  pin. fio main pins `5e60803` (#213 merge), through slice 12. Current main
+  is `acce041ee0604061cbc7097f39948ac204c769a8` (#216 merge), which adds
+  #215 and the #209 fix. The next pin
+  target for package B is the #219 merge, once it lands: fio's feed needs
+  `from: :oldest`.
+- `v0.7.0` (`086cfb1`) covers everything through #205. #212, #213, #215
+  and #216 are on main but untagged. release-please keeps release PR #214 open
   ("release 0.7.1": a `feat` before 1.0 bumps the patch). Leave it alone:
   merging it tags `v0.7.1`, which is Josh's call; package B can then pin
   the tag.
-- Next for package C, unless Josh picks otherwise: #209. It was deferred
-  until after the project standard and slices 10 to 12, all merged.
+- Next for package C, unless Josh picks otherwise: #219 (fresh review done,
+  CI green, then marked ready for the build leader), then #218 (low
+  priority).
 
 ## Open items
 
@@ -100,33 +104,44 @@ Parts of #153 not covered by #198:
   `hook_event`. Scoped principals are refused these with
   `scope_unsupported` until then.
 
-Follow-ups to #204 and #206 (#209):
+Follow-ups to #216 (#218, low priority):
 
-- A submit can be accepted after its caller timed out when the scheduler
-  lags.
-- A `Jobs` kill during an acceptance write leaves a job that recovery marks
-  `lost`, although its caller saw the submit refused (an exit).
-- The cancel worker plus the outcome write are not timed from the caller's
-  request, so a cancel caller can get an exit instead of a reply.
-- Recommended fix: the writer replies to the caller directly and owns
-  accept-or-delete. It covers the second item only if the writer outlives a
-  `Jobs` restart (to confirm).
+- The delete of a refused acceptance record is not synced, so after an OS
+  crash or a failed delete that record can come back as `lost`. Proposed:
+  an optional synced-delete store callback.
+- No test covers a writer restart during an acceptance (the claims table
+  by id).
 
-The `job_changes` cursor (#213):
+The `job_changes` feed (#213, #219):
 
-- fio's `lib/fio/agents/feed.ex` builds `<epoch>:0` cursors and expects
-  each change at `position + 1`. #213 documents both as current behaviour,
-  not promised, and tells clients to use only cursors the server returned.
-  The `<epoch>:0` read is also what recovers the `lost` transitions a
-  resync skips after a restart. Either fio moves to server-returned cursors
-  and calls `job_get` on its tracked jobs after a resync (package B), or
-  package C asks Josh to promise `<epoch>:0` and the position count.
-
-Release cleanup:
-
-- Remove `last-release-sha` from gen_agent_server's
-  `release-please-config.json` (#210 left it for a later cleanup; harmless
-  after `v0.7.0`).
+- fio#215 moved `lib/fio/agents/feed.ex` to server-returned cursors only. It
+  starts and resyncs from a snapshot, so it cannot report a job it never
+  tracked, including jobs recovered as `lost` at the start of a run.
+  #219 adds `job_changes(from: :oldest)`, a page from the oldest transition
+  still kept plus `"complete"`, and `subscribe_job_changes(from: :oldest)`,
+  which also returns every retained change (`"changes"`, ending at the
+  reply's `"cursor"`) and `"complete"`.
+- What package B changes in the feed, once #219 merges and is pinned:
+  - Subscribe with `from: :oldest`. Use the returned `"changes"` only when
+    the feed has no cursor or its cursor is from another run
+    (`same_run?/2` false). In the same run, ignore them and keep reading
+    from its own cursor: page entries carry no per-change cursor, so a
+    replay there would report changes twice.
+  - In a new run, report the replayed changes first (they include the
+    jobs recovered as `lost`), then settle only the jobs still tracked with
+    `get_job`, so a lost job is reported once.
+  - Every other place that starts or restarts from a plain snapshot reads
+    `job_changes(from: :oldest)` instead and pages on with the returned
+    cursors: `resync_required`, `{:error, :invalid_cursor}`, and `locate/1`
+    with no cursor (the poll path when subscribe failed).
+  - When `"complete"` is false, earlier transitions are gone. Settle the
+    tracked jobs as today. To find jobs it never saw, the feed needs a
+    last-seen time stored next to the cursor in `:persistent_term`,
+    compared with retained jobs' `submitted_at` and `finished_at` from
+    `job_list`; otherwise keep the `job_changes_skipped` event for that
+    case. Expired jobs cannot be recovered.
+  - Update the moduledoc's "What this cannot report" and the matching row
+    in `docs/fio2/owners/agents.md`.
 
 Known limits:
 
@@ -157,5 +172,12 @@ Known limits:
   with the file store, and a mass settlement (an agent removed with a long
   queue) one per job; `max_pending` counts accepting jobs that `capacity`
   does not show.
+- Behaviour changes in #216: a cancel can return the job with status
+  `"cancelling"` at its deadline and settle later; an accepted job is
+  readable (as `queued`) as soon as `submit` returns, possibly before the
+  scheduler has queued it; if `Jobs` is killed between the writer's accept
+  and its reply, the caller can see an exit while the job comes back
+  `lost`; the refusal delete is not synced (#218). Acceptance relies on
+  message ordering within one node.
 - `get_job/2` and `await/3` apply visibility only with `actor: :runner` or a
   `:scope` (#212); without one they read as admin, as before.
