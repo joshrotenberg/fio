@@ -248,8 +248,16 @@ defmodule Fio.AgentsWriteTest do
       %{"job" => %{"id" => id}} =
         payload!(call_tool("agents_submit", %{"agent" => name, "prompt" => "slow:2000"}))
 
-      assert %{"ok" => true, "job" => %{"id" => ^id}} =
-               payload!(call_tool("agents_job_cancel", %{"job_id" => id}))
+      assert %{"ok" => true, "job" => %{"id" => ^id, "status" => status}, "done" => done} =
+               reply = payload!(call_tool("agents_job_cancel", %{"job_id" => id}))
+
+      # Interrupting a running job may still be out when cancel answers.
+      if status == "cancelling" do
+        refute done
+        assert reply["message"] =~ "agents_job_wait"
+      else
+        assert done
+      end
 
       %{"job" => job} =
         payload!(call_tool("agents_job_wait", %{"job_id" => id, "wait_seconds" => 5}))

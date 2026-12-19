@@ -23,7 +23,7 @@
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 5e60803 (RunnerView, after tag v0.7.0) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
+| 2026-12-18 | gen_agent_server is a git dependency pinned to a commit of main (75ae8fd, version 0.7.0; bumped to 9bd6bc0 (job_changes from: :oldest, per-call acceptance) with package C's labels, lineage, scoped principals, job change subscription and supervised agents, still not on Hex by Josh's choice); backends `gen_agent_claude ~> 0.9.0`, `gen_agent_codex ~> 0.11.1` as it requires | 0.7.0 is not on Hex |
 | 2026-12-18 | One named instance, `Fio.AgentServer`, started by `Fio.Agents.Runtime` after the MCP executor. State in `<data_dir>/agents/agents.json`, job log in `<data_dir>/agents/jobs.jsonl`, directory 0700 | Brief B step 1; files the node already owns |
 | 2026-12-18 | No task store yet | Tasks is stage two |
 | 2026-12-18 | `FIO_*_TOKEN` scrubbed from agent environments (`scrub_env`) | Agents must not inherit fio's tokens |
@@ -66,7 +66,7 @@
 | Labels on agents | Done upstream: agents (196), run (202), job labels (203) | `agents_meta` now only for agents and jobs from before labels; no new rows. Could be dropped with a migration once old jobs have expired |
 | Idempotency on submit, run and agent_start | None | `agents_requests` table, pruned hourly of keys older than `requests: [ttl_ms:]` (24 h); a start that succeeded but was cut off before storing its job id (under 2 minutes) can run twice after the claim goes stale |
 | Who is calling, as an agent | The runner principal is shared | `parent` is a label the caller passes |
-| Job changes pushed to a listener, and lost jobs from recovery in that feed | Done upstream (199, 213): `subscribe_job_changes`; cursors are stable and ordered within an epoch, but `<epoch>:0` and position + 1 are not part of the contract | The feed uses only returned cursors (the subscription chain, page cursors) and after a resync or `invalid_cursor` reads the jobs it was tracking; not reported: a job it never tracked (started and settled unseen, or past the 50 active jobs a snapshot lists, which includes jobs lost at the start of a new run it did not track) and a tracked job since expired |
+| Job changes pushed to a listener, and lost jobs from recovery in that feed | Done upstream (199, 213, 219): `subscribe_job_changes`, stable cursors, and `from: :oldest` with `complete` | The feed starts each run from the oldest change kept, so lost jobs are reported once; not reported: changes before the oldest kept when `complete` is false (one `job_changes_skipped`), and a tracked job since expired |
 | Agents stopped with the server | Done upstream (gen_agent_server 200, in 01a8932): agents stop with the server and relaunch after an in-VM restart | The restart test no longer stops agents itself |
 | Exits from the job scheduler as errors | `await` exits if the scheduler dies mid-wait | fio catches the exit in job reads and returns `unavailable` |
 
