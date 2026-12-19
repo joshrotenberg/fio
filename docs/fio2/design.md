@@ -153,6 +153,18 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Tools: `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`.
 - The signal is derived and never stored, as in custode’s design 007: one signal per owner, the first that applies of needs answer, approval, failing check, budget reached, stalled, working, paused, scheduled, quiet. A question outranks an approval, and the oldest unanswered item sorts first.
 
+#### Suggestions (open design item)
+
+An idea from Josh (2026-12-19), not yet designed. Sessions notice things while they work: a missing owner, a recurring failure, a better way to do something, a change another project needs. They should be able to put that forward as a suggestion that bubbles up to Josh, instead of acting on it or forgetting it.
+
+- Probably a third Attention kind alongside Ask and Gate: no decision is pending, so it never blocks anyone. It can be accepted (and usually becomes an ask to an owner, a task or a Policy rule), declined or snoozed.
+- One known case: when an owner needs a repository that has no owner, it suggests creating one (see One leader across projects).
+- Open questions:
+  - **Hierarchy.** Who may suggest, and to whom. For example: tasks suggest to their owner, owners to the leader, and only the leader to Josh, so each level filters and merges what comes up from below.
+  - **Throttling.** Josh doesn't want everything suggesting all the time. Options include a budget per session or owner, deduplication, a minimum confidence, batching into the digest (M5), and Policy rules that tune it per owner.
+  - **Memory of declines.** A declined suggestion shouldn't come back unchanged. That probably means Context keeps declined suggestions.
+  - **Where it shows.** The Needs-you screen, the digest, or both.
+
 ### Policy
 
 The one home for standing rules (Josh, 2026-12-18). No other facility, persona or skill hard-codes a rule; a persona says only who an agent is. Shape proposed and agreed in principle; details to settle when it is built.
@@ -347,3 +359,4 @@ Ideas from Josh (2026-12-18) that the facility and backend shapes must not rule 
 | How does the leader flip between outside and inside? | Open. Proposal above |
 | How much of custode’s code ports, and how much only its design? | Open. Decide per module in each package |
 | How does a Sprite that sleeps run schedules? | Open. Settle in M5 |
+| How do suggestions bubble up without noise? | Open. See Suggestions under Attention |
