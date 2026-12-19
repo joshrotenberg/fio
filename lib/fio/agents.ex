@@ -1259,7 +1259,7 @@ defmodule Fio.Agents do
     do: {:error, :unavailable, "backend error #{e.kind}" <> detail(e.message, caller)}
 
   defp error({:error, reason}, caller),
-    do: {:error, :internal, "request failed" <> detail(reason, caller)}
+    do: {:error, :internal, "request failed" <> unmapped(reason, caller)}
 
   defp tagged(tag, reason, _caller) when tag in @not_found,
     do: {:error, :not_found, "#{noun(tag)} #{inspect(elem(reason, 1))} not found"}
@@ -1294,15 +1294,20 @@ defmodule Fio.Agents do
     do: {:error, :invalid_input, "the agent's labels cannot be saved" <> detail(reason, caller)}
 
   defp tagged(_tag, reason, caller),
-    do: {:error, :internal, "request failed" <> detail(reason, caller)}
+    do: {:error, :internal, "request failed" <> unmapped(reason, caller)}
 
   # Admins see the server's reason; scoped callers never see more than the code.
   defp detail(reason, %{"access" => "admin"}),
     do: ": " <> inspect(reason, limit: 20, printable_limit: 500)
 
-  # Others get gen_agent_server's runner-safe text: only errors the server
-  # produced are described, never backend text.
-  defp detail(reason, _caller) do
+  defp detail(_reason, _caller), do: ""
+
+  # For reasons fio does not map itself: admins see the reason, others get
+  # gen_agent_server's runner-safe text (only errors the server produced are
+  # described, never backend text).
+  defp unmapped(reason, %{"access" => "admin"} = caller), do: detail(reason, caller)
+
+  defp unmapped(reason, _caller) do
     case RunnerView.error_text(reason, actor: :runner) do
       "request failed (request_failed)" -> ""
       text -> ": " <> text

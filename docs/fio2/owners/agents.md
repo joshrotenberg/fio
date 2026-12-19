@@ -58,7 +58,7 @@
 | What fio needed | What gen_agent_server has | What fio does instead |
 |---|---|---|
 | Runner projection of jobs (metadata only for admin jobs, error codes only) from the facade | Done upstream (212): `GenAgentServer.RunnerView` (`job/2`, `list_entry/2`) | fio projects through it; `depth` is no longer shown on jobs the caller did not start |
-| Safe error text for runners | Done upstream (212): `RunnerView.error_text/2` | Non-admin error details come from it; backend text never reaches runners |
+| Safe error text for runners | Done upstream (212): `RunnerView.error_text/2` | Reasons fio does not map itself get its text for non-admin callers; backend text never reaches runners |
 | More than one restricted principal | Done upstream (198); named principals from config (this change) | The shared scoped token still sees all runner-created work; give owners principals |
 | gen_agent_server on Hex | 0.7.0 unreleased | Git dependency pinned to a commit |
 | Runners must not see jobs of ordinary agents closed to them | Done upstream (205): `runner_job_visibility: :reachable` (default) hides them from list, summary, get and cancel | fio uses upstream's filtering; its own filter is gone |
