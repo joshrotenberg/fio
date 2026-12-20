@@ -4,6 +4,7 @@ defmodule Fio.TasksTest do
   import Ecto.Query
 
   alias Fio.Agents.Runtime
+  alias Fio.Context.Keys
   alias Fio.Tasks.Commit
   alias Fio.Test.FakeAgentBackend
 
@@ -622,6 +623,27 @@ defmodule Fio.TasksTest do
              )
   end
 
+  test "a scoped caller starts tasks only for the owner of its key" do
+    a = owner_with!([])
+    b = owner_with!([])
+    akey = Keys.issue("owner", a)
+    args = %{"title" => "t", "prompt" => "x", "persona" => "claude-builder"}
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(
+               call_tool("tasks_start", Map.put(args, "owner", b),
+                 access: :scoped,
+                 context_key: akey
+               )
+             )
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(call_tool("tasks_start", args, access: :scoped))
+
+    assert %{"task" => %{"owner" => ^a}} =
+             payload!(call_tool("tasks_start", args, access: :scoped, context_key: akey))
+  end
+
   test "a start that never bound gives its row to the next caller" do
     long = String.duplicate("t", 300)
     key = uniq("key")
@@ -633,8 +655,11 @@ defmodule Fio.TasksTest do
                "principal" => ""
              })
 
-    task = start!(%{"idempotency_key" => key}, access: :scoped)
+    owner = owner_with!([])
+    okey = Keys.issue("owner", owner)
+    task = start!(%{"idempotency_key" => key}, access: :scoped, context_key: okey)
     assert task["started_by"] == "scoped"
+    assert task["owner"] == owner
   end
 
   test "a worker on either connection shape reports by itself" do
@@ -660,14 +685,20 @@ defmodule Fio.TasksTest do
     end
   end
 
-  test "the connection file is readable by the node user only" do
-    task = start!()
-    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
-    path = agent["options"]["mcp_config"]
-    File.chmod!(path, 0o644)
-    _ = start!()
-    assert %File.Stat{mode: mode} = File.stat!(path)
-    assert Bitwise.band(mode, 0o777) == 0o600
+  test "each task's connection file is its own, readable by the node user only" do
+    files =
+      for _ <- 1..2 do
+        task = start!()
+        {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+        path = agent["options"]["mcp_config"]
+        assert %File.Stat{mode: mode} = File.stat!(path)
+        assert Bitwise.band(mode, 0o777) == 0o600
+        server = JSON.decode!(File.read!(path))["mcpServers"]["fio"]
+        assert "fck_" <> _ = server["headers"]["x-fio-context-key"]
+        path
+      end
+
+    assert Enum.uniq(files) == files
   end
 
   test "unknown tasks are not_found" do

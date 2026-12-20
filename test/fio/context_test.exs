@@ -1,0 +1,321 @@
+defmodule Fio.ContextTest do
+  use Fio.MCPCase
+
+  alias Fio.Agents.Runtime
+  alias Fio.Context.Keys
+
+  defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  defp owner! do
+    name = uniq("ctx")
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("owners_create", %{
+          "name" => name,
+          "kind" => "topic",
+          "subject" => "context",
+          "persona" => "claude-builder"
+        })
+      )
+
+    on_exit(fn -> GenAgentServer.stop_agent("owner-" <> name, server: Runtime.server()) end)
+    name
+  end
+
+  # A task for `owner`, and the context key fio gave its worker.
+  defp task!(owner) do
+    %{"task" => task} =
+      payload!(
+        call_tool("tasks_start", %{
+          "title" => "t",
+          "prompt" => "x",
+          "persona" => "claude-builder",
+          "owner" => owner
+        })
+      )
+
+    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+    server = JSON.decode!(File.read!(agent["options"]["mcp_config"]))["mcpServers"]["fio"]
+    {task["task_id"], server["headers"]["x-fio-context-key"]}
+  end
+
+  defp as_owner(key), do: [access: :scoped, context_key: key]
+  defp as_task(key), do: [access: :runner, context_key: key]
+
+  defp put!(args, opts \\ []) do
+    %{"ok" => true, "entry" => e} = payload!(call_tool("context_put", args, opts))
+    e
+  end
+
+  defp code(result), do: get_in(payload!(result), ["error", "code"])
+
+  test "an owner's decision reaches its task's brief, and the task's finding lands in task scope" do
+    owner = owner!()
+    okey = Keys.issue("owner", owner)
+    put!(%{"scope" => "node", "kind" => "fact", "text" => "node fact"})
+    decision = put!(%{"kind" => "decision", "text" => "use sqlite"}, as_owner(okey))
+    assert decision["scope"] == "owner" and decision["scope_id"] == owner
+    assert decision["author"] == "owner/" <> owner
+
+    {task_id, tkey} = task!(owner)
+
+    %{"text" => brief, "entries" => 2, "cut" => 0} =
+      payload!(call_tool("context_brief", %{}, as_task(tkey)))
+
+    assert brief =~ "use sqlite"
+    assert brief =~ "node fact"
+    {node_at, _} = :binary.match(brief, "## Node")
+    {owner_at, _} = :binary.match(brief, "## Owner")
+    assert node_at < owner_at
+
+    finding = put!(%{"kind" => "finding", "text" => "found it"}, as_task(tkey))
+    assert finding["scope"] == "task" and finding["scope_id"] == task_id
+
+    # The owner reads its task's finding.
+    %{"entries" => entries} =
+      payload!(call_tool("context_list", %{"scope" => "task"}, as_owner(okey)))
+
+    assert Enum.map(entries, & &1["text"]) == ["found it"]
+  end
+
+  test "scoped and runner calls need their own key" do
+    owner = owner!()
+    okey = Keys.issue("owner", owner)
+    {_task_id, tkey} = task!(owner)
+
+    assert code(call_tool("context_list", %{}, access: :scoped)) == "forbidden"
+    assert code(call_tool("context_list", %{}, access: :runner)) == "forbidden"
+
+    assert code(call_tool("context_list", %{}, as_owner("fck_not_a_real_key_0000000000"))) ==
+             "forbidden"
+
+    # A key works only with its own token.
+    assert code(call_tool("context_list", %{}, access: :runner, context_key: okey)) == "forbidden"
+    assert code(call_tool("context_list", %{}, access: :scoped, context_key: tkey)) == "forbidden"
+    # A new key leaves the old one working until it is revoked.
+    new = Keys.issue("owner", owner)
+    assert payload!(call_tool("context_list", %{}, as_owner(okey)))["ok"]
+    Keys.revoke_others("owner", owner, new)
+    assert code(call_tool("context_list", %{}, as_owner(okey))) == "forbidden"
+    assert payload!(call_tool("context_list", %{}, as_owner(new)))["ok"]
+  end
+
+  test "scopes: owners and tasks write only their own, node scope only admins" do
+    a = owner!()
+    b = owner!()
+    akey = Keys.issue("owner", a)
+    bkey = Keys.issue("owner", b)
+    {_t, tkey} = task!(a)
+
+    assert code(
+             call_tool(
+               "context_put",
+               %{"scope" => "node", "kind" => "fact", "text" => "x"},
+               as_owner(akey)
+             )
+           ) ==
+             "forbidden"
+
+    assert code(
+             call_tool(
+               "context_put",
+               %{"scope" => "owner", "scope_id" => b, "kind" => "note", "text" => "x"},
+               as_owner(akey)
+             )
+           ) == "forbidden"
+
+    assert code(
+             call_tool(
+               "context_put",
+               %{"scope" => "owner", "scope_id" => a, "kind" => "note", "text" => "x"},
+               as_task(tkey)
+             )
+           ) ==
+             "forbidden"
+
+    secret = put!(%{"kind" => "note", "text" => "b only"}, as_owner(bkey))
+    # Another owner and a task of another owner cannot read it.
+    assert code(call_tool("context_get", %{"id" => secret["id"]}, as_owner(akey))) == "not_found"
+    assert code(call_tool("context_get", %{"id" => secret["id"]}, as_task(tkey))) == "not_found"
+
+    assert code(
+             call_tool("context_brief", %{"scope" => "owner", "scope_id" => b}, as_owner(akey))
+           ) == "forbidden"
+
+    # The admin reads and writes anything.
+    assert %{"entry" => %{"text" => "b only"}} =
+             payload!(call_tool("context_get", %{"id" => secret["id"]}))
+  end
+
+  test "named principals are refused" do
+    assert code(call_tool("context_list", %{}, access: {:principal, "owner-a"})) == "forbidden"
+  end
+
+  test "revisions, conflicts and search" do
+    e = put!(%{"scope" => "node", "kind" => "plan", "text" => "first 100% plan"})
+    e2 = put!(%{"id" => e["id"], "revision" => 1, "kind" => "plan", "text" => "second plan"})
+    assert e2["revision"] == 2
+
+    assert code(
+             call_tool("context_put", %{
+               "id" => e["id"],
+               "revision" => 1,
+               "kind" => "plan",
+               "text" => "x"
+             })
+           ) ==
+             "conflict"
+
+    put!(%{"scope" => "node", "kind" => "note", "text" => "literally 100% sure"})
+    %{"entries" => hits} = payload!(call_tool("context_search", %{"query" => "100%"}))
+    assert Enum.map(hits, & &1["text"]) == ["literally 100% sure"]
+    %{"entries" => none} = payload!(call_tool("context_search", %{"query" => "_"}))
+    assert none == []
+  end
+
+  test "changes: a snapshot, then every change once, in order; old cursors resync" do
+    %{"cursor" => c0, "snapshot" => _} = payload!(call_tool("context_changes", %{}))
+    a = put!(%{"scope" => "node", "kind" => "fact", "text" => "a"})
+    b = put!(%{"scope" => "node", "kind" => "fact", "text" => "b"})
+    put!(%{"id" => a["id"], "kind" => "fact", "text" => "a2"})
+
+    %{"cursor" => c1, "changes" => changes} =
+      payload!(call_tool("context_changes", %{"cursor" => c0}))
+
+    # Each change as written: the first revision keeps its own text.
+    assert Enum.map(changes, &{&1["entry"]["id"], &1["revision"], &1["entry"]["text"]}) ==
+             [{a["id"], 1, "a"}, {b["id"], 1, "b"}, {a["id"], 2, "a2"}]
+
+    assert %{"changes" => []} = payload!(call_tool("context_changes", %{"cursor" => c1}))
+
+    # Past retention, the old cursor is refused.
+    Application.put_env(:fio, Fio.Context, retention_ms: -1)
+    on_exit(fn -> Application.delete_env(:fio, Fio.Context) end)
+    put!(%{"scope" => "node", "kind" => "fact", "text" => "c"})
+    assert code(call_tool("context_changes", %{"cursor" => c0})) == "resync_required"
+  end
+
+  test "a brief announces a cut" do
+    Application.put_env(:fio, Fio.Context, brief_bytes: 60)
+    on_exit(fn -> Application.delete_env(:fio, Fio.Context) end)
+    for i <- 1..5, do: put!(%{"scope" => "node", "kind" => "fact", "text" => "fact number #{i}"})
+    %{"text" => text, "cut" => cut} = payload!(call_tool("context_brief", %{"scope" => "node"}))
+    assert cut > 0
+    assert text =~ "did not fit"
+    assert text =~ "fact number 5"
+  end
+
+  test "a task prompt carrying an owner key is refused" do
+    owner = owner!()
+    okey = Keys.issue("owner", owner)
+
+    assert code(
+             call_tool("tasks_start", %{
+               "title" => "t",
+               "prompt" => "use this: #{okey}",
+               "persona" => "claude-builder",
+               "owner" => owner
+             })
+           ) == "invalid_input"
+  end
+
+  test "an owner's agent starts with a key, and rotation replaces it" do
+    owner = owner!()
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "x", "wait_seconds" => 5}))
+
+    key = owner_key(owner)
+    assert %{"ok" => true} = payload!(call_tool("context_list", %{}, as_owner(key)))
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_rotate", %{"name" => owner, "note" => "carry on"}))
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "y", "wait_seconds" => 5}))
+
+    new = owner_key(owner)
+    assert new != key
+    assert code(call_tool("context_list", %{}, as_owner(key))) == "forbidden"
+    assert %{"ok" => true} = payload!(call_tool("context_list", %{}, as_owner(new)))
+  end
+
+  defp owner_key(owner) do
+    {:ok, agent} = GenAgentServer.get_agent("owner-" <> owner, server: Runtime.server())
+
+    JSON.decode!(File.read!(agent["options"]["mcp_config"]))["mcpServers"]["fio"]["headers"][
+      "x-fio-context-key"
+    ]
+  end
+
+  test "racing revisions of one entry give conflicts, never an internal error" do
+    e = put!(%{"scope" => "node", "kind" => "plan", "text" => "v1"})
+
+    codes =
+      1..8
+      |> Enum.map(fn i ->
+        Task.async(fn ->
+          result =
+            call_tool("context_put", %{
+              "id" => e["id"],
+              "revision" => 1,
+              "kind" => "plan",
+              "text" => "v#{i}"
+            })
+
+          payload!(result)
+        end)
+      end)
+      |> Enum.map(&Task.await(&1, 15_000))
+      |> Enum.map(&(get_in(&1, ["error", "code"]) || "ok"))
+
+    assert Enum.count(codes, &(&1 == "ok")) == 1
+    assert Enum.all?(codes, &(&1 in ["ok", "conflict"]))
+  end
+
+  test "retiring an owner and closing a task revoke their keys" do
+    owner = owner!()
+    {task_id, tkey} = task!(owner)
+    assert payload!(call_tool("context_list", %{}, as_task(tkey)))["ok"]
+
+    %{"ok" => true} =
+      payload!(call_tool("tasks_close", %{"task_id" => task_id, "outcome" => "done"}))
+
+    assert code(call_tool("context_list", %{}, as_task(tkey))) == "forbidden"
+
+    okey = Keys.issue("owner", owner)
+    %{"ok" => true} = payload!(call_tool("owners_retire", %{"name" => owner}))
+    assert code(call_tool("context_list", %{}, as_owner(okey))) == "forbidden"
+  end
+
+  test "an owner whose agent has no key gets one on its next ask, keeping its session" do
+    owner = owner!()
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "x", "wait_seconds" => 5}))
+
+    # As for an agent from before context keys.
+    Keys.revoke("owner", owner)
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "y", "wait_seconds" => 5}))
+
+    key = owner_key(owner)
+    assert payload!(call_tool("context_list", %{}, as_owner(key)))["ok"]
+  end
+
+  test "a task key works before its start row is bound" do
+    owner = owner!()
+    {task_id, tkey} = task!(owner)
+    # As if the worker called before tasks_start returned.
+    import Ecto.Query
+
+    Fio.Repo.update_all(from(m in Fio.Tasks.Meta, where: m.task_id == ^task_id),
+      set: [task_id: nil]
+    )
+
+    e = put!(%{"kind" => "finding", "text" => "early"}, as_task(tkey))
+    assert e["scope_id"] == task_id
+  end
+end

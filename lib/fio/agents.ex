@@ -216,14 +216,15 @@ defmodule Fio.Agents do
   at `level` (see `Fio.Agents.Connection`), to pass as its `options`. A
   backend without a connection entry gets none: `{:ok, %{}}`.
   """
-  @spec connection_options(String.t(), :scoped | :runner) :: Fio.Facility.result()
-  def connection_options(persona, level) do
+  @spec connection_options(String.t(), :scoped | :runner, String.t() | nil) ::
+          Fio.Facility.result()
+  def connection_options(persona, level, context_key \\ nil) do
     all = GenAgentServer.list_personas(server: Runtime.server())
 
     with {:ok, backend} <- persona_backend(persona) do
       own = persona_options(all, persona)
 
-      case Connection.options(backend, own, level) do
+      case Connection.options(backend, own, level, context_key) do
         {:ok, options} -> checked_connection(options)
         {:error, :not_configured} -> {:ok, %{}}
       end

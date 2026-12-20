@@ -46,8 +46,14 @@ defmodule Fio.Facility.Call do
 
   @doc "The caller as plain data, from the transport's auth assign."
   @spec caller(map() | nil) :: Fio.Facility.caller()
-  def caller(%{auth: %{access: access} = auth}) when is_atom(access),
-    do: %{"access" => Atom.to_string(access), "principal" => to_string(auth[:principal])}
+  def caller(%{auth: %{access: access} = auth}) when is_atom(access) do
+    caller = %{"access" => Atom.to_string(access), "principal" => to_string(auth[:principal])}
+
+    case auth[:context_key_hash] do
+      hash when is_binary(hash) -> Map.put(caller, "context_key_hash", hash)
+      _ -> caller
+    end
+  end
 
   def caller(_ctx), do: %{"access" => "none", "principal" => ""}
 
