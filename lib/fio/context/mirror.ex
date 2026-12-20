@@ -199,10 +199,10 @@ defmodule Fio.Context.Mirror do
   end
 
   defp run(cfg) do
-    # Offline, fio still commits locally; the push waits for a fetch.
-    fetched = fetch(cfg)
-
-    with :ok <- fio_only(cfg),
+    with :ok <- url_bound(cfg),
+         # Offline, fio still commits locally; the push waits for a fetch.
+         fetched = fetch(cfg),
+         :ok <- fio_only(cfg),
          {:ok, conflicts} <- rebase(cfg) do
       record_head(cfg)
       mark_conflicts(cfg, conflicts)
@@ -262,17 +262,51 @@ defmodule Fio.Context.Mirror do
       {:error, :foreign_head} ->
         refused("the clone has commits fio did not make")
 
-      {:error, {:other_repo, repo}} ->
-        refused("the clone was set up for #{repo}, but the configured url is #{cfg.repo}")
-
       {:error, out} ->
         {:error, String.trim(out)}
     end
   end
 
+  # Before any transport: the configured URL is the one the clone was first
+  # synced with, and no insteadOf or pushInsteadOf rewrite applies to it.
+  defp url_bound(cfg) do
+    bound = with %Clone{repo: repo} <- Repo.get(Clone, cfg.path), do: repo
+
+    cond do
+      bound && bound != cfg.repo ->
+        refused("the clone was set up for #{bound}, but the configured url is #{cfg.repo}")
+
+      rewritten?(cfg) ->
+        refused("an insteadOf or pushInsteadOf rule rewrites #{cfg.repo}")
+
+      true ->
+        :ok
+    end
+  end
+
+  defp rewritten?(cfg) do
+    resolved =
+      case git(cfg, ["ls-remote", "--get-url", cfg.repo]) do
+        {:ok, url} -> String.trim(url)
+        _ -> nil
+      end
+
+    rules =
+      case git(cfg, ["config", "--get-regexp", ~S"^url\..*\.(insteadof|pushinsteadof)$"]) do
+        {:ok, out} ->
+          out
+          |> String.split("\n", trim: true)
+          |> Enum.map(&(&1 |> String.split(" ", parts: 2) |> List.last()))
+
+        _ ->
+          []
+      end
+
+    resolved != cfg.repo or Enum.any?(rules, &String.starts_with?(cfg.repo, &1))
+  end
+
   defp head_ours(cfg, head) do
     case Repo.get(Clone, cfg.path) do
-      %Clone{repo: repo} when repo != cfg.repo -> {:error, {:other_repo, repo}}
       %Clone{head: ^head} -> :ok
       %Clone{} -> {:error, :foreign_head}
       nil -> no_local_commits(cfg)
@@ -673,6 +707,11 @@ defmodule Fio.Context.Mirror do
     )
     |> Repo.update_all(set: [state: "pending", updated_at: DateTime.utc_now()])
 
+    # Entries the rewrite would skip are left out too, and their drops wait
+    # with the others until the rebuilt range passes.
+    bad = bad ++ skipped_pending(cfg, bad_ids)
+    bad_ids = Enum.map(bad, fn {row, _} -> row.entry_id end)
+
     with {:ok, _} <- git(cfg, ["reset", "--quiet", "--hard", upstream(cfg)]),
          _ = record_head(cfg),
          _ = write_pending(cfg, bad_ids),
@@ -689,11 +728,31 @@ defmodule Fio.Context.Mirror do
     end
   end
 
+  defp skipped_pending(cfg, exclude) do
+    for row <-
+          from(r in Row,
+            where: r.repo == ^cfg.repo and r.state == "pending" and r.entry_id not in ^exclude
+          )
+          |> Repo.all(),
+        e = Repo.get(Entry, row.entry_id),
+        why = if(e, do: skip_reason(cfg, row, e), else: "the entry is gone"),
+        do: {row, why}
+  end
+
   defp validate_range(cfg) do
-    case git(cfg, ["diff", "--name-only", "-z", upstream(cfg), "HEAD"]) do
+    # Every path any outgoing commit touches, not only the tip's net change.
+    case git(cfg, [
+           "log",
+           "--format=",
+           "--name-only",
+           "--no-renames",
+           "-z",
+           "#{upstream(cfg)}..HEAD"
+         ]) do
       {:ok, out} ->
         out
-        |> String.split(<<0>>, trim: true)
+        |> String.split([<<0>>, "\n"], trim: true)
+        |> Enum.uniq()
         |> Enum.reduce_while({:ok, []}, &collect_outgoing(cfg, &1, &2))
 
       {:error, out} ->

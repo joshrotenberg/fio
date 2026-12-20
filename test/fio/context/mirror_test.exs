@@ -398,7 +398,34 @@ defmodule Fio.Context.MirrorTest do
     assert %{error: "refused: the clone was set up for " <> _} = Mirror.sync()
   end
 
+  test "an insteadOf rewrite of the configured url is refused" do
+    cfg = Mirror.config()
+    mirrored!("No rewrites")
+    sh!(cfg.path, ["config", "url./elsewhere/.insteadOf", Path.dirname(cfg.path)])
+    assert %{error: "refused: an insteadOf or pushInsteadOf rule rewrites " <> _} = Mirror.sync()
+  end
+
+  test "a file touched by any outgoing commit is checked, not only the tip's change" do
+    cfg = Mirror.config()
+    mirrored!("Range check")
+    # Commits that add and then remove a foreign file, recorded as fio's.
+    File.write!(Path.join(cfg.path, "foreign.md"), "x")
+    sh!(cfg.path, ["add", "foreign.md"])
+    sh!(cfg.path, ["commit", "--quiet", "-m", "add"])
+    sh!(cfg.path, ["rm", "--quiet", "foreign.md"])
+    sh!(cfg.path, ["commit", "--quiet", "-m", "remove"])
+    head = String.trim(sh!(cfg.path, ["rev-parse", "HEAD"]))
+
+    Fio.Repo.update_all(Fio.Context.Mirror.Clone, set: [head: head])
+    assert %{pushed: {:error, "the outgoing commits change foreign.md" <> _}} = Mirror.sync()
+  end
+
   test "duplicate top-level status keys count as not writable" do
+    quoted =
+      "---\ntitle: x\nstatus: proposed\n\"status\": adopted\n---\n# x\n\n## Decision\n\ny\n"
+
+    refute Fio.Context.Mirror.File.parse(quoted, "decision").status in ["proposed", "adopted"]
+
     content = "---\ntitle: x\nstatus: proposed\nstatus: adopted\n---\n# x\n\n## Decision\n\ny\n"
     refute Fio.Context.Mirror.File.parse(content, "decision").status in ["proposed", "adopted"]
   end

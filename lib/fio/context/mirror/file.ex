@@ -272,7 +272,7 @@ defmodule Fio.Context.Mirror.File do
 
   defp front_pair(line) do
     case String.split(line, ":", parts: 2) do
-      [k, v] -> [{String.trim(k), unquote_yaml(v)}]
+      [k, v] -> [{k |> String.trim() |> String.trim("\"") |> String.trim("'"), unquote_yaml(v)}]
       _ -> []
     end
   end
