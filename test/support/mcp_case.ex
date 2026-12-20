@@ -8,6 +8,8 @@ defmodule Fio.MCPCase do
   use ExUnit.CaseTemplate
 
   import Phoenix.ConnTest
+
+  alias Fio.Agents.Feed
   import Plug.Conn
 
   @endpoint FioWeb.Endpoint
@@ -30,7 +32,7 @@ defmodule Fio.MCPCase do
     # this test still owns the connection, not into the next test's.
     on_exit(fn ->
       try do
-        Fio.Agents.Feed.sync()
+        Feed.sync()
       catch
         :exit, _ -> :ok
       end

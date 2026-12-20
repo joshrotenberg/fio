@@ -2,6 +2,8 @@ defmodule Fio.Handovers.Handover do
   @moduledoc false
   use Ecto.Schema
 
+  @type t :: %__MODULE__{}
+
   schema "handovers" do
     field :scope, :string
     field :subject, :string
