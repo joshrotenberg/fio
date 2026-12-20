@@ -405,7 +405,7 @@ defmodule Fio.Policy do
 
   @doc """
   Keeps a `task_start` decision for `policy_check`, before the task starts:
-  `subject` is the start's own key (the hash of its report key), and `bind/2`
+  `subject` is the start's own key (the hash of its start key), and `bind/2`
   adds the task id once the task exists.
   """
   @spec record(String.t(), map()) :: :ok

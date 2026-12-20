@@ -103,8 +103,9 @@ Codex jobs report no model and no cost (`model: null`, `cost_usd: null`); token 
 ## Next session needs to know
 
 - S1 done-check passed (text tasks alternate providers). Codex under `workspace_write` cannot commit, so whether build tasks alternate onto Codex is Josh's call. Until he decides, builds stay on Claude and Codex does reviews (leader, 2026-12-20).
-- Codex tasks cannot call fio's MCP tools under `approval_policy: never`. A Codex review settles from its final reply instead.
-- Open leftovers: issues 227, 231, 232, 233 and 235. Adopt gas 227 (configurable report tool name) and fix the asked_by 80-character cap (223).
+- Codex task workers can call `tasks_update` and `task_update` and nothing else (PR 237). A Codex owner's tool list is issue 238.
+- gen_agent_server gives the worker its report key (gas 232, adopted with the repin to 13a823c); fio passes it through.
+- Open leftovers: issues 227, 231, 232, 233, 235 and 238. Fix the asked_by 80-character cap (223).
 
 - Read `docs/fio2/README.md`, `design.md` (Agents section and Conventions),
   then Brief B in `briefs.md`.

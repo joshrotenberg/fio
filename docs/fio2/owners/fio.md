@@ -38,7 +38,7 @@ A second owner was created for the owner-to-owner check: `gas`, kind `repo`, sub
 
 ## Stage two S1 done-check, 2026-12-20
 
-All calls went through fio's MCP tools against the live node at `c3dce3f`. Under the leader's interim choice, builds run on Claude and Codex runs reviews, while Josh decides whether Codex builders are used (step 3).
+All calls went through fio's MCP tools against the live node. The original run was at `c3dce3f`; the step 4 re-run was at `fb239e9`. Under the leader's interim choice, builds run on Claude and Codex runs reviews, while Josh decides whether Codex builders are used (step 3).
 
 | Step | Result | Evidence |
 |---|---|---|

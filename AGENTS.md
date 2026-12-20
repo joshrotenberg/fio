@@ -39,6 +39,10 @@ Run before every push. CI runs the same commands.
 
 Not published to Hex. A node runs from the checkout (`scripts/fio`) or a release (`mix release`).
 
+Upgrade notes:
+
+- Moving past PR 240 (gen_agent_server gives each task worker its report key): tasks started before it have no key, and their workers can no longer report. Close every open task with `tasks_close`, or let it finish, before deploying. `scripts/fio` refuses to start while an open task has no report key and lists the tasks it found.
+
 ## Phoenix and Elixir guidelines
 
 ### Project guidelines

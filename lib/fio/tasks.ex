@@ -14,11 +14,11 @@ defmodule Fio.Tasks do
   connected to this node's MCP endpoint with the runner token, so its worker
   can report.
 
-  A worker reports with `tasks_update` (or its alias `task_update`, the name
-  gen_agent_server's prompt gives it), naming its task and the report key
-  fio put in its prompt. Only an admin may report without the key. So a
-  worker holding the shared runner token reports on its own task and no
-  other.
+  A worker reports with `tasks_update` (or its alias `task_update`), naming
+  its task and the report key gen_agent_server put in its first prompt.
+  gen_agent_server checks the key (fio passes it through and keeps no copy),
+  and only an admin may report without it. So a worker holding the shared
+  runner token reports on its own task and no other.
 
   `provider` is the persona's backend when the task started. It is recorded
   and shown, and this facility never branches on it.
@@ -38,7 +38,7 @@ defmodule Fio.Tasks do
   alias Fio.Repo
   alias Fio.Tasks.Meta
 
-  @report_label "fio.report"
+  @start_label "fio.start"
   @start [:admin, :scoped]
   @read [:admin, :scoped]
   @report [:admin, :scoped, :runner]
@@ -153,7 +153,7 @@ defmodule Fio.Tasks do
   @spec start(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def start(args, caller) do
     owner = args["owner"]
-    key = report_key(args["idempotency_key"])
+    key = start_key(args["idempotency_key"])
 
     with :ok <- shared(caller),
          :ok <- owner_exists(owner) do
@@ -225,7 +225,7 @@ defmodule Fio.Tasks do
   end
 
   defp start_task(args, ctx) do
-    %{owner: owner, key: key, tags: tags, decision: decision, brief: brief, pending: pending} =
+    %{owner: owner, tags: tags, decision: decision, brief: brief, pending: pending} =
       ctx
 
     persona = decision["persona"]
@@ -246,8 +246,8 @@ defmodule Fio.Tasks do
         labels: %{
           "fio.kind" => "task",
           "fio.parent" => owner || "leader",
-          # Marks the task launched with this report key (its hash only).
-          @report_label => pending
+          # Marks the task launched by this start (the start key's hash).
+          @start_label => pending
         },
         options: options,
         idempotency_key: args["idempotency_key"],
@@ -258,7 +258,7 @@ defmodule Fio.Tasks do
     # The report note first, so the job's prompt preview shows the task's
     # own instructions to report.
     prompt =
-      worker_note(key) <> workspace_note(workspace) <> "\n\n" <> with_brief(brief, args["prompt"])
+      workspace_note(workspace) <> with_brief(brief, args["prompt"])
 
     case GenAgentServer.task_start(args["title"], prompt, opts) do
       {:ok, task} ->
@@ -419,8 +419,8 @@ defmodule Fio.Tasks do
 
   defp workspace_note(%{path: path, subject: subject}),
     do:
-      "\n[fio: your working directory #{path} is a git worktree of #{subject}, detached at " <>
-        "its checkout's HEAD. Work and commit there on a branch of your own; it is yours alone.]"
+      "[fio: your working directory #{path} is a git worktree of #{subject}, detached at " <>
+        "its checkout's HEAD. Work and commit there on a branch of your own; it is yours alone.]\n\n"
 
   defp request_hash(args) do
     args
@@ -528,7 +528,8 @@ defmodule Fio.Tasks do
     description:
       "The worker's report on its own task: state (working, needs_input, " <>
         "ready_for_review, stopped), report, and for needs_input a question and the " <>
-        "options offered. report_key is the key in the task's prompt.",
+        "options offered. report_key is the key in the task's prompt; gen_agent_server " <>
+        "checks it.",
     access: @report,
     input: @report_input,
     output: @task_payload
@@ -540,9 +541,10 @@ defmodule Fio.Tasks do
     id = short_id(id)
 
     with :ok <- shared(caller),
-         :ok <- may_report(id, args["report_key"], caller) do
+         :ok <- key_given(args["report_key"], caller) do
       opts =
         [
+          report_key: args["report_key"],
           state: args["state"],
           report: args["report"],
           question: args["question"],
@@ -555,7 +557,7 @@ defmodule Fio.Tasks do
       case GenAgentServer.task_update(id, opts) do
         {:ok, task} ->
           changed(task, "task_reported", "task #{id} reported #{task["state"]}")
-          {:ok, %{"task" => to_data(task, meta(id))}}
+          {:ok, %{"task" => to_data(task, bound_meta(task))}}
 
         error ->
           error(error)
@@ -751,13 +753,17 @@ defmodule Fio.Tasks do
     end
   end
 
-  # A random key, or one derived from the idempotency key so a repeat of
-  # the same start sends the same prompt (gen_agent_server compares it).
-  defp report_key(nil), do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+  # The start key names one start: the row written before it, the label on
+  # its task, its Policy decision and its worktree. Random, or derived from
+  # the idempotency key so a repeat of the same start finds the same row.
+  # It is not given to the worker; gen_agent_server gives the report key.
+  defp start_key(nil), do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
-  defp report_key(idempotency_key) do
+  defp start_key(idempotency_key) do
     secret = Map.fetch!(Fio.MCP.state().tokens, :admin)
 
+    # The prefix is the one fio used when this was the report key, so an
+    # idempotent retry from before still finds its row.
     :crypto.mac(:hmac, :sha256, secret, "fio-task-report:" <> idempotency_key)
     |> binary_part(0, 18)
     |> Base.url_encode64(padding: false)
@@ -765,16 +771,11 @@ defmodule Fio.Tasks do
 
   defp hash(key), do: :crypto.hash(:sha256, key) |> Base.encode16(case: :lower)
 
-  defp worker_note(key),
-    do:
-      "[fio: report on this task with the tasks_update tool (task_update also works), " <>
-        "giving task_id and report_key \"#{key}\".]"
-
-  # Written before the start, so a worker that reports during its first
-  # turn already finds it. A repeat of an idempotent start keeps the first.
+  # Written before the start. A repeat of an idempotent start keeps the
+  # first.
   defp pending(key, request, caller) do
     meta = %Meta{
-      report_key_hash: hash(key),
+      start_key_hash: hash(key),
       started_by: who(caller),
       request_hash: request,
       inserted_at: DateTime.utc_now()
@@ -782,21 +783,20 @@ defmodule Fio.Tasks do
 
     # A row left by a start that never bound takes this caller; a bound one
     # (an idempotent repeat) keeps its first.
-    Repo.insert!(meta, on_conflict: :nothing, conflict_target: :report_key_hash)
+    Repo.insert!(meta, on_conflict: :nothing, conflict_target: :start_key_hash)
 
     import Ecto.Query, only: [from: 2]
 
-    from(m in Meta, where: m.report_key_hash == ^meta.report_key_hash and is_nil(m.task_id))
+    from(m in Meta, where: m.start_key_hash == ^meta.start_key_hash and is_nil(m.task_id))
     |> Repo.update_all(set: [started_by: meta.started_by, request_hash: request])
 
-    meta.report_key_hash
+    meta.start_key_hash
   end
 
-  # Fills in the task id, unless the worker's first report already did.
   defp bind(hash, task_id) do
     import Ecto.Query, only: [from: 2]
 
-    from(m in Meta, where: m.report_key_hash == ^hash and is_nil(m.task_id))
+    from(m in Meta, where: m.start_key_hash == ^hash and is_nil(m.task_id))
     |> Repo.update_all(set: [task_id: task_id])
 
     Repo.get!(Meta, hash)
@@ -804,45 +804,24 @@ defmodule Fio.Tasks do
 
   defp meta(task_id), do: Repo.get_by(Meta, task_id: task_id)
 
-  defp may_report(_id, _key, %{"access" => "admin"}), do: :ok
-
-  # The key is looked up by its hash, so only its holder finds the row. A
-  # row whose task id is not filled in yet belongs to a start still in
-  # progress: its worker's report binds it.
-  defp may_report(id, key, _caller) when is_binary(key) do
-    case Repo.get(Meta, hash(key)) do
-      %Meta{task_id: ^id} ->
-        :ok
-
-      %Meta{task_id: nil} = meta ->
-        if unbound_task?(id, meta) and bind(meta.report_key_hash, id).task_id == id,
-          do: :ok,
-          else: {:error, :forbidden, "report_key does not match task #{id}"}
-
-      _ ->
-        {:error, :forbidden, "report_key does not match task #{id}"}
+  # A worker may report during its first turn, before the start has bound
+  # its row: the task's label names the row.
+  defp bound_meta(%{"id" => id} = task) do
+    case {meta(id), task["labels"]} do
+      {nil, %{@start_label => hash}} when is_binary(hash) -> bind(hash, id)
+      {meta, _} -> meta
     end
   end
 
-  defp may_report(_id, _key, _caller),
+  # gen_agent_server checks any key it is given against the task's. Task
+  # agents have no runner access, so its runner role would not reach them:
+  # fio calls as admin and requires the key from anyone else, which is the
+  # check gen_agent_server leaves to an embedding application.
+  defp key_given(_key, %{"access" => "admin"}), do: :ok
+  defp key_given(key, _caller) when is_binary(key), do: :ok
+
+  defp key_given(_key, _caller),
     do: {:error, :forbidden, "report_key is required: it is in the task's prompt"}
-
-  # An early report may bind only the task launched with this report key:
-  # the one whose label carries the key's hash, and that no other row holds.
-  # The start may bind the row between the caller's read and this one.
-  defp unbound_task?(id, meta) do
-    case meta(id) do
-      nil -> labelled?(id, meta.report_key_hash)
-      %Meta{report_key_hash: hash} -> hash == meta.report_key_hash
-    end
-  end
-
-  defp labelled?(id, hash) do
-    case GenAgentServer.task_get(id, server: Runtime.server()) do
-      {:ok, %{"labels" => %{@report_label => label}}} -> Plug.Crypto.secure_compare(label, hash)
-      _ -> false
-    end
-  end
 
   defp metas([]), do: %{}
 

@@ -148,6 +148,9 @@ defmodule Fio.Agents.Runtime do
         # Task records (the Tasks facility); without a store the task API
         # returns :tasks_disabled.
         task_store: {GenAgentServer.TaskStore.SQLite, path: paths.tasks},
+        # The tool a task's first prompt tells its worker to report with:
+        # fio's, which passes the report key through to task_update/2.
+        task_report_tool: "tasks_update",
         scrub_env: @scrub_env ++ Keyword.get(config, :scrub_env, [])
       )
 
