@@ -11,7 +11,7 @@ defmodule Fio.Context.Feed do
 
   @default_retention :timer.hours(24 * 7)
 
-  def read(%{"cursor" => cursor} = args, readable?, _snapshot) do
+  def read(%{"cursor" => cursor} = args, readable?, _snapshot, _present) do
     with {:ok, after_seq} <- parse(cursor),
          :ok <- fresh(after_seq) do
       limit = args["limit"] || 100
@@ -32,10 +32,10 @@ defmodule Fio.Context.Feed do
     end
   end
 
-  def read(_args, readable?, snapshot) do
+  def read(_args, readable?, snapshot, present) do
     # The cursor is read first, so a write after it is delivered as a change.
     cursor = Repo.one(from(c in Change, select: max(c.seq))) || pruned_through()
-    entries = snapshot.() |> Repo.all() |> Enum.filter(readable?) |> Enum.map(&Entry.to_data/1)
+    entries = snapshot.() |> Repo.all() |> Enum.filter(readable?) |> present.()
     {:ok, %{"cursor" => Integer.to_string(cursor), "snapshot" => entries}}
   end
 

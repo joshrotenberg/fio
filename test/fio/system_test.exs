@@ -207,7 +207,7 @@ defmodule Fio.SystemTest do
     {:ok, view, _html} = live(build_conn(), "/activity")
     render_async(view)
     # The check ran and passed, so the missing alert is not an unfinished load.
-    assert {_, {:ok, %{"status" => "pass"}}} = :persistent_term.get({Fio.System, :doctor})
+    assert {:ok, %{"status" => "pass"}} = Fio.System.cached()
     refute has_element?(view, "#doctor-failing")
   end
 end

@@ -199,7 +199,8 @@ defmodule Fio.Context.Mirror do
   end
 
   defp run(cfg) do
-    with :ok <- url_bound(cfg),
+    with :ok <- clone_ok(cfg),
+         :ok <- url_bound(cfg),
          # Offline, fio still commits locally; the push waits for a fetch.
          fetched = fetch(cfg),
          :ok <- fio_only(cfg),
@@ -264,6 +265,43 @@ defmodule Fio.Context.Mirror do
 
       {:error, out} ->
         {:error, String.trim(out)}
+    end
+  end
+
+  # The clone is a real directory, the top of its own work tree, and the
+  # node topic is a single path component.
+  defp clone_ok(cfg) do
+    cond do
+      symlink?(cfg.path) or not File.dir?(cfg.path) ->
+        refused("#{cfg.path} is not a directory (or is a symlink)")
+
+      not single_component?(cfg.node_topic) ->
+        refused("node_topic must be one path component, not #{inspect(cfg.node_topic)}")
+
+      true ->
+        top_level(cfg)
+    end
+  end
+
+  defp top_level(cfg) do
+    case git(cfg, ["rev-parse", "--show-toplevel"]) do
+      {:ok, top} ->
+        if real(String.trim(top)) == real(cfg.path),
+          do: :ok,
+          else: refused("#{cfg.path} is inside another checkout, not a clone of its own")
+
+      {:error, out} ->
+        refused("#{cfg.path} is not a git clone: " <> String.trim(out))
+    end
+  end
+
+  defp single_component?(t),
+    do: is_binary(t) and t not in ["", ".", ".."] and Path.split(t) == [t] and t != ".git"
+
+  defp real(path) do
+    case System.cmd("realpath", [path], stderr_to_stdout: true) do
+      {out, 0} -> String.trim(out)
+      _ -> path
     end
   end
 
@@ -355,8 +393,8 @@ defmodule Fio.Context.Mirror do
 
   defp resolve(cfg, conflicts, out, tries) do
     with true <- rebasing?(cfg),
-         {:ok, list} <- git(cfg, ["diff", "--name-only", "--diff-filter=U"]),
-         [_ | _] = paths <- String.split(list, "\n", trim: true),
+         {:ok, list} <- git(cfg, ["diff", "--name-only", "-z", "--diff-filter=U"]),
+         [_ | _] = paths <- String.split(list, <<0>>, trim: true),
          :ok <- keep_upstream(cfg, paths) do
       continue(cfg, conflicts ++ paths, tries - 1)
     else
@@ -396,9 +434,18 @@ defmodule Fio.Context.Mirror do
   end
 
   defp abort(cfg, conflicts, out) do
-    git(cfg, ["rebase", "--abort"])
-    mark_conflicts(cfg, conflicts)
-    {:error, "rebase failed and was aborted: " <> String.slice(String.trim(out), 0, 300)}
+    why = String.slice(String.trim(out), 0, 300)
+
+    case git(cfg, ["rebase", "--abort"]) do
+      {:ok, _} ->
+        mark_conflicts(cfg, conflicts)
+        {:error, "rebase failed and was aborted: " <> why}
+
+      {:error, abort_out} ->
+        {:error,
+         "rebase failed (#{why}) and could not be aborted: " <>
+           String.slice(String.trim(abort_out), 0, 300)}
+    end
   end
 
   defp rebasing?(cfg) do
@@ -441,9 +488,12 @@ defmodule Fio.Context.Mirror do
       %{status: status, text: text} = MFile.parse(content, kind_of(row.path))
       row = if status != row.file_status, do: save(row, file_status: status), else: row
 
-      if text != "" and MFile.hash(text) != row.written_hash and String.trim(e.text) != text,
-        do: apply_edit(e, row, text),
-        else: []
+      # Only while the file still takes edits and the entry still mirrors
+      # here: an adopted file's later edits are the repository's own.
+      if importable?(cfg, row, e, status) and text != "" and
+           MFile.hash(text) != row.written_hash and String.trim(e.text) != text,
+         do: apply_edit(e, row, text),
+         else: []
     else
       {:error, :enoent} ->
         save(row, file_status: "deleted")
@@ -457,6 +507,9 @@ defmodule Fio.Context.Mirror do
         []
     end
   end
+
+  defp importable?(cfg, row, e, status),
+    do: writable?(status, row.path) and eligibility_reason(cfg, row, e) == nil
 
   # The repository wins: its text becomes the next revision, after the same
   # checks context_put makes. A pending fio edit it replaces is reported as
@@ -580,11 +633,15 @@ defmodule Fio.Context.Mirror do
 
     with {:ok, full} <- safe(cfg, path),
          {:ok, readme_full} <- safe(cfg, readme_path),
+         # Before any read, so a FIFO or other special file cannot block it.
+         :ok <- tracked_or_new(cfg, path, full),
+         :ok <- tracked_or_new(cfg, readme_path, readme_full),
          existing = read(full),
          status = existing_status(existing, e) || MFile.initial_status(e),
          true <- writable?(status, path) || {:error, "the file is #{status}"},
-         :ok <- tracked_or_new(cfg, path, full),
-         :ok <- tracked_or_new(cfg, readme_path, readme_full) do
+         true <-
+           MFile.format_ok?(existing, e) ||
+             {:error, "#{path} has no Decision section fio can find"} do
       File.mkdir_p!(Path.dirname(full))
       File.write!(full, MFile.render(e, status, existing))
       File.write!(readme_full, MFile.index(read(readme_full), e, path, status))
@@ -666,10 +723,13 @@ defmodule Fio.Context.Mirror do
       )
       |> Repo.all()
 
-    for row <- rows, %Entry{} = e <- [Repo.get(Entry, row.entry_id)] do
+    for row <- rows,
+        %Entry{} = e <- [Repo.get(Entry, row.entry_id)],
+        eligibility_reason(cfg, row, e) == nil do
       readme_path = Path.join(MFile.section(e), "README.md")
 
       with {:ok, full} <- safe(cfg, readme_path),
+           :ok <- tracked_or_new(cfg, readme_path, full),
            readme = read(full),
            false <- MFile.indexed?(readme, row.path) do
         File.write!(full, MFile.index(readme, e, row.path, row.file_status))
@@ -743,6 +803,7 @@ defmodule Fio.Context.Mirror do
     # Every path any outgoing commit touches, not only the tip's net change.
     case git(cfg, [
            "log",
+           "--diff-merges=separate",
            "--format=",
            "--name-only",
            "--no-renames",
@@ -751,7 +812,7 @@ defmodule Fio.Context.Mirror do
          ]) do
       {:ok, out} ->
         out
-        |> String.split([<<0>>, "\n"], trim: true)
+        |> String.split(<<0>>, trim: true)
         |> Enum.uniq()
         |> Enum.reduce_while({:ok, []}, &collect_outgoing(cfg, &1, &2))
 
@@ -763,12 +824,31 @@ defmodule Fio.Context.Mirror do
   defp collect_outgoing(cfg, path, {:ok, bad}) do
     case check_outgoing(cfg, path) do
       :ok -> {:cont, {:ok, bad}}
-      {:bad, row, why} -> {:cont, {:ok, [{row, why} | bad]}}
+      {:bad, more} -> {:cont, {:ok, more ++ bad}}
       {:error, message} -> {:halt, {:error, message}}
     end
   end
 
-  defp check_outgoing(_cfg, path) when path in ["decisions/README.md", "notes/README.md"], do: :ok
+  # A section index may only gain rows that link to fio's own files, each
+  # for an entry that still mirrors into that section.
+  defp check_outgoing(cfg, readme) when readme in ["decisions/README.md", "notes/README.md"] do
+    section = Path.dirname(readme)
+
+    case git(cfg, ["diff", "--no-ext-diff", "--unified=0", upstream(cfg), "HEAD", "--", readme]) do
+      {:ok, diff} ->
+        diff
+        |> String.split("\n")
+        |> Enum.filter(&(String.starts_with?(&1, "+") and not String.starts_with?(&1, "+++")))
+        |> Enum.reduce_while({:bad, []}, &check_index_line(cfg, section, readme, &1, &2))
+        |> case do
+          {:bad, []} -> :ok
+          other -> other
+        end
+
+      {:error, out} ->
+        {:error, String.trim(out)}
+    end
+  end
 
   defp check_outgoing(cfg, path) do
     case Repo.one(from(r in Row, where: r.repo == ^cfg.repo and r.path == ^path)) do
@@ -778,8 +858,36 @@ defmodule Fio.Context.Mirror do
       row ->
         case push_block(cfg, row) do
           nil -> :ok
-          why -> {:bad, row, why}
+          why -> {:bad, [{row, why}]}
         end
+    end
+  end
+
+  defp check_index_line(cfg, section, readme, line, {:bad, acc}) do
+    targets = Regex.scan(~r/\]\(([^)\s]+\.md)\)/, line, capture: :all_but_first) |> List.flatten()
+
+    rows =
+      for t <- targets,
+          do:
+            Repo.one(
+              from(r in Row, where: r.repo == ^cfg.repo and r.path == ^Path.join(section, t))
+            )
+
+    text = line |> String.replace_prefix("+", "") |> String.trim()
+
+    cond do
+      # fio also refreshes the index's `updated` date.
+      text == "" or Regex.match?(~r/\Aupdated: \d{4}-\d{2}-\d{2}\z/, text) ->
+        {:cont, {:bad, acc}}
+
+      targets == [] or Enum.any?(rows, &is_nil/1) ->
+        {:halt,
+         {:error,
+          "the outgoing commits add a row to #{readme} that is not for one of fio's files"}}
+
+      true ->
+        bad = for row <- rows, why = push_block(cfg, row), do: {row, why}
+        {:cont, {:bad, bad ++ acc}}
     end
   end
 
@@ -899,7 +1007,13 @@ defmodule Fio.Context.Mirror do
   end
 
   defp read_safe(cfg, rel) do
-    with {:ok, full} <- safe(cfg, rel), do: File.read(full)
+    with {:ok, full} <- safe(cfg, rel) do
+      cond do
+        not File.exists?(full) -> {:error, :enoent}
+        not File.regular?(full) -> {:error, "#{rel} is not a regular file"}
+        true -> File.read(full)
+      end
+    end
   end
 
   defp read(path) do
@@ -959,7 +1073,7 @@ defmodule Fio.Context.Mirror do
     Git.run(cfg.path, args,
       attr_source: @empty_tree,
       keep_env: if(opts[:transport], do: ["SSH_AUTH_SOCK"], else: []),
-      env: [{"GIT_TERMINAL_PROMPT", "0"}]
+      env: [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_LITERAL_PATHSPECS", "1"}]
     )
   end
 end

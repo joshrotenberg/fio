@@ -45,6 +45,17 @@ defmodule Fio.Context.Mirror.File do
     |> String.slice(0, 100)
   end
 
+  @doc "Whether an existing file can take a rewrite: a decision needs its Decision section."
+  @spec format_ok?(String.t() | nil, Entry.t()) :: boolean()
+  def format_ok?(nil, _e), do: true
+
+  def format_ok?(existing, %Entry{kind: "decision"}) do
+    {_front, body} = split_front_raw(existing)
+    decision_bounds(body) != nil
+  end
+
+  def format_ok?(_existing, _e), do: true
+
   @doc """
   The file for an entry with `status`. A decision follows the repository's
   decisions format (Context, Decision, Consequences); rewriting an existing
