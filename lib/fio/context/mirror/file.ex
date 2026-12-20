@@ -55,31 +55,49 @@ defmodule Fio.Context.Mirror.File do
   def render(e, status, existing \\ nil)
 
   def render(%Entry{kind: "decision"} = e, status, existing) when is_binary(existing) do
-    {_front, body} = split_front(existing)
+    {front, body} = split_front_raw(existing)
 
-    case Regex.split(~r/^## Decision[ \t]*\n/m, body, parts: 2) do
-      [before, rest] ->
-        tail =
-          case Regex.split(~r/^## /m, rest, parts: 2) do
-            [_old, after_] -> "\n## " <> after_
-            [_old] -> ""
-          end
-
+    case decision_bounds(body) do
+      {before, _old, tail} ->
         before = Regex.replace(~r/\A\s*# .*\n/, before, "# #{title(e.text)}\n", global: false)
-        front(e, status) <> before <> "## Decision\n\n#{String.trim(e.text)}\n" <> tail
 
-      [_] ->
+        kept_front(front, e, status) <>
+          before <> "## Decision\n\n#{String.trim(e.text)}\n" <> tail
+
+      nil ->
         render(e, status, nil)
     end
   end
 
-  def render(%Entry{kind: "decision"} = e, status, _existing) do
+  def render(%Entry{} = e, status, existing) when is_binary(existing) do
+    {front, _body} = split_front_raw(existing)
+    kept_front(front, e, status) <> "# #{title(e.text)}\n\n#{String.trim(e.text)}\n"
+  end
+
+  def render(%Entry{kind: "decision"} = e, status, nil) do
     front(e, status) <>
       "# #{title(e.text)}\n\n## Context\n\n#{provenance(e)}\n\n## Decision\n\n#{String.trim(e.text)}\n\n## Consequences\n\nNot yet recorded.\n"
   end
 
-  def render(%Entry{} = e, status, _existing) do
+  def render(%Entry{} = e, status, nil) do
     front(e, status) <> "# #{title(e.text)}\n\n#{String.trim(e.text)}\n"
+  end
+
+  # The file's own front matter, with fio's title and date; every other
+  # key (status included) stays as the repository has it.
+  defp kept_front(nil, e, status), do: front(e, status)
+
+  defp kept_front(raw, e, _status) do
+    lines =
+      raw
+      |> String.split("\n")
+      |> Enum.map(fn
+        "title:" <> _ -> "title: #{quote_yaml(title(e.text))}"
+        "updated:" <> _ -> "updated: #{today()}"
+        line -> line
+      end)
+
+    "---\n" <> Enum.join(lines, "\n") <> "\n---\n"
   end
 
   defp front(e, status) do
@@ -126,6 +144,28 @@ defmodule Fio.Context.Mirror.File do
       do: retitle(readme, link, title),
       else: readme |> add_row(row(e, title, link, status)) |> touch()
   end
+
+  @doc """
+  The path of a file fio already wrote for `entry_id`, from its Context
+  section (decisions) or its index row (notes), given the decision file
+  names and the notes index.
+  """
+  @spec find(String.t(), String.t(), [{String.t(), String.t()}], String.t() | nil) ::
+          String.t() | nil
+  def find("decision", entry_id, decision_files, _notes_index) do
+    Enum.find_value(decision_files, fn {path, content} ->
+      String.contains?(content, "Context entry `#{entry_id}`") && path
+    end)
+  end
+
+  def find(_kind, entry_id, _decision_files, notes_index) when is_binary(notes_index) do
+    case Regex.run(~r/\]\(([^)]+)\) \| fio, entry #{Regex.escape(entry_id)} \|/, notes_index) do
+      [_, link] -> "notes/" <> link
+      nil -> nil
+    end
+  end
+
+  def find(_kind, _entry_id, _files, _index), do: nil
 
   @doc "Whether the index lists `path`."
   @spec indexed?(String.t() | nil, String.t()) :: boolean()
@@ -176,6 +216,34 @@ defmodule Fio.Context.Mirror.File do
 
   defp today, do: Date.to_iso8601(Date.utc_today())
 
+  defp decision_bounds(body) do
+    case Regex.run(~r/^## Decision[ \t]*\n/m, body, return: :index) do
+      [{start, len}] ->
+        before = binary_part(body, 0, start)
+        rest = binary_part(body, start + len, byte_size(body) - start - len)
+
+        case Regex.scan(~r/^## Consequences[ \t]*$/m, rest, return: :index) |> List.last() do
+          [{c, _}] ->
+            {before, binary_part(rest, 0, c), "\n" <> binary_part(rest, c, byte_size(rest) - c)}
+
+          nil ->
+            {before, rest, ""}
+        end
+
+      nil ->
+        nil
+    end
+  end
+
+  defp split_front_raw("---\n" <> rest) do
+    case String.split(rest, "\n---\n", parts: 2) do
+      [front, body] -> {front, body}
+      [_] -> {nil, rest}
+    end
+  end
+
+  defp split_front_raw(content), do: {nil, content}
+
   defp split_front("---\n" <> rest) do
     case String.split(rest, "\n---\n", parts: 2) do
       [front, body] -> {parse_front(front), body}
@@ -194,10 +262,13 @@ defmodule Fio.Context.Mirror.File do
 
   # A decision's text is its Decision section; a note's, the body after its
   # heading.
+  # A decision's text is everything between its first "## Decision" heading
+  # and its last "## Consequences" heading (the format's last section), so a
+  # "## " line inside the text does not cut it.
   defp body_text(body, "decision") do
-    case String.split(body, ~r/^## Decision[ \t]*\n/m, parts: 2) do
-      [_, rest] -> rest |> String.split(~r/^## /m, parts: 2) |> hd() |> String.trim()
-      [_] -> without_heading(body)
+    case decision_bounds(body) do
+      {_before, text, _tail} -> String.trim(text)
+      nil -> without_heading(body)
     end
   end
 

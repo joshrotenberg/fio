@@ -1,7 +1,9 @@
 defmodule Fio.Context.MirrorTest do
   use Fio.MCPCase
 
+  alias Fio.Context.Keys
   alias Fio.Context.Mirror
+  alias Fio.Context.Mirror.Row
 
   # A bare remote, fio's clone and a second clone standing in for Josh.
   setup do
@@ -302,7 +304,7 @@ defmodule Fio.Context.MirrorTest do
     Mirror.sync()
     Mirror.sync()
     assert get!(e["id"])["mirror"]["state"] == "committed"
-    assert length(mirror_events("mirror_push_failed")) == 1
+    assert length(mirror_events("mirror_sync_failed")) == 1
 
     sh!(cfg.path, ["config", "remote.origin.url", good])
     Mirror.sync()
@@ -316,5 +318,149 @@ defmodule Fio.Context.MirrorTest do
     e = put!(%{"scope" => "node", "kind" => "decision", "text" => "No repo here"})
     assert get!(e["id"])["mirror"] == nil
     assert Mirror.sync() == %{enabled: false}
+  end
+
+  defp josh_commit!(josh, message) do
+    sh!(josh, ["add", "-A"])
+    sh!(josh, ["commit", "--quiet", "-m", message])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+  end
+
+  defp mirrored!(text, kind \\ "decision") do
+    e = put!(%{"scope" => "node", "kind" => kind, "text" => text})
+    Mirror.sync()
+    {e, get!(e["id"])["mirror"]["path"]}
+  end
+
+  test "a heading inside the text does not cut it on read back" do
+    {e, path} = mirrored!("Use tags\n\n## Details\n\nTags are cheap.")
+    Mirror.sync()
+    entry = get!(e["id"])
+    assert entry["revision"] == 1
+
+    assert File.read!(Path.join(Mirror.config().path, path)) =~
+             "## Details\n\nTags are cheap.\n\n## Consequences"
+  end
+
+  test "a symlink in the repository is never followed", %{josh: josh} do
+    {e, path} = mirrored!("Keep links out")
+    pull!(josh)
+    outside = Path.join(Path.dirname(josh), "outside.md")
+    File.write!(outside, "---\nstatus: proposed\n---\n# x\n\n## Decision\n\nstolen\n")
+    File.rm!(Path.join(josh, path))
+    File.ln_s!(outside, Path.join(josh, path))
+    josh_commit!(josh, "docs: link")
+
+    Mirror.sync()
+    entry = get!(e["id"])
+    assert entry["text"] == "Keep links out"
+    assert entry["mirror"]["error"] =~ "symlink"
+
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Keep links out, still"})
+    Mirror.sync()
+    assert File.read!(outside) =~ "stolen"
+  end
+
+  test "a repository edit carrying a context key is refused", %{josh: josh} do
+    {e, path} = mirrored!("No keys")
+    key = Keys.issue("owner", "nobody")
+    pull!(josh)
+    file = Path.join(josh, path)
+    File.write!(file, String.replace(File.read!(file), "\nNo keys\n", "\nNo keys #{key}\n"))
+    josh_commit!(josh, "docs: key")
+
+    Mirror.sync()
+    assert get!(e["id"])["text"] == "No keys"
+    assert mirror_events("mirror_edit_refused") != []
+  end
+
+  test "a clone with commits or staged changes fio did not make is not synced" do
+    cfg = Mirror.config()
+    {e, _path} = mirrored!("Only fio commits here")
+    File.write!(Path.join(cfg.path, "stray.md"), "x")
+    sh!(cfg.path, ["add", "stray.md"])
+
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Only fio commits here, really"})
+    assert %{error: "refused: the clone has changes" <> _} = Mirror.sync()
+
+    sh!(cfg.path, ["commit", "--quiet", "-m", "someone else"])
+    assert %{error: "refused: the clone has commits fio did not make" <> _} = Mirror.sync()
+    assert get!(e["id"])["mirror"]["state"] == "pending"
+    assert mirror_events("mirror_sync_failed") != []
+  end
+
+  test "an edit to a file adopted upstream meanwhile is reverted before the push", %{josh: josh} do
+    cfg = Mirror.config()
+    good = Path.join(Path.dirname(cfg.path), "remote.git")
+    {e, path} = mirrored!("Adopt me")
+
+    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Adopt me\n\nchanged by fio"})
+    Mirror.sync()
+
+    pull!(josh)
+    file = Path.join(josh, path)
+    File.write!(file, String.replace(File.read!(file), "status: proposed", "status: adopted"))
+    josh_commit!(josh, "docs(decisions): adopt")
+
+    sh!(cfg.path, ["config", "remote.origin.url", good])
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "status: adopted"
+    refute File.read!(file) =~ "changed by fio"
+    assert mirror_events("mirror_dropped") != []
+  end
+
+  test "an entry that moves to another section stops being written" do
+    {e, path} = mirrored!("Was a decision")
+    put!(%{"id" => e["id"], "kind" => "fact", "text" => "Now a fact"})
+    Mirror.sync()
+    m = get!(e["id"])["mirror"]
+    assert m["path"] == path
+    assert m["error"] =~ "no longer mirrors"
+    refute File.read!(Path.join(Mirror.config().path, path)) =~ "Now a fact"
+  end
+
+  test "a first write finds the file it already made for the entry" do
+    {e, path} = mirrored!("Write once")
+    import Ecto.Query
+    id = String.split(e["id"], "/") |> List.last()
+
+    Fio.Repo.update_all(from(r in Row, where: r.entry_id == ^id),
+      set: [path: nil, state: "pending", revision: 0]
+    )
+
+    Mirror.sync()
+    assert get!(e["id"])["mirror"]["path"] == path
+    refute File.exists?(Path.join(Mirror.config().path, String.replace(path, ".md", "-2.md")))
+  end
+
+  test "a file without a status, or with front matter of its own, is handled as the repository has it",
+       %{josh: josh} do
+    {e, path} = mirrored!("Front matter")
+    pull!(josh)
+    file = Path.join(josh, path)
+
+    File.write!(
+      file,
+      String.replace(File.read!(file), "status: proposed\n", "status: proposed\nsource: josh\n")
+    )
+
+    josh_commit!(josh, "docs: source")
+    Mirror.sync()
+
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Front matter, kept"})
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "source: josh"
+    assert File.read!(file) =~ "Front matter, kept"
+
+    File.write!(file, String.replace(File.read!(file), "status: proposed\n", ""))
+    josh_commit!(josh, "docs: no status")
+    Mirror.sync()
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Front matter, again"})
+    Mirror.sync()
+    pull!(josh)
+    refute File.read!(file) =~ "again"
   end
 end

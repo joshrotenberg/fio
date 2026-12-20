@@ -8,6 +8,7 @@ defmodule Fio.Context.Mirror.Row do
   # whether that reached the remote.
   @primary_key {:entry_id, :string, autogenerate: false}
   schema "context_mirror" do
+    field :repo, :string
     field :path, :string
     # pending | committed | pushed | conflict
     field :state, :string

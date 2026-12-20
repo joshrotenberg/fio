@@ -390,17 +390,29 @@ defmodule Fio.Context do
   @doc false
   # An edit made in the context repository, as the entry's next revision
   # (author "repository"). Runs inside the mirror's transaction.
-  @spec repository_revision(Entry.t(), String.t()) :: Entry.t()
+  # Applies only if the entry is still at the revision read, so a newer
+  # revision is never overwritten; :stale otherwise.
+  @spec repository_revision(Entry.t(), String.t()) :: {:ok, Entry.t()} | :stale
   def repository_revision(%Entry{} = e, text) do
-    e
-    |> Ecto.Changeset.change(
-      text: text,
-      author: "repository",
-      revision: e.revision + 1,
-      updated_at: DateTime.utc_now()
-    )
-    |> Repo.update!()
-    |> changed()
+    {count, _} =
+      from(x in Entry, where: x.id == ^e.id and x.revision == ^e.revision)
+      |> Repo.update_all(
+        set: [
+          text: text,
+          author: "repository",
+          revision: e.revision + 1,
+          updated_at: DateTime.utc_now()
+        ]
+      )
+
+    if count == 1, do: {:ok, changed(Repo.get!(Entry, e.id))}, else: :stale
+  end
+
+  @doc false
+  # The checks context_put makes on text, for text from elsewhere.
+  @spec check_text(String.t()) :: :ok | {:error, :invalid_input, String.t()}
+  def check_text(text) do
+    with :ok <- text_ok(text), do: no_key(text)
   end
 
   # Entries as data, with their mirror state.

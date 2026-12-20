@@ -7,6 +7,11 @@ defmodule Fio.Context.Mirror do
   entry `pending`. `sync/0` does the git work: rebase onto the remote,
   read edits back, write and commit pending entries, push. The server runs
   it on a timer, so `context_put` never waits on the repository.
+
+  The clone is fio's alone. git runs hardened (no hooks, no fsmonitor, no
+  system config, no attributes, a scrubbed environment), no path fio reads
+  or writes may be or pass through a symlink, and fio refuses to sync a
+  clone where someone else committed or staged anything.
   """
   use GenServer
 
@@ -14,12 +19,16 @@ defmodule Fio.Context.Mirror do
 
   alias Fio.Context
   alias Fio.Context.Entry
+  alias Fio.Context.Mirror.Clone
   alias Fio.Context.Mirror.File, as: MFile
   alias Fio.Context.Mirror.Row
   alias Fio.Repo
+  alias Fio.Tasks.Git
 
   @kinds ~w(decision plan fact)
   @writable ["proposed", "note"]
+  # git's empty tree: attributes come from nowhere, so no filter runs.
+  @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
   # ------------------------------------------------------------ config
 
@@ -47,6 +56,30 @@ defmodule Fio.Context.Mirror do
   @doc "Whether a repository is configured."
   @spec enabled?() :: boolean()
   def enabled?, do: config() != nil
+
+  # The repository's identity: its remote URL, cached per clone and remote.
+  defp repo_id(cfg) do
+    key = {__MODULE__, :repo, cfg.path, cfg.remote}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        id =
+          case git(cfg, ["remote", "get-url", cfg.remote]) do
+            {:ok, url} -> String.trim(url)
+            _ -> "unknown:" <> cfg.path
+          end
+
+        :persistent_term.put(key, id)
+        id
+
+      id ->
+        id
+    end
+  end
+
+  @doc false
+  # Forgets the cached remote URL (tests change it).
+  def forget_repo(cfg), do: :persistent_term.erase({__MODULE__, :repo, cfg.path, cfg.remote})
 
   # ------------------------------------------------------------ server
 
@@ -81,16 +114,38 @@ defmodule Fio.Context.Mirror do
   @doc """
   Marks a written entry for the mirror when it qualifies. Called inside the
   write's transaction, so a pending row exists exactly when the revision does.
+  A row from another repository starts over in this one.
   """
   @spec enqueue(Entry.t()) :: :ok
   def enqueue(%Entry{} = e) do
     with cfg when cfg != nil <- config(),
          true <- mirrors?(e, cfg) do
       now = DateTime.utc_now()
+      repo = repo_id(cfg)
 
       case Repo.get(Row, e.id) do
         nil ->
-          Repo.insert!(%Row{entry_id: e.id, state: "pending", revision: 0, updated_at: now})
+          Repo.insert!(%Row{
+            entry_id: e.id,
+            repo: repo,
+            state: "pending",
+            revision: 0,
+            updated_at: now
+          })
+
+        %Row{repo: other} = row when other != repo ->
+          row
+          |> Ecto.Changeset.change(
+            repo: repo,
+            path: nil,
+            state: "pending",
+            revision: 0,
+            written_hash: nil,
+            file_status: nil,
+            error: nil,
+            updated_at: now
+          )
+          |> Repo.update!()
 
         %Row{revision: r} = row when e.revision > r ->
           row |> Ecto.Changeset.change(state: "pending", updated_at: now) |> Repo.update!()
@@ -127,102 +182,187 @@ defmodule Fio.Context.Mirror do
 
   @doc """
   One pass: rebase onto the remote, read repository edits back, write and
-  commit pending entries, push. Returns a summary; failures are in it and
-  in Activity, never raised.
+  commit pending entries, drop edits to files adopted meanwhile, push.
+  Returns a summary; failures are in it and in Activity, never raised.
   """
   @spec sync() :: map()
   def sync do
     case config() do
       nil -> %{enabled: false}
-      cfg -> run(cfg)
+      cfg -> run(Map.put(cfg, :repo, repo_id(cfg)))
     end
   end
 
   defp run(cfg) do
-    pulled = pull(cfg)
-    conflicts = conflicted(pulled)
-    mark_conflicts(conflicts)
-    edits = read_back(cfg)
-    written = write_pending(cfg)
-    pushed = push(cfg, pulled)
+    # Offline, fio still commits locally; the push waits for a fetch.
+    fetched = fetch(cfg)
 
-    %{enabled: true, conflicts: conflicts, edits: edits, written: written, pushed: pushed}
-  end
+    with :ok <- fio_only(cfg),
+         {:ok, conflicts} <- rebase(cfg) do
+      record_head(cfg)
+      mark_conflicts(cfg, conflicts)
+      edits = read_back(cfg)
+      written = write_pending(cfg)
+      dropped = drop_adopted(cfg)
+      pushed = push(cfg, fetched)
+      record_head(cfg)
 
-  defp conflicted({:ok, paths}), do: paths
-  defp conflicted(_), do: []
-
-  # -- pull
-
-  defp pull(cfg) do
-    case git(cfg, ["fetch", "--quiet", cfg.remote, cfg.branch]) do
-      {_, 0} -> rebase(cfg, [])
-      {out, _} -> {:error, "fetch failed: " <> String.trim(out)}
+      %{
+        enabled: true,
+        conflicts: conflicts,
+        edits: edits,
+        written: written,
+        dropped: dropped,
+        pushed: pushed
+      }
+    else
+      {:error, message} ->
+        failed(cfg, message)
+        %{enabled: true, error: message}
     end
   end
 
-  defp rebase(cfg, conflicts) do
-    upstream = "#{cfg.remote}/#{cfg.branch}"
+  defp upstream(cfg), do: "#{cfg.remote}/#{cfg.branch}"
 
-    case git(cfg, ["rebase", "--quiet", upstream]) do
-      {_, 0} -> {:ok, conflicts}
-      {out, _} -> resolve(cfg, conflicts, out)
+  defp fetch(cfg) do
+    case git(cfg, ["fetch", "--quiet", cfg.remote, cfg.branch]) do
+      {:ok, _} -> :ok
+      {:error, out} -> {:error, "fetch failed: " <> String.trim(out)}
+    end
+  end
+
+  # -- the clone is fio's
+
+  # Nothing staged or changed in tracked files, and HEAD where fio left it
+  # (or, the first time, no local commits at all).
+  defp fio_only(cfg) do
+    with {:ok, ""} <- git(cfg, ["status", "--porcelain", "--untracked-files=no"]),
+         {:ok, head} <- git(cfg, ["rev-parse", "HEAD"]),
+         :ok <- head_ours(cfg, String.trim(head)) do
+      :ok
+    else
+      {:ok, changes} ->
+        refused(
+          "the clone has changes fio did not make: " <> String.slice(String.trim(changes), 0, 200)
+        )
+
+      {:error, :foreign_head} ->
+        refused("the clone has commits fio did not make")
+
+      {:error, out} ->
+        {:error, String.trim(out)}
+    end
+  end
+
+  defp head_ours(cfg, head) do
+    case Repo.get(Clone, cfg.path) do
+      %Clone{head: ^head} -> :ok
+      %Clone{} -> {:error, :foreign_head}
+      nil -> no_local_commits(cfg)
+    end
+  end
+
+  # The first sync of a clone: it must have nothing of its own yet.
+  defp no_local_commits(cfg) do
+    case git(cfg, ["rev-list", "--count", "#{upstream(cfg)}..HEAD"]) do
+      {:ok, count} -> if String.trim(count) == "0", do: :ok, else: {:error, :foreign_head}
+      error -> error
+    end
+  end
+
+  defp refused(message) do
+    {:error, "refused: " <> message <> "; fio syncs only a clone of its own"}
+  end
+
+  defp record_head(cfg) do
+    {:ok, head} = git(cfg, ["rev-parse", "HEAD"])
+
+    Repo.insert!(
+      %Clone{
+        path: cfg.path,
+        repo: cfg.repo,
+        head: String.trim(head),
+        updated_at: DateTime.utc_now()
+      },
+      on_conflict: {:replace, [:repo, :head, :updated_at]},
+      conflict_target: :path
+    )
+  end
+
+  # -- rebase
+
+  defp rebase(cfg) do
+    case git(cfg, ["rebase", "--quiet", upstream(cfg)]) do
+      {:ok, _} -> {:ok, []}
+      {:error, out} -> resolve(cfg, [], out, 50)
     end
   end
 
   # During a rebase "ours" is the upstream side: keep it for every
-  # conflicted file, then go on.
-  defp resolve(cfg, conflicts, out) do
-    if rebasing?(cfg) do
-      {list, 0} = git(cfg, ["diff", "--name-only", "--diff-filter=U"])
-      paths = String.split(list, "\n", trim: true)
+  # conflicted file, then go on. Anything else aborts the rebase.
+  defp resolve(cfg, conflicts, out, 0), do: abort(cfg, conflicts, out)
 
-      if paths == [] do
-        git(cfg, ["rebase", "--abort"])
-        {:error, "rebase failed: " <> String.trim(out)}
-      else
-        Enum.each(paths, &keep_upstream(cfg, &1))
-        continue(cfg, conflicts ++ paths)
-      end
+  defp resolve(cfg, conflicts, out, tries) do
+    with true <- rebasing?(cfg),
+         {:ok, list} <- git(cfg, ["diff", "--name-only", "--diff-filter=U"]),
+         [_ | _] = paths <- String.split(list, "\n", trim: true),
+         :ok <- keep_upstream(cfg, paths) do
+      continue(cfg, conflicts ++ paths, tries - 1)
     else
-      {:error, "rebase failed: " <> String.trim(out)}
+      _ -> abort(cfg, conflicts, out)
     end
   end
 
-  defp keep_upstream(cfg, path) do
-    case git(cfg, ["checkout", "--ours", "--", path]) do
-      {_, 0} -> git(cfg, ["add", "--", path])
-      _ -> git(cfg, ["rm", "--quiet", "--", path])
-    end
+  defp keep_upstream(cfg, paths) do
+    Enum.reduce_while(paths, :ok, fn path, :ok ->
+      result =
+        case git(cfg, ["checkout", "--ours", "--", path]) do
+          {:ok, _} -> git(cfg, ["add", "--", path])
+          _ -> git(cfg, ["rm", "--quiet", "--", path])
+        end
+
+      case result do
+        {:ok, _} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
   end
 
-  defp continue(cfg, conflicts) do
+  defp continue(cfg, conflicts, tries) do
     step =
       case git(cfg, ["diff", "--cached", "--quiet"]) do
-        {_, 0} -> ["rebase", "--skip"]
-        _ -> ["rebase", "--continue"]
+        {:ok, _} -> ["rebase", "--skip"]
+        _ -> ["-c", "core.editor=true", "rebase", "--continue"]
       end
 
     case git(cfg, step) do
-      {_, 0} ->
-        if rebasing?(cfg), do: resolve(cfg, conflicts, ""), else: {:ok, conflicts}
+      {:ok, _} ->
+        if rebasing?(cfg), do: resolve(cfg, conflicts, "", tries), else: {:ok, conflicts}
 
-      {out, _} ->
-        resolve(cfg, conflicts, out)
+      {:error, out} ->
+        resolve(cfg, conflicts, out, tries)
     end
+  end
+
+  defp abort(cfg, conflicts, out) do
+    git(cfg, ["rebase", "--abort"])
+    mark_conflicts(cfg, conflicts)
+    {:error, "rebase failed and was aborted: " <> String.slice(String.trim(out), 0, 300)}
   end
 
   defp rebasing?(cfg) do
     Enum.any?(["rebase-merge", "rebase-apply"], fn dir ->
-      {p, 0} = git(cfg, ["rev-parse", "--git-path", dir])
-      File.dir?(Path.expand(String.trim(p), cfg.path))
+      case git(cfg, ["rev-parse", "--git-path", dir]) do
+        {:ok, p} -> File.dir?(Path.expand(String.trim(p), cfg.path))
+        _ -> false
+      end
     end)
   end
 
-  defp mark_conflicts([]), do: :ok
+  defp mark_conflicts(_cfg, []), do: :ok
 
-  defp mark_conflicts(paths) do
-    for row <- from(r in Row, where: r.path in ^paths) |> Repo.all() do
+  defp mark_conflicts(cfg, paths) do
+    for row <- from(r in Row, where: r.repo == ^cfg.repo and r.path in ^paths) |> Repo.all() do
       save(row, state: "conflict", error: "the repository's version was kept in a rebase")
 
       activity(
@@ -238,23 +378,27 @@ defmodule Fio.Context.Mirror do
   # -- read back
 
   defp read_back(cfg) do
-    from(r in Row, where: not is_nil(r.path))
+    from(r in Row, where: r.repo == ^cfg.repo and not is_nil(r.path))
     |> Repo.all()
     |> Enum.flat_map(&read_one(cfg, &1))
   end
 
   defp read_one(cfg, row) do
     with %Entry{} = e <- Repo.get(Entry, row.entry_id),
-         {:ok, content} <- File.read(Path.join(cfg.path, row.path)) do
-      %{status: status, text: text} = MFile.parse(content, e.kind)
+         {:ok, content} <- read_safe(cfg, row.path) do
+      %{status: status, text: text} = MFile.parse(content, kind_of(row.path))
       row = if status != row.file_status, do: save(row, file_status: status), else: row
 
       if text != "" and MFile.hash(text) != row.written_hash and String.trim(e.text) != text,
-        do: [apply_edit(e, row, text)],
+        do: apply_edit(e, row, text),
         else: []
     else
       {:error, :enoent} ->
         save(row, file_status: "deleted")
+        []
+
+      {:error, reason} when is_binary(reason) ->
+        save(row, error: reason)
         []
 
       _ ->
@@ -262,37 +406,68 @@ defmodule Fio.Context.Mirror do
     end
   end
 
-  # The repository wins: its text becomes the next revision. A pending fio
-  # edit it replaces is reported as a conflict.
+  # The repository wins: its text becomes the next revision, after the same
+  # checks context_put makes. A pending fio edit it replaces is reported as
+  # a conflict. If fio wrote a newer revision meanwhile, the edit waits for
+  # the next pass.
   defp apply_edit(e, row, text) do
-    lost = e.revision > row.revision
+    case Context.check_text(text) do
+      :ok ->
+        apply_checked(e, row, text)
 
-    {:ok, e} =
-      Repo.transaction(fn ->
-        # The row first, so the new revision is not queued to be written back.
-        save(row,
-          revision: e.revision + 1,
-          written_hash: MFile.hash(text),
-          state: if(lost, do: "conflict", else: row.state),
-          error: if(lost, do: "a repository edit replaced fio's pending edit", else: row.error)
+      {:error, _, message} ->
+        save(row, written_hash: MFile.hash(text), error: "repository edit refused: " <> message)
+
+        activity(
+          "mirror_edit_refused",
+          e.id,
+          "a context repository edit to #{row.path} was refused: " <> message
         )
 
-        Context.repository_revision(e, text)
-      end)
+        []
+    end
+  end
 
-    activity(
-      "mirror_edit",
-      e.id,
-      "a context repository edit to #{row.path} is #{e.id} revision #{e.revision}"
+  defp apply_checked(e, row, text) do
+    case Repo.transaction(fn -> revise_from_repo(e, row, text) end) do
+      {:ok, e} ->
+        activity(
+          "mirror_edit",
+          e.id,
+          "a context repository edit to #{row.path} is #{e.id} revision #{e.revision}"
+        )
+
+        [e.id]
+
+      {:error, :stale} ->
+        []
+    end
+  end
+
+  defp revise_from_repo(e, row, text) do
+    lost = e.revision > row.revision
+
+    # The row first, so the new revision is not queued to be written back.
+    save(row,
+      revision: e.revision + 1,
+      written_hash: MFile.hash(text),
+      state: if(lost, do: "conflict", else: row.state),
+      error: if(lost, do: "a repository edit replaced fio's pending edit", else: row.error)
     )
 
-    e.id
+    case Context.repository_revision(e, text) do
+      {:ok, e} -> e
+      :stale -> Repo.rollback(:stale)
+    end
   end
 
   # -- write
 
   defp write_pending(cfg) do
-    pending = from(r in Row, where: r.state == "pending", order_by: r.updated_at) |> Repo.all()
+    pending =
+      from(r in Row, where: r.repo == ^cfg.repo and r.state == "pending", order_by: r.updated_at)
+      |> Repo.all()
+
     written = Enum.flat_map(pending, &write_one(cfg, &1))
     reindex(cfg)
     written
@@ -303,71 +478,131 @@ defmodule Fio.Context.Mirror do
       nil ->
         []
 
-      %Entry{} = e when row.file_status not in [nil | @writable] ->
-        save(row,
-          revision: e.revision,
-          state: "pushed",
-          error: "the file is #{row.file_status}; fio no longer writes it"
-        )
-
-        activity(
-          "mirror_dropped",
-          e.id,
-          "fio's edit to #{row.path} was dropped: the file is #{row.file_status}"
-        )
-
-        []
-
       %Entry{} = e ->
-        write_file(cfg, row, e)
+        case skip_reason(cfg, row, e) do
+          nil -> write_file(cfg, row, e)
+          why -> drop(row, e, why)
+        end
     end
   end
 
+  # Checked at write time: whether the entry still qualifies, still belongs
+  # in the file's section, and the file still takes fio's edits.
+  defp skip_reason(cfg, row, e) do
+    cond do
+      not mirrors?(e, cfg) ->
+        "the entry no longer mirrors here"
+
+      row.path && not String.starts_with?(row.path, MFile.section(e) <> "/") ->
+        "the entry no longer mirrors here (its kind moved to another section)"
+
+      row.path && row.file_status not in @writable ->
+        "the file is #{row.file_status || "without a status"}; fio no longer writes it"
+
+      true ->
+        nil
+    end
+  end
+
+  defp drop(row, e, why) do
+    save(row, revision: e.revision, state: "pushed", error: why)
+    activity("mirror_dropped", e.id, "fio's edit to #{row.path || e.id} was dropped: " <> why)
+    []
+  end
+
   defp write_file(cfg, row, e) do
-    path = row.path || MFile.new_path(e, cfg.node_topic, &taken?(cfg, &1))
-    status = row.file_status || MFile.initial_status(e)
+    path = row.path || existing(cfg, e) || MFile.new_path(e, cfg.node_topic, &taken?(cfg, &1))
     readme_path = Path.join(MFile.section(e), "README.md")
 
-    full = Path.join(cfg.path, path)
-    File.mkdir_p!(Path.dirname(full))
-    File.write!(full, MFile.render(e, status, read(full)))
+    with {:ok, full} <- safe(cfg, path),
+         {:ok, readme_full} <- safe(cfg, readme_path),
+         existing = read(full),
+         status = existing_status(existing, e) || MFile.initial_status(e),
+         true <- status in @writable || {:error, "the file is #{status}"} do
+      File.mkdir_p!(Path.dirname(full))
+      File.write!(full, MFile.render(e, status, existing))
+      File.write!(readme_full, MFile.index(read(readme_full), e, path, status))
 
-    readme_full = Path.join(cfg.path, readme_path)
-    readme = read(readme_full)
-    File.write!(readme_full, MFile.index(readme, e, path, status))
+      verb = verb(existing, e)
+      subject = MFile.title(e.text) |> String.downcase() |> String.slice(0, 60)
+      commit(cfg, [path, readme_path], "docs(#{MFile.section(e)}): #{verb} #{subject}")
 
-    verb = if row.path, do: "update", else: if(e.kind == "decision", do: "propose", else: "add")
+      row =
+        save(row,
+          path: path,
+          state: "committed",
+          revision: e.revision,
+          written_hash: MFile.hash(e.text),
+          file_status: status,
+          error: nil
+        )
 
-    message =
-      "docs(#{MFile.section(e)}): #{verb} #{MFile.title(e.text) |> String.downcase() |> String.slice(0, 60)}"
+      requeue_if_newer(row)
+      [e.id]
+    else
+      {:error, reason} ->
+        save(row, path: path, error: reason)
+        activity("mirror_refused", e.id, "fio did not write #{path}: #{reason}")
+        []
+    end
+  end
 
-    commit(cfg, [path, readme_path], message)
+  defp verb(existing, _e) when is_binary(existing), do: "update"
+  defp verb(nil, %Entry{kind: "decision"}), do: "propose"
+  defp verb(nil, _e), do: "add"
 
-    save(row,
-      path: path,
-      state: "committed",
-      revision: e.revision,
-      written_hash: MFile.hash(e.text),
-      file_status: status,
-      error: nil
-    )
+  # A revision written while the file was being written is queued again.
+  defp requeue_if_newer(row) do
+    case Repo.get(Entry, row.entry_id) do
+      %Entry{revision: r} when r > row.revision -> save(row, state: "pending")
+      _ -> row
+    end
+  end
 
-    [e.id]
+  defp existing_status(nil, _e), do: nil
+  defp existing_status(content, e), do: MFile.parse(content, e.kind).status || "without a status"
+
+  # A file fio wrote before for this entry (a crash between the commit and
+  # recording it), found by the entry id it names.
+  defp existing(cfg, e) do
+    decisions = if e.kind == "decision", do: decision_files(cfg), else: []
+
+    notes =
+      case read_safe(cfg, "notes/README.md") do
+        {:ok, c} -> c
+        _ -> nil
+      end
+
+    MFile.find(e.kind, e.id, decisions, notes)
+  end
+
+  defp decision_files(cfg) do
+    with {:ok, dir} <- safe(cfg, "decisions"),
+         {:ok, names} <- File.ls(dir) do
+      for name <- names,
+          String.ends_with?(name, ".md"),
+          path = "decisions/" <> name,
+          {:ok, content} <- [read_safe(cfg, path)],
+          do: {path, content}
+    else
+      _ -> []
+    end
   end
 
   # An index row lost to a rebase conflict is added again for files fio has
   # not pushed yet.
   defp reindex(cfg) do
-    for row <- from(r in Row, where: r.state == "committed" and not is_nil(r.path)) |> Repo.all(),
-        %Entry{} = e <- [Repo.get(Entry, row.entry_id)] do
-      readme_path = Path.join(MFile.section(e), "README.md")
-      readme = read(Path.join(cfg.path, readme_path))
+    rows =
+      from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path))
+      |> Repo.all()
 
-      if not MFile.indexed?(readme, row.path) do
-        File.write!(
-          Path.join(cfg.path, readme_path),
-          MFile.index(readme, e, row.path, row.file_status)
-        )
+    for row <- rows, %Entry{} = e <- [Repo.get(Entry, row.entry_id)] do
+      readme_path = Path.join(MFile.section(e), "README.md")
+
+      with {:ok, full} <- safe(cfg, readme_path),
+           readme = read(full),
+           false <- MFile.indexed?(readme, row.path) do
+        File.write!(full, MFile.index(readme, e, row.path, row.file_status))
 
         commit(
           cfg,
@@ -378,10 +613,124 @@ defmodule Fio.Context.Mirror do
     end
   end
 
-  defp taken?(cfg, path),
-    do:
-      File.exists?(Path.join(cfg.path, path)) or
-        Repo.exists?(from(r in Row, where: r.path == ^path))
+  # -- before the push
+
+  # A file adopted upstream since fio's commit keeps the repository's
+  # version: fio's change to it is reverted before the push.
+  defp drop_adopted(cfg) do
+    rows =
+      from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path))
+      |> Repo.all()
+
+    for row <- rows,
+        %Entry{} = e <- [Repo.get(Entry, row.entry_id)],
+        {:ok, content} <- [git(cfg, ["show", "#{upstream(cfg)}:#{row.path}"])],
+        status = MFile.parse(content, kind_of(row.path)).status,
+        status not in @writable do
+      {:ok, _} = git(cfg, ["checkout", upstream(cfg), "--", row.path])
+
+      commit(
+        cfg,
+        [row.path],
+        "docs(#{MFile.section(e)}): keep #{Path.basename(row.path, ".md")} as #{status}"
+      )
+
+      save(row,
+        file_status: status,
+        written_hash: MFile.hash(MFile.parse(content, kind_of(row.path)).text)
+      )
+
+      drop(row, e, "the file is #{status || "without a status"}; fio no longer writes it")
+      e.id
+    end
+  end
+
+  # -- push
+
+  defp push(cfg, {:error, message}) do
+    failed(cfg, message)
+    {:error, message}
+  end
+
+  defp push(cfg, :ok) do
+    result =
+      case git(cfg, ["rev-list", "--count", "#{upstream(cfg)}..HEAD"]) do
+        {:ok, count} -> if String.trim(count) == "0", do: :ok, else: do_push(cfg)
+        {:error, out} -> {:error, String.trim(out)}
+      end
+
+    case result do
+      :ok ->
+        from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed")
+        |> Repo.update_all(set: [state: "pushed", error: nil, updated_at: DateTime.utc_now()])
+
+        :persistent_term.erase({__MODULE__, :failing, cfg.path})
+        :ok
+
+      {:error, message} ->
+        failed(cfg, message)
+        {:error, message}
+    end
+  end
+
+  defp do_push(cfg) do
+    case git(cfg, ["push", "--quiet", cfg.remote, "HEAD:#{cfg.branch}"]) do
+      {:ok, _} -> :ok
+      {:error, out} -> {:error, "push failed: " <> String.trim(out)}
+    end
+  end
+
+  # Reported once per failure streak.
+  defp failed(cfg, message) do
+    from(r in Row, where: r.repo == ^cfg.repo and r.state in ["pending", "committed"])
+    |> Repo.update_all(set: [error: String.slice(message, 0, 500)])
+
+    unless :persistent_term.get({__MODULE__, :failing, cfg.path}, false) do
+      :persistent_term.put({__MODULE__, :failing, cfg.path}, true)
+
+      activity(
+        "mirror_sync_failed",
+        nil,
+        "the context repository sync failed and will be retried: " <> message
+      )
+    end
+  end
+
+  # ------------------------------------------------------------ files
+
+  # How a file is laid out follows its section, not the entry's kind now.
+  defp kind_of("decisions/" <> _), do: "decision"
+  defp kind_of(_path), do: "note"
+
+  # A path inside the clone that is not, and does not pass through, a symlink.
+  defp safe(cfg, rel) do
+    parts = Path.split(rel)
+
+    if Path.type(rel) != :relative or ".." in parts or ".git" in parts,
+      do: {:error, "#{rel} is outside the repository's files"},
+      else: no_links(cfg, rel, parts)
+  end
+
+  defp no_links(cfg, rel, parts) do
+    parts
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.find(&symlink?(Path.join(cfg.path, &1)))
+    |> case do
+      nil -> {:ok, Path.join(cfg.path, rel)}
+      link -> {:error, "#{link} is a symlink; fio does not follow links"}
+    end
+  end
+
+  defp symlink?(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} -> true
+      _ -> false
+    end
+  end
+
+  defp read_safe(cfg, rel) do
+    with {:ok, full} <- safe(cfg, rel), do: File.read(full)
+  end
 
   defp read(path) do
     case File.read(path) do
@@ -390,63 +739,20 @@ defmodule Fio.Context.Mirror do
     end
   end
 
+  defp taken?(cfg, path),
+    do:
+      File.exists?(Path.join(cfg.path, path)) or
+        Repo.exists?(from(r in Row, where: r.repo == ^cfg.repo and r.path == ^path))
+
   defp commit(cfg, paths, message) do
-    with {_, 0} <- git(cfg, ["add", "--" | paths]),
-         {_, code} when code != 0 <- git(cfg, ["diff", "--cached", "--quiet"]),
-         {_, 0} <- git(cfg, ["commit", "--quiet", "-m", message]) do
+    with {:ok, _} <- git(cfg, ["add", "--" | paths]),
+         {:error, _} <- git(cfg, ["diff", "--cached", "--quiet"]),
+         {:ok, _} <- git(cfg, ["commit", "--quiet", "-m", message]) do
+      record_head(cfg)
       :ok
     else
-      {_, 0} -> :ok
-      {out, _} -> raise "git commit failed: " <> String.trim(out)
-    end
-  end
-
-  # -- push
-
-  defp push(cfg, pulled) do
-    result =
-      with {:ok, _} <- pulled,
-           {count, 0} <- git(cfg, ["rev-list", "--count", "#{cfg.remote}/#{cfg.branch}..HEAD"]) do
-        if String.trim(count) == "0", do: :ok, else: do_push(cfg)
-      else
-        {:error, message} -> {:error, message}
-        {out, _} -> {:error, String.trim(out)}
-      end
-
-    case result do
-      :ok ->
-        from(r in Row, where: r.state == "committed")
-        |> Repo.update_all(set: [state: "pushed", error: nil, updated_at: DateTime.utc_now()])
-
-        :persistent_term.erase({__MODULE__, :failing})
-        :ok
-
-      {:error, message} ->
-        failed(message)
-        {:error, message}
-    end
-  end
-
-  defp do_push(cfg) do
-    case git(cfg, ["push", "--quiet", cfg.remote, "HEAD:#{cfg.branch}"]) do
-      {_, 0} -> :ok
-      {out, _} -> {:error, "push failed: " <> String.trim(out)}
-    end
-  end
-
-  # Reported once per failure streak.
-  defp failed(message) do
-    from(r in Row, where: r.state == "committed")
-    |> Repo.update_all(set: [error: String.slice(message, 0, 500)])
-
-    unless :persistent_term.get({__MODULE__, :failing}, false) do
-      :persistent_term.put({__MODULE__, :failing}, true)
-
-      activity(
-        "mirror_push_failed",
-        nil,
-        "the context repository sync failed and will be retried: " <> message
-      )
+      {:ok, _} -> :ok
+      {:error, out} -> raise "git commit failed: " <> String.trim(out)
     end
   end
 
@@ -468,9 +774,10 @@ defmodule Fio.Context.Mirror do
   end
 
   defp git(cfg, args) do
-    System.cmd("git", ["-C", cfg.path | args],
-      stderr_to_stdout: true,
-      env: [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_EDITOR", "true"}]
+    Git.run(cfg.path, args,
+      attr_source: @empty_tree,
+      keep_env: ["SSH_AUTH_SOCK"],
+      env: [{"GIT_TERMINAL_PROMPT", "0"}]
     )
   end
 end
