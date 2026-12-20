@@ -157,13 +157,29 @@ defmodule Fio.Tasks do
 
     with :ok <- shared(caller),
          :ok <- owner_exists(owner) do
-      # A repeat of an idempotent start that already succeeded returns that
-      # task: Policy's choice and the brief may differ by now.
-      case Repo.get(Meta, hash(key)) do
-        %Meta{task_id: id} = meta when is_binary(id) -> existing(id, meta)
-        _ -> launch(args, owner, key, caller)
-      end
+      start_or_replay(args, owner, key, request_hash(args), caller)
     end
+  end
+
+  # A repeat of an idempotent start that already succeeded returns that task:
+  # Policy's choice and the brief may differ by now. The same key with a
+  # different request is refused.
+  defp start_or_replay(args, owner, key, request, caller) do
+    case Repo.get(Meta, hash(key)) do
+      %Meta{task_id: id} = meta when is_binary(id) -> replay(meta, request)
+      _ -> serialized(fn -> launch(args, owner, key, request, caller) end)
+    end
+  end
+
+  # One start at a time: Policy's alternation reads the last decision.
+  defp serialized(fun), do: :global.trans({Fio.Policy, :task_start}, fun, [node()])
+
+  defp replay(%Meta{task_id: id, request_hash: first} = meta, request) do
+    if first in [nil, request],
+      do: existing(id, meta),
+      else:
+        {:error, :conflict,
+         "idempotency_key was first used with a different request (task #{id})"}
   end
 
   defp existing(id, meta) do
@@ -175,7 +191,7 @@ defmodule Fio.Tasks do
 
   # Policy's task_start hook picks the persona (unless given), and the
   # agent_start brief opens the prompt.
-  defp launch(args, owner, key, caller) do
+  defp launch(args, owner, key, request, caller) do
     tags = args["tags"] || []
     hook = %{"persona" => args["persona"], "owner" => owner, "tags" => tags}
 
@@ -183,7 +199,9 @@ defmodule Fio.Tasks do
          persona = decision["persona"],
          {:ok, options} <- Fio.Agents.connection_options(persona, :runner),
          {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner}) do
-      pending = pending(key, caller)
+      pending = pending(key, request, caller)
+      # Recorded before the start, so a task never exists without it.
+      :ok = Fio.Policy.record(pending, decision)
 
       opts =
         [
@@ -211,7 +229,7 @@ defmodule Fio.Tasks do
       case GenAgentServer.task_start(args["title"], prompt, opts) do
         {:ok, task} ->
           meta = bind(pending, task["id"])
-          :ok = Fio.Policy.record(task["id"], decision)
+          :ok = Fio.Policy.bind(pending, task["id"])
           changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
           {:ok, %{"task" => to_data(task, meta)}}
 
@@ -221,6 +239,15 @@ defmodule Fio.Tasks do
           error(error)
       end
     end
+  end
+
+  defp request_hash(args) do
+    args
+    |> Map.take(~w(title prompt persona owner tags priority))
+    |> Enum.sort()
+    |> :erlang.term_to_binary()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
   end
 
   defp with_brief("", prompt), do: prompt
@@ -564,10 +591,11 @@ defmodule Fio.Tasks do
 
   # Written before the start, so a worker that reports during its first
   # turn already finds it. A repeat of an idempotent start keeps the first.
-  defp pending(key, caller) do
+  defp pending(key, request, caller) do
     meta = %Meta{
       report_key_hash: hash(key),
       started_by: who(caller),
+      request_hash: request,
       inserted_at: DateTime.utc_now()
     }
 
@@ -578,7 +606,7 @@ defmodule Fio.Tasks do
     import Ecto.Query, only: [from: 2]
 
     from(m in Meta, where: m.report_key_hash == ^meta.report_key_hash and is_nil(m.task_id))
-    |> Repo.update_all(set: [started_by: meta.started_by])
+    |> Repo.update_all(set: [started_by: meta.started_by, request_hash: request])
 
     meta.report_key_hash
   end

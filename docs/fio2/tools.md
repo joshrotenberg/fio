@@ -4230,7 +4230,7 @@ Output:
 What applies at a hook, and why. task_start with task_id: the decision recorded when the task started. task_start without one: what would be decided now for owner and tags. agent_start: the rules and files that make up the brief.
 
 - Access: admin, scoped
-- Calls: `Fio.Policy.check/1`
+- Calls: `Fio.Policy.check/2`
 - Annotations: `{"readOnlyHint":true}`
 
 Input:

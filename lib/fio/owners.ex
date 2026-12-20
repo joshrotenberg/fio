@@ -42,6 +42,7 @@ defmodule Fio.Owners do
   @admin [:admin]
   @read [:admin, :scoped]
   @max_tags 16
+  @admin_caller %{"access" => "admin", "principal" => ""}
 
   @name %{
     "type" => "string",
@@ -366,10 +367,21 @@ defmodule Fio.Owners do
       request = args["idempotency_key"] && ask_key(owner, args["idempotency_key"], tags)
 
       case request && Repo.get_by(Ask, request_key: request) do
-        nil -> new_ask(owner, prompt, tags, request, caller)
-        ask -> repeated_ask(owner, ask, caller)
+        nil ->
+          new_ask(owner, prompt, tags, request, caller)
+
+        ask ->
+          replay(owner, ask, prompt, caller)
       end
     end
+  end
+
+  defp replay(owner, %Ask{request_hash: first} = ask, prompt, caller) do
+    if first in [nil, prompt_hash(prompt)],
+      do: repeated_ask(owner, ask, caller),
+      else:
+        {:error, :conflict,
+         "idempotency_key was first used with a different prompt (job #{ask.job_id})"}
   end
 
   # A repeat returns the first ask and its job; the prompt is not sent
@@ -380,18 +392,28 @@ defmodule Fio.Owners do
     end
   end
 
-  defp new_ask(owner, prompt, tags, request, caller) do
+  defp new_ask(owner, prompt0, tags, request, caller) do
+    prompt = prompt0
+
     with {:ok, started} <- ensure_agent(owner, caller),
          {:ok, prompt} <- opening(started, owner, prompt),
          {:ok, %{"job" => job}} <- submit(owner, prompt, request, caller),
-         {:ok, ask, new?} <- record_ask(owner, job["id"], tags, request, caller) do
+         {:ok, ask, new?} <-
+           record_ask(owner, job["id"], tags, request, prompt_hash(prompt0), caller) do
       if new?, do: asked(owner, ask)
       {:ok, owner, ask, job}
     end
   end
 
-  # A session that just started opens with Policy's brief (agent_start).
-  defp opening(:running, _owner, prompt), do: {:ok, prompt}
+  # A session with no conversation yet opens with Policy's brief
+  # (agent_start): a new agent, one whose first prompt was refused, or one a
+  # persona change or reset left without a session.
+  defp opening(:running, owner, prompt) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller) do
+      {:ok, %{"agent" => %{"has_session" => false}}} -> opening(:started, owner, prompt)
+      _ -> {:ok, prompt}
+    end
+  end
 
   defp opening(:started, owner, prompt) do
     case Fio.Policy.brief(%{"owner" => owner.name}) do
@@ -635,8 +657,11 @@ defmodule Fio.Owners do
 
   # A repeat with the same idempotency key returns the same job: the first
   # record stays, and only a new record is announced.
-  defp record_ask(owner, job_id, tags, request, caller) do
+  defp prompt_hash(prompt), do: :crypto.hash(:sha256, prompt) |> Base.encode16(case: :lower)
+
+  defp record_ask(owner, job_id, tags, request, request_hash, caller) do
     ask = %Ask{
+      request_hash: request_hash,
       job_id: job_id,
       owner: owner.name,
       tags: tags,

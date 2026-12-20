@@ -40,6 +40,7 @@ defmodule Fio.Policy do
   @effect_values ~w(alternate other_than_reviewed)
   @roles ~w(ordinary review)
   @admin_caller %{"access" => "admin", "principal" => ""}
+  @max_repo_file 64 * 1024
 
   @rule %{
     "type" => "object",
@@ -165,6 +166,8 @@ defmodule Fio.Policy do
     ensure_builtins()
     id = rule_id(name)
 
+    args = short_owner(args)
+
     with :ok <- valid_name(name),
          :ok <- owner_exists(args),
          :ok <- valid_effect(args) do
@@ -254,18 +257,25 @@ defmodule Fio.Policy do
   )
 
   @doc "Explains what applies at a hook."
-  @spec check(map()) :: Fio.Facility.result()
-  def check(%{"hook" => "task_start"} = args) do
-    owner = args["owner"]
+  @spec check(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def check(%{"hook" => "task_start"} = args, caller) do
+    owner = owner_name(args["owner"])
 
+    # A task is read as the caller may read it (tasks_get's restrictions).
     decision =
       case args["task_id"] do
-        nil -> decide_task(%{"owner" => owner, "tags" => args["tags"] || []})
-        id -> recorded(id)
+        nil ->
+          decide_task(%{"owner" => owner, "tags" => args["tags"] || []})
+
+        id ->
+          with {:ok, %{"task" => task}} <- Fio.Tasks.get(%{"task_id" => id}, caller),
+               {:ok, decision} <- recorded(task["task_id"]),
+               do: {:ok, Map.put(decision, "owner", task["owner"])}
       end
 
     with {:ok, decision} <- decision do
-      owner = owner || task_owner(args["task_id"])
+      {task_owner, decision} = Map.pop(decision, "owner")
+      owner = owner || task_owner
 
       {:ok,
        %{
@@ -276,7 +286,7 @@ defmodule Fio.Policy do
     end
   end
 
-  def check(%{"hook" => "agent_start"} = args) do
+  def check(%{"hook" => "agent_start"} = args, _caller) do
     with {:ok, brief} <- brief(%{"owner" => args["owner"]}) do
       {:ok,
        %{
@@ -362,7 +372,7 @@ defmodule Fio.Policy do
     tags = args["tags"] || []
     role = role(tags)
 
-    case provider_rule(args["owner"]) do
+    case provider_rule(args["owner"], role) do
       nil ->
         {:error, :unavailable, "no provider rule is enabled and no persona was given"}
 
@@ -371,7 +381,11 @@ defmodule Fio.Policy do
     end
   end
 
-  @doc "Keeps a `task_start` decision for `policy_check`."
+  @doc """
+  Keeps a `task_start` decision for `policy_check`, before the task starts:
+  `subject` is the start's own key (the hash of its report key), and `bind/2`
+  adds the task id once the task exists.
+  """
   @spec record(String.t(), map()) :: :ok
   def record(subject, decision) do
     Repo.insert!(
@@ -385,9 +399,18 @@ defmodule Fio.Policy do
         reason: decision["reason"],
         inserted_at: DateTime.utc_now()
       },
-      on_conflict: :nothing,
+      on_conflict: {:replace, [:role, :rule, :persona, :provider, :reason, :inserted_at]},
       conflict_target: :subject
     )
+
+    :ok
+  end
+
+  @doc "Ties a recorded decision to the task it started."
+  @spec bind(String.t(), String.t()) :: :ok
+  def bind(subject, task_id) do
+    from(d in Decision, where: d.subject == ^subject)
+    |> Repo.update_all(set: [task_id: task_id])
 
     :ok
   end
@@ -415,7 +438,7 @@ defmodule Fio.Policy do
   end
 
   defp decide(role, rule, "alternate", _tags) do
-    with {:ok, choices} <- choices(role) do
+    with {:ok, choices, failing} <- choices(role) do
       last = last_provider(role)
       {persona, backend} = pick(choices, last)
 
@@ -431,14 +454,21 @@ defmodule Fio.Policy do
             "the last #{role} task ran on #{last}, so this one runs on #{backend}"
         end
 
-      {:ok, decision(role, rule, persona, backend, "rule #{rule.id}: alternate; " <> reason)}
+      {:ok,
+       decision(
+         role,
+         rule,
+         persona,
+         backend,
+         "rule #{rule.id}: alternate; " <> reason <> skipped(failing)
+       )}
     end
   end
 
   defp decide(role, rule, "other_than_reviewed", tags) do
     reviewed = Enum.find_value(tags, fn t -> with "review_of:" <> id <- t, do: id end)
 
-    with {:ok, choices} <- choices(role) do
+    with {:ok, choices, failing} <- choices(role) do
       reviewed_provider = reviewed && reviewed_provider(reviewed)
       {persona, backend} = pick(choices, reviewed_provider)
 
@@ -456,7 +486,13 @@ defmodule Fio.Policy do
         end
 
       {:ok,
-       decision(role, rule, persona, backend, "rule #{rule.id}: other_than_reviewed; " <> reason)}
+       decision(
+         role,
+         rule,
+         persona,
+         backend,
+         "rule #{rule.id}: other_than_reviewed; " <> reason <> skipped(failing)
+       )}
     end
   end
 
@@ -474,19 +510,50 @@ defmodule Fio.Policy do
     }
   end
 
-  # The role's personas whose backend is enabled, in configured order, as
-  # {persona, backend}.
+  # The role's personas whose backend is usable, in configured order, as
+  # {persona, backend}, and the backends left out with why. Usable means
+  # enabled here and not failing system_doctor's check (installed and signed
+  # in); a backend with no check counts as usable.
   defp choices(role) do
     key = if role == "review", do: "review", else: "build"
     wanted = (config()[:personas] || %{})[key] || []
     {:ok, %{"personas" => all}} = Fio.Agents.persona_list(%{}, @admin_caller)
-    available = for p <- all, p["available"], into: %{}, do: {p["name"], p["backend"]}
+    failing = failing_backends()
+
+    available =
+      for p <- all,
+          p["available"],
+          not Map.has_key?(failing, p["backend"]),
+          into: %{},
+          do: {p["name"], p["backend"]}
 
     case for(name <- wanted, Map.has_key?(available, name), do: {name, available[name]}) do
-      [] -> {:error, :unavailable, "no #{key} persona has an available backend"}
-      choices -> {:ok, choices}
+      [] ->
+        {:error, :unavailable, "no #{key} persona has a usable backend" <> skipped(failing)}
+
+      choices ->
+        {:ok, choices, failing}
     end
   end
+
+  defp failing_backends do
+    case Fio.System.cached(30_000) do
+      {:ok, %{"checks" => checks}} ->
+        for %{"name" => "backend:" <> name, "status" => "fail", "message" => message} <- checks,
+            into: %{},
+            do: {name, message}
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp skipped(failing) when map_size(failing) == 0, do: ""
+
+  defp skipped(failing),
+    do:
+      " (left out: " <>
+        Enum.map_join(Enum.sort(failing), "; ", fn {b, why} -> "#{b}: #{why}" end) <> ")"
 
   # The first choice on a backend other than `avoid`, else the first.
   defp pick(choices, avoid),
@@ -512,18 +579,9 @@ defmodule Fio.Policy do
   defp recorded(task_id) do
     id = short_task_id(task_id)
 
-    case Repo.get(Decision, id) do
+    case Repo.get_by(Decision, task_id: id) do
       nil -> {:error, :not_found, "no task_start decision for #{task_id}"}
       d -> {:ok, Decision.to_data(d)}
-    end
-  end
-
-  defp task_owner(nil), do: nil
-
-  defp task_owner(id) do
-    case Fio.Tasks.get(%{"task_id" => id}, @admin_caller) do
-      {:ok, %{"task" => %{"owner" => owner}}} -> owner
-      _ -> nil
     end
   end
 
@@ -536,16 +594,21 @@ defmodule Fio.Policy do
 
   # ------------------------------------------------------------- rules
 
-  # The owner's rule for a hook wins over the node's.
-  defp provider_rule(owner) do
-    rules("task_start", owner)
-    |> Enum.filter(&(&1.kind == "mechanical"))
-    |> Enum.sort_by(&if(&1.scope == "owner", do: 0, else: 1))
-    |> List.first()
+  # Per role: an owner rule that sets this role wins, then a node rule that
+  # sets it, then any node rule (with the role's default effect). An owner
+  # override of one role leaves the other role to the node.
+  defp provider_rule(owner, role) do
+    mechanical = rules("task_start", owner) |> Enum.filter(&(&1.kind == "mechanical"))
+    sets? = &Map.has_key?(&1.effect || %{}, role)
+
+    Enum.find(mechanical, &(&1.scope == "owner" and sets?.(&1))) ||
+      Enum.find(mechanical, &(&1.scope == "node" and sets?.(&1))) ||
+      Enum.find(mechanical, &(&1.scope == "node"))
   end
 
   defp rules(hook, owner) do
     ensure_builtins()
+    owner = owner_name(owner)
 
     from(r in Rule, where: r.hook == ^hook and r.enabled, order_by: [r.scope, r.id])
     |> Repo.all()
@@ -610,6 +673,26 @@ defmodule Fio.Policy do
 
   defp owner_exists(_args), do: :ok
 
+  # A full owner id (<node>/owner/<name>) is stored as the name, which is
+  # what lookups compare.
+  defp short_owner(%{"scope_id" => id} = args) when is_binary(id) do
+    case Fio.Node.parse_id(id) do
+      {:ok, %{"kind" => "owner", "local" => name}} -> Map.put(args, "scope_id", name)
+      _ -> args
+    end
+  end
+
+  defp short_owner(args), do: args
+
+  defp owner_name(nil), do: nil
+
+  defp owner_name(id) do
+    case Fio.Node.parse_id(id) do
+      {:ok, %{"kind" => "owner", "local" => name}} -> name
+      _ -> id
+    end
+  end
+
   defp valid_effect(%{"kind" => "mechanical", "effect" => effect}) when is_map(effect) do
     bad =
       Enum.reject(effect, fn {role, value} ->
@@ -646,10 +729,36 @@ defmodule Fio.Policy do
     end
   end
 
+  # Only a regular file, never a symlink, and not over @max_repo_file bytes:
+  # the brief goes to scoped callers and into prompts, so a link must not
+  # carry another file there.
   defp read_file(path) do
-    case File.read(path) do
-      {:ok, text} -> %{path: path, text: text}
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_repo_file <-
+           File.lstat(path),
+         {:ok, text} <- read_at_most(path) do
+      %{path: path, text: text}
+    else
       _ -> nil
+    end
+  end
+
+  # The file may change between the stat and the read: read no more than the
+  # limit, and refuse what is not UTF-8 text.
+  defp read_at_most(path) do
+    with {:ok, io} <- File.open(path, [:read, :binary]) do
+      data =
+        try do
+          IO.binread(io, @max_repo_file + 1)
+        after
+          File.close(io)
+        end
+
+      cond do
+        not is_binary(data) -> {:ok, ""}
+        byte_size(data) > @max_repo_file -> :too_large
+        not String.valid?(data) -> :not_text
+        true -> {:ok, data}
+      end
     end
   end
 

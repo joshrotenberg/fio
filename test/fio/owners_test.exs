@@ -154,6 +154,17 @@ defmodule Fio.OwnersTest do
     assert other != id
   end
 
+  test "a reused ask key with a different prompt is refused" do
+    %{"name" => name} = create!()
+    key = uniq("key")
+    %{"job" => %{"id" => id}} = ask!(name, %{"idempotency_key" => key})
+
+    assert %{"error" => %{"code" => "conflict", "message" => message}} =
+             ask!(name, %{"idempotency_key" => key, "prompt" => "another"})
+
+    assert message =~ id
+  end
+
   test "an agent of the same name that the owner did not start is never adopted" do
     clash = uniq("clash")
     agent = "owner-" <> clash

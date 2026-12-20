@@ -4,6 +4,7 @@ defmodule Fio.Policy.Decision do
 
   @primary_key {:subject, :string, autogenerate: false}
   schema "policy_decisions" do
+    field :task_id, :string
     field :hook, :string
     field :role, :string
     field :rule, :string
@@ -15,7 +16,7 @@ defmodule Fio.Policy.Decision do
 
   def to_data(%__MODULE__{} = d) do
     %{
-      "subject" => d.subject,
+      "subject" => d.task_id,
       "hook" => d.hook,
       "role" => d.role,
       "rule" => d.rule,

@@ -7,6 +7,7 @@ defmodule Fio.Owners.Ask do
     field :owner, :string
     field :tags, {:array, :string}, default: []
     field :request_key, :string
+    field :request_hash, :string
     field :started_by, :string
     field :inserted_at, :utc_datetime_usec
   end

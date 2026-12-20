@@ -5,6 +5,20 @@ defmodule Fio.PolicyTest do
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  # Routing counts only backends whose CLI system_doctor finds signed in.
+  setup do
+    claude_signed_in(true)
+    on_exit(fn -> :persistent_term.erase({Fio.System, :doctor}) end)
+    :ok
+  end
+
+  defp claude_signed_in(signed_in?) do
+    Fio.FakeProviders.reset()
+    Fio.FakeProviders.reply("claude", ~s({"loggedIn": #{signed_in?}, "authMethod": "fake"}))
+    Fio.FakeProviders.reply("codex", "Logged in using a fake\n")
+    :persistent_term.erase({Fio.System, :doctor})
+  end
+
   defp start!(args \\ %{}) do
     %{"ok" => true, "task" => task} =
       payload!(call_tool("tasks_start", Map.merge(%{"title" => "t", "prompt" => "x"}, args)))
@@ -83,6 +97,111 @@ defmodule Fio.PolicyTest do
     assert check!(review)["reason"] =~ "fresh session"
     # A fresh session: the review has its own agent.
     assert review["agent"] != a["agent"]
+  end
+
+  test "a backend whose CLI is signed out is left out of routing" do
+    claude_signed_in(false)
+    a = start!()
+    b = start!()
+    review = start!(%{"tags" => ["review_of:" <> a["task_id"]]})
+
+    assert {a["provider"], b["provider"], review["provider"]} == {"codex", "codex", "codex"}
+    assert check!(b)["reason"] =~ "only one backend (codex)"
+    assert check!(b)["reason"] =~ "left out: claude: "
+    assert check!(review)["reason"] =~ "fresh session"
+  end
+
+  test "an owner override of one role leaves the other role to the node" do
+    owner = owner!()
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("policy_set", %{
+          "name" => "pin-" <> owner,
+          "scope" => "owner",
+          # A full owner id is stored as the name.
+          "scope_id" => Fio.Node.id("owner", owner),
+          "kind" => "mechanical",
+          "hook" => "task_start",
+          "effect" => %{"ordinary" => "persona:codex-builder"},
+          "source" => "test"
+        })
+      )
+
+    work = start!(%{"owner" => owner})
+    assert work["persona"] == "codex-builder"
+    review = start!(%{"owner" => owner, "tags" => ["review_of:" <> work["task_id"]]})
+    assert review["provider"] == "claude"
+    assert check!(review)["rule"] == Fio.Node.id("rule", "provider")
+  end
+
+  test "policy_check by task follows tasks_get's restrictions" do
+    task = start!()
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(
+               call_tool("policy_check", %{"hook" => "task_start", "task_id" => task["id"]},
+                 access: {:principal, "owner-a"}
+               )
+             )
+  end
+
+  test "a reused idempotency key with a different request is refused" do
+    key = uniq("key")
+    first = start!(%{"idempotency_key" => key})
+    assert start!(%{"idempotency_key" => key})["task_id"] == first["task_id"]
+
+    assert %{"error" => %{"code" => "conflict", "message" => message}} =
+             payload!(
+               call_tool("tasks_start", %{
+                 "title" => "t",
+                 "prompt" => "something else",
+                 "idempotency_key" => key
+               })
+             )
+
+    assert message =~ "different request"
+  end
+
+  test "a symlinked or oversized AGENTS.md is not read" do
+    dir = Path.join(System.tmp_dir!(), uniq("checkout"))
+    File.mkdir_p!(dir)
+    secret = Path.join(dir, "secret.txt")
+    File.write!(secret, "do not leak")
+    File.ln_s!(secret, Path.join(dir, "AGENTS.md"))
+    File.write!(Path.join(dir, "CLAUDE.md"), String.duplicate("x", 64 * 1024 + 1))
+    on_exit(fn -> File.rm_rf!(dir) end)
+    owner = owner!(%{"checkouts" => [dir]})
+
+    %{"text" => text, "layers" => layers} =
+      payload!(call_tool("policy_brief", %{"owner" => owner}))
+
+    refute text =~ "do not leak"
+    refute text =~ "xxxx"
+    assert [%{"layer" => "node"}] = layers
+  end
+
+  defp owner!(extra \\ %{}) do
+    owner = uniq("own")
+
+    %{"ok" => true} =
+      payload!(
+        call_tool(
+          "owners_create",
+          Map.merge(
+            %{
+              "name" => owner,
+              "kind" => "topic",
+              "subject" => "cars",
+              "persona" => "claude-builder"
+            },
+            extra
+          )
+        )
+      )
+
+    on_exit(fn -> GenAgentServer.stop_agent("owner-" <> owner, server: Runtime.server()) end)
+    owner
   end
 
   test "an explicit persona is kept and the decision says so" do
