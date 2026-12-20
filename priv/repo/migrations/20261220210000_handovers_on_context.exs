@@ -22,8 +22,9 @@ defmodule Fio.Repo.Migrations.HandoversOnContext do
     """)
 
     execute("""
-    INSERT INTO context_changes (entry_id, revision, at)
-    SELECT 'ctx_h' || printf('%07d', id), 1, inserted_at
+    INSERT INTO context_changes (entry_id, revision, scope, scope_id, parent, kind, text, author, at)
+    SELECT 'ctx_h' || printf('%07d', id), 1, 'owner', subject, NULL, 'note', note, written_by,
+           inserted_at
     FROM handovers WHERE scope = 'owner' AND entry_id IS NULL ORDER BY id
     """)
 
