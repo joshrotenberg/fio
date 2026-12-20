@@ -24,7 +24,7 @@ defmodule Fio.Tasks.Git do
         base = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 
         case System.cmd(git, base ++ attr ++ ["-C", dir | args],
-               env: scrubbed_env(),
+               env: scrubbed_env(opts[:keep_env] || []) ++ (opts[:env] || []),
                stderr_to_stdout: true
              ) do
           {out, 0} -> {:ok, out}
@@ -35,8 +35,11 @@ defmodule Fio.Tasks.Git do
     e in ErlangError -> {:error, Exception.message(e)}
   end
 
-  defp scrubbed_env do
-    unset = for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
-    [{"GIT_CONFIG_NOSYSTEM", "1"} | unset]
+  # `keep_env:` keeps a few more of the node's variables (the mirror's push
+  # needs SSH_AUTH_SOCK); `env:` adds fixed ones.
+  defp scrubbed_env(keep) do
+    unset = for {name, _} <- System.get_env(), name not in (@keep_env ++ keep), do: {name, nil}
+    # Fixed values last, so the unset list cannot undo them.
+    unset ++ [{"GIT_CONFIG_NOSYSTEM", "1"}]
   end
 end
