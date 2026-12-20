@@ -32,6 +32,12 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_run`](#agents_run) | admin, scoped | Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options. |
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
+| [`attention_answer`](#attention_answer) | admin | Answer an open ask: one of its options, or text when it has none. Admin only. |
+| [`attention_approve`](#attention_approve) | admin | Approve an open gate. Admin only. |
+| [`attention_ask`](#attention_ask) | admin, scoped | Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller. |
+| [`attention_dismiss`](#attention_dismiss) | admin | Close an open item without answering or deciding it. Admin only. |
+| [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items. |
+| [`attention_reject`](#attention_reject) | admin | Reject an open gate. Admin only. |
 | [`context_brief`](#context_brief) | admin, scoped, runner | The pack an agent is handed when it starts work in a scope: node entries, then the owner's, then the task's, newest first within a size cap; a cut is announced. |
 | [`context_changes`](#context_changes) | admin, scoped, runner | Without cursor: the entries the caller may read and a cursor. With it: the changes after it, in order, each once. A cursor older than retention is resync_required. |
 | [`context_get`](#context_get) | admin, scoped, runner | One entry by id, if the caller may read its scope. |
@@ -5658,6 +5664,810 @@ Output:
   },
   "required": [
     "ok"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `attention`
+
+What is waiting on you: questions to answer and actions to approve.
+
+Error codes: `not_found`, `conflict`, `invalid_input`, `forbidden`, `internal`
+
+### attention_list
+
+Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items.
+
+- Access: admin, scoped
+- Calls: `Fio.Attention.list/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "settled",
+        "all"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "items": {
+      "items": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "owner/<name> or admin",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "if_unanswered": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "ask or gate",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "from",
+          "state",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "items"
+  ],
+  "type": "object"
+}
+```
+
+### attention_ask
+
+Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller.
+
+- Access: admin, scoped
+- Calls: `Fio.Attention.ask/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "action": {
+      "description": "For a gate.",
+      "type": "string"
+    },
+    "context": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "A repeat with the same key and request returns the first item; with another request it is a conflict.",
+      "maxLength": 200,
+      "type": "string"
+    },
+    "if_unanswered": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "ask",
+        "gate"
+      ],
+      "type": "string"
+    },
+    "options": {
+      "description": "For an ask; the first is the recommended one.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 10,
+      "type": "array"
+    },
+    "question": {
+      "description": "For an ask.",
+      "type": "string"
+    },
+    "risk": {
+      "description": "For a gate.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "item": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "owner/<name> or admin",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if_unanswered": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "ask or gate",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "item"
+  ],
+  "type": "object"
+}
+```
+
+### attention_answer
+
+Answer an open ask: one of its options, or text when it has none. Admin only.
+
+- Access: admin
+- Calls: `Fio.Attention.answer/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "id": {
+      "description": "The item's id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "answer"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "item": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "owner/<name> or admin",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if_unanswered": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "ask or gate",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "item"
+  ],
+  "type": "object"
+}
+```
+
+### attention_dismiss
+
+Close an open item without answering or deciding it. Admin only.
+
+- Access: admin
+- Calls: `Fio.Attention.dismiss/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "description": "The item's id.",
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "item": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "owner/<name> or admin",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if_unanswered": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "ask or gate",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "item"
+  ],
+  "type": "object"
+}
+```
+
+### attention_approve
+
+Approve an open gate. Admin only.
+
+- Access: admin
+- Calls: `Fio.Attention.approve/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "description": "The item's id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "item": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "owner/<name> or admin",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if_unanswered": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "ask or gate",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "item"
+  ],
+  "type": "object"
+}
+```
+
+### attention_reject
+
+Reject an open gate. Admin only.
+
+- Access: admin
+- Calls: `Fio.Attention.reject/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "description": "The item's id.",
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "item": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "owner/<name> or admin",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if_unanswered": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "ask or gate",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "item"
   ],
   "type": "object"
 }
