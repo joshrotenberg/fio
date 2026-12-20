@@ -1,6 +1,8 @@
 defmodule Fio.TasksTest do
   use Fio.MCPCase
 
+  import Ecto.Query
+
   alias Fio.Agents.Runtime
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
@@ -210,6 +212,28 @@ defmodule Fio.TasksTest do
     again = start!(%{"idempotency_key" => key})
     assert again["task_id"] == first["task_id"]
     assert report_key(again) == report_key(first)
+  end
+
+  test "a report that arrives before the start returns is accepted" do
+    # As when the worker reports during its first turn, while task_start is
+    # still running: the record exists, its task id not yet filled in.
+    task = start!()
+    key = report_key(task)
+
+    {1, _} =
+      Fio.Repo.update_all(
+        from(m in Fio.Tasks.Meta, where: m.task_id == ^task["task_id"]),
+        set: [task_id: nil]
+      )
+
+    assert %{"task" => %{"state" => "needs_input", "started_by" => "admin"}} =
+             payload!(
+               call_tool(
+                 "tasks_update",
+                 %{"task_id" => task["task_id"], "report_key" => key, "state" => "needs_input"},
+                 access: :runner
+               )
+             )
   end
 
   test "named principals cannot use tasks yet" do

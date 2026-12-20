@@ -154,6 +154,7 @@ defmodule Fio.Tasks do
          {:ok, provider} <- Fio.Agents.persona_backend(args["persona"]),
          {:ok, options} <- Fio.Agents.connection_options(args["persona"], :runner) do
       key = report_key(args["idempotency_key"])
+      pending = pending(key, caller)
 
       opts =
         [
@@ -173,7 +174,7 @@ defmodule Fio.Tasks do
 
       case GenAgentServer.task_start(args["title"], prompt <> worker_note(key), opts) do
         {:ok, task} ->
-          meta = record(task["id"], caller, key)
+          meta = bind(pending, task["id"])
           changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
           {:ok, %{"task" => to_data(task, meta)}}
 
@@ -202,7 +203,7 @@ defmodule Fio.Tasks do
 
     with :ok <- shared(caller) do
       case GenAgentServer.task_get(id, server: Runtime.server()) do
-        {:ok, task} -> {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
+        {:ok, task} -> {:ok, %{"task" => to_data(task, meta(id))}}
         error -> error(error)
       end
     end
@@ -304,7 +305,7 @@ defmodule Fio.Tasks do
       case GenAgentServer.task_update(id, opts) do
         {:ok, task} ->
           changed(task, "task_reported", "task #{id} reported #{task["state"]}")
-          {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
+          {:ok, %{"task" => to_data(task, meta(id))}}
 
         error ->
           error(error)
@@ -390,7 +391,7 @@ defmodule Fio.Tasks do
     case GenAgentServer.task_stop(id, reason: args["reason"], server: Runtime.server()) do
       {:ok, task} ->
         changed(task, "task_stopped", "#{who(caller)} stopped task #{id}")
-        {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
+        {:ok, %{"task" => to_data(task, meta(id))}}
 
       error ->
         error(error)
@@ -424,7 +425,7 @@ defmodule Fio.Tasks do
     case GenAgentServer.task_close(id, outcome, note: args["note"], server: Runtime.server()) do
       {:ok, task} ->
         changed(task, "task_closed", "#{who(caller)} closed task #{id} as #{outcome}")
-        {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
+        {:ok, %{"task" => to_data(task, meta(id))}}
 
       error ->
         error(error)
@@ -519,30 +520,48 @@ defmodule Fio.Tasks do
       "\n\n[fio: report on this task with the tasks_update tool (task_update also works), " <>
         "giving task_id and report_key \"#{key}\".]"
 
-  # A repeat of an idempotent start keeps the first record.
-  defp record(task_id, caller, key) do
+  # Written before the start, so a worker that reports during its first
+  # turn already finds it. A repeat of an idempotent start keeps the first.
+  defp pending(key, caller) do
     meta = %Meta{
-      task_id: task_id,
-      started_by: who(caller),
       report_key_hash: hash(key),
+      started_by: who(caller),
       inserted_at: DateTime.utc_now()
     }
 
-    Repo.insert!(meta, on_conflict: :nothing, conflict_target: :task_id)
-    Repo.get!(Meta, task_id)
+    Repo.insert!(meta, on_conflict: :nothing, conflict_target: :report_key_hash)
+    meta.report_key_hash
   end
+
+  # Fills in the task id, unless the worker's first report already did.
+  defp bind(hash, task_id) do
+    import Ecto.Query, only: [from: 2]
+
+    from(m in Meta, where: m.report_key_hash == ^hash and is_nil(m.task_id))
+    |> Repo.update_all(set: [task_id: task_id])
+
+    Repo.get!(Meta, hash)
+  end
+
+  defp meta(task_id), do: Repo.get_by(Meta, task_id: task_id)
 
   defp may_report(_id, _key, %{"access" => "admin"}), do: :ok
 
+  # The key is looked up by its hash, so only its holder finds the row. A
+  # row whose task id is not filled in yet belongs to a start still in
+  # progress: its worker's report binds it.
   defp may_report(id, key, _caller) when is_binary(key) do
-    case Repo.get(Meta, id) do
-      %Meta{report_key_hash: stored} ->
-        if Plug.Crypto.secure_compare(stored, hash(key)),
+    case Repo.get(Meta, hash(key)) do
+      %Meta{task_id: ^id} ->
+        :ok
+
+      %Meta{task_id: nil} = meta ->
+        if bind(meta.report_key_hash, id).task_id == id,
           do: :ok,
           else: {:error, :forbidden, "report_key does not match task #{id}"}
 
-      nil ->
-        {:error, :not_found, "task #{id} not found"}
+      _ ->
+        {:error, :forbidden, "report_key does not match task #{id}"}
     end
   end
 
