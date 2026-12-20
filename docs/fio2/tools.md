@@ -30,6 +30,14 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
+| [`owners_ask`](#owners_ask) | admin | Send a prompt to an owner and get its job back. The owner's agent starts on first use. tags are recorded with the ask, such as asked_by:<owner id> when relaying an ask from another owner. |
+| [`owners_create`](#owners_create) | admin | Register an owner: a long-running agent for one subject (a repository, a set of repositories or a topic). Its agent starts on the first owners_ask. |
+| [`owners_get`](#owners_get) | admin, scoped | One owner, with its recent asks (newest first). |
+| [`owners_list`](#owners_list) | admin, scoped | Owners on this node, by name. Retired owners only with include_retired. |
+| [`owners_pause`](#owners_pause) | admin | Pause an owner: asks are refused until owners_resume. Its agent keeps its session. |
+| [`owners_resume`](#owners_resume) | admin | Resume a paused owner. |
+| [`owners_retire`](#owners_retire) | admin | Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept. |
+| [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes. |
 | [`system_doctor`](#system_doctor) | admin, scoped | Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on. |
 
 ## Facility `nodes`
@@ -1360,6 +1368,940 @@ Output:
   },
   "required": [
     "ok"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `owners`
+
+The registry of owners: subject, kind, checkouts, persona, state.
+
+Error codes: `not_found`, `conflict`, `invalid_options`, `limit_reached`, `not_delivered`, `unavailable`, `invalid_input`, `forbidden`, `internal`
+
+### owners_create
+
+Register an owner: a long-running agent for one subject (a repository, a set of repositories or a topic). Its agent starts on the first owners_ask.
+
+- Access: admin
+- Calls: `Fio.Owners.create/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "checkouts": {
+      "description": "Paths of the owner's working copies on this node.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "repo",
+        "project",
+        "topic"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona the owner's agent runs.",
+      "type": "string"
+    },
+    "subject": {
+      "description": "What it owns, such as joshrotenberg/fio or cars.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "kind",
+    "subject",
+    "persona"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_get
+
+One owner, with its recent asks (newest first).
+
+- Access: admin, scoped
+- Calls: `Fio.Owners.get/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "asks": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "started_by": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "owner",
+          "tags",
+          "started_by",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner",
+    "asks"
+  ],
+  "type": "object"
+}
+```
+
+### owners_list
+
+Owners on this node, by name. Retired owners only with include_retired.
+
+- Access: admin, scoped
+- Calls: `Fio.Owners.list/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "include_retired": {
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "repo",
+        "project",
+        "topic"
+      ],
+      "type": "string"
+    },
+    "subject": {
+      "description": "Only owners of this subject.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owners": {
+      "items": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "checkouts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "repo",
+              "project",
+              "topic"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "persona": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "retired"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "subject",
+          "checkouts",
+          "persona",
+          "agent",
+          "state",
+          "node"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "owners"
+  ],
+  "type": "object"
+}
+```
+
+### owners_update
+
+Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes.
+
+- Access: admin
+- Calls: `Fio.Owners.update/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "checkouts": {
+      "description": "Paths of the owner's working copies on this node.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "repo",
+        "project",
+        "topic"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    },
+    "persona": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_pause
+
+Pause an owner: asks are refused until owners_resume. Its agent keeps its session.
+
+- Access: admin
+- Calls: `Fio.Owners.pause/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_resume
+
+Resume a paused owner.
+
+- Access: admin
+- Calls: `Fio.Owners.resume/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_retire
+
+Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept.
+
+- Access: admin
+- Calls: `Fio.Owners.retire/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_ask
+
+Send a prompt to an owner and get its job back. The owner's agent starts on first use. tags are recorded with the ask, such as asked_by:<owner id> when relaying an ask from another owner.
+
+- Access: admin
+- Calls: `Fio.Owners.ask/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "idempotency_key": {
+      "description": "A repeat with the same key returns the first job.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "wait_seconds": {
+      "description": "Wait up to this long for the job to settle (default 0).",
+      "maximum": 600,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "prompt"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ask": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "started_by": {
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job_id",
+        "owner",
+        "tags",
+        "started_by",
+        "at"
+      ],
+      "type": "object"
+    },
+    "job": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner",
+    "ask",
+    "job"
   ],
   "type": "object"
 }

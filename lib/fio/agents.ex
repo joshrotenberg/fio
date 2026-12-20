@@ -49,6 +49,7 @@ defmodule Fio.Agents do
   @read [:admin, :scoped]
   # fio's labels on agents.
   @kind_label "fio.kind"
+  @owner_label "fio.owner"
   @no_meta %{"kind" => nil, "parent" => nil}
   @parent_label "fio.parent"
   @done %{"type" => "boolean", "description" => "True once the job is settled."}
@@ -521,7 +522,7 @@ defmodule Fio.Agents do
           persona: args["persona"],
           backend: args["backend"],
           options: args["options"] || %{},
-          labels: labels(kind, parent),
+          labels: kind |> labels(parent) |> owner_label(args),
           server: Runtime.server()
         ] ++
           if(Map.has_key?(args, "runner_access"),
@@ -1215,6 +1216,17 @@ defmodule Fio.Agents do
 
   defp labels(kind, nil), do: %{@kind_label => kind}
   defp labels(kind, parent), do: %{@kind_label => kind, @parent_label => parent}
+
+  # Set only by `Fio.Owners`, with an atom key no MCP argument can carry: the
+  # mark that the owner holds this agent.
+  defp owner_label(labels, %{owner: owner}) when is_binary(owner),
+    do: Map.put(labels, @owner_label, owner)
+
+  defp owner_label(labels, _args), do: labels
+
+  @doc "The owner that holds an agent (its `fio.owner` label), from an agent map."
+  @spec owner_of(map()) :: String.t() | nil
+  def owner_of(agent), do: get_in(agent, ["labels", @owner_label])
 
   # ------------------------------------------------------------- errors
 

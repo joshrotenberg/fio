@@ -1,0 +1,658 @@
+defmodule Fio.Owners do
+  @moduledoc """
+  The Owners facility: the registry of owners. See "Owners" in
+  `docs/fio2/design.md`.
+
+  Record: Owner `{id, name, kind: repo | project | topic, subject, checkouts,
+  persona, agent, state, node}`.
+
+  An owner is a long-running agent responsible for one subject: a
+  repository, a set of repositories, or a topic. Nothing assumes one owner
+  per repository or one repository per owner. Its agent is the named
+  gen_agent_server agent `owner-<name>` (kind `owner`, parent `leader`),
+  started through `Fio.Agents` on the first `owners_ask` and resumed by
+  gen_agent_server after a restart.
+
+  Every ask is recorded with who made the call and its tags (such as
+  `asked_by:<owner id>` when the leader relays an ask from another owner).
+  Every write appends to Activity and is broadcast on `Fio.PubSub` (topic
+  `owners`) as `{:owners, change}`.
+
+  Owners do not have their own principal yet (design.md, Owners: deferred):
+  a caller's identity comes from the leader's call, never from the token.
+  """
+
+  use Fio.Facility,
+    name: "owners",
+    description: "The registry of owners: subject, kind, checkouts, persona, state.",
+    errors: [
+      :not_found,
+      :conflict,
+      :invalid_options,
+      :limit_reached,
+      :not_delivered,
+      :unavailable
+    ]
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Fio.Owners.{Ask, Owner}
+  alias Fio.Repo
+
+  @admin [:admin]
+  @read [:admin, :scoped]
+  @max_tags 16
+
+  @name %{
+    "type" => "string",
+    "description" => "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters."
+  }
+  @kind %{"type" => "string", "enum" => Owner.kinds()}
+  @checkouts %{
+    "type" => "array",
+    "items" => %{"type" => "string"},
+    "description" => "Paths of the owner's working copies on this node."
+  }
+  @owner %{
+    "type" => "object",
+    "properties" => %{
+      "id" => %{"type" => "string"},
+      "name" => %{"type" => "string"},
+      "kind" => @kind,
+      "subject" => %{"type" => "string"},
+      "checkouts" => %{"type" => "array", "items" => %{"type" => "string"}},
+      "persona" => %{"type" => "string"},
+      "agent" => %{"type" => "string"},
+      "state" => %{"type" => "string", "enum" => ~w(active paused retired)},
+      "node" => %{"type" => "string"}
+    },
+    "required" => ~w(id name kind subject checkouts persona agent state node)
+  }
+  @owner_payload %{
+    "type" => "object",
+    "properties" => %{"owner" => @owner},
+    "required" => ["owner"]
+  }
+  @ask %{
+    "type" => "object",
+    "properties" => %{
+      "job_id" => %{"type" => "string"},
+      "owner" => %{"type" => "string"},
+      "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
+      "started_by" => %{"type" => "string"},
+      "at" => %{"type" => "string"}
+    },
+    "required" => ~w(job_id owner tags started_by at)
+  }
+
+  @doc "The PubSub topic owner changes are broadcast on."
+  @spec topic() :: String.t()
+  def topic, do: "owners"
+
+  @doc "Subscribes the calling process to `{:owners, change}` messages."
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Fio.PubSub, topic())
+
+  tool(:create,
+    description:
+      "Register an owner: a long-running agent for one subject (a repository, a set of " <>
+        "repositories or a topic). Its agent starts on the first owners_ask.",
+    access: @admin,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "name" => @name,
+        "kind" => @kind,
+        "subject" => %{
+          "type" => "string",
+          "description" => "What it owns, such as joshrotenberg/fio or cars."
+        },
+        "checkouts" => @checkouts,
+        "persona" => %{"type" => "string", "description" => "Persona the owner's agent runs."}
+      },
+      "required" => ["name", "kind", "subject", "persona"]
+    },
+    output: @owner_payload
+  )
+
+  @doc "Registers an owner."
+  @spec create(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def create(args, caller) do
+    changeset = Owner.create_changeset(args)
+
+    if changeset.valid?,
+      do: locked(args["name"], fn -> do_create(changeset, args, caller) end),
+      else: {:error, :invalid_input, describe(changeset)}
+  end
+
+  defp do_create(changeset, args, caller) do
+    agent = Ecto.Changeset.get_field(changeset, :agent)
+
+    cond do
+      Repo.get(Owner, args["name"]) ->
+        {:error, :conflict, "owner #{args["name"]} already exists"}
+
+      agent_exists?(agent, caller) ->
+        {:error, :conflict, "an agent named #{agent} already exists; choose another owner name"}
+
+      persona_missing?(args["persona"], caller) ->
+        {:error, :invalid_input, "persona #{inspect(args["persona"])} not found"}
+
+      true ->
+        owner = Repo.insert!(changeset)
+
+        changed(
+          owner,
+          "owner_created",
+          "owner #{owner.name} created for #{owner.subject}",
+          caller
+        )
+
+        {:ok, %{"owner" => Owner.to_data(owner)}}
+    end
+  end
+
+  tool(:get,
+    description: "One owner, with its recent asks (newest first).",
+    access: @read,
+    annotations: %{"readOnlyHint" => true},
+    input: %{
+      "type" => "object",
+      "properties" => %{"name" => @name},
+      "required" => ["name"]
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "owner" => @owner,
+        "asks" => %{"type" => "array", "items" => @ask}
+      },
+      "required" => ["owner", "asks"]
+    }
+  )
+
+  @doc "One owner and its recent asks."
+  @spec get(map()) :: Fio.Facility.result()
+  def get(%{"name" => name}) do
+    with {:ok, owner} <- fetch(name) do
+      asks =
+        from(a in Ask, where: a.owner == ^owner.name, order_by: [desc: a.inserted_at], limit: 10)
+        |> Repo.all()
+        |> Enum.map(&Ask.to_data/1)
+
+      {:ok, %{"owner" => Owner.to_data(owner), "asks" => asks}}
+    end
+  end
+
+  tool(:list,
+    description: "Owners on this node, by name. Retired owners only with include_retired.",
+    access: @read,
+    annotations: %{"readOnlyHint" => true},
+    input: %{
+      "kind" => @kind,
+      "subject" => %{"type" => "string", "description" => "Only owners of this subject."},
+      "include_retired" => %{"type" => "boolean"}
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{"owners" => %{"type" => "array", "items" => @owner}},
+      "required" => ["owners"]
+    }
+  )
+
+  @doc "Owners on this node."
+  @spec list(map()) :: Fio.Facility.result()
+  def list(args) do
+    owners =
+      from(o in Owner, order_by: o.name)
+      |> Repo.all()
+      |> Enum.filter(fn o ->
+        (args["include_retired"] == true or o.state != "retired") and
+          (is_nil(args["kind"]) or o.kind == args["kind"]) and
+          (is_nil(args["subject"]) or o.subject == args["subject"])
+      end)
+      |> Enum.map(&Owner.to_data/1)
+
+    {:ok, %{"owners" => owners}}
+  end
+
+  tool(:update,
+    description:
+      "Change an owner's kind, subject, checkouts or persona. A persona change restarts a " <>
+        "running agent with it; the conversation is kept unless the backend changes.",
+    access: @admin,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "name" => @name,
+        "kind" => @kind,
+        "subject" => %{"type" => "string"},
+        "checkouts" => @checkouts,
+        "persona" => %{"type" => "string"}
+      },
+      "required" => ["name"]
+    },
+    output: @owner_payload
+  )
+
+  @doc "Updates an owner."
+  @spec update(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def update(%{"name" => name} = args, caller) do
+    with {:ok, owner} <- fetch(name) do
+      locked(owner.name, fn -> do_update(owner.name, args, caller) end)
+    end
+  end
+
+  defp do_update(name, args, caller) do
+    with {:ok, owner} <- fetch(name),
+         :ok <- not_retired(owner),
+         changeset = Owner.update_changeset(owner, args),
+         :ok <- valid(changeset),
+         :ok <- persona_exists(changeset, caller),
+         :ok <- update_agent(owner, changeset, caller) do
+      owner = Repo.update!(changeset)
+      changed(owner, "owner_updated", "owner #{name} updated", caller)
+      {:ok, %{"owner" => Owner.to_data(owner)}}
+    end
+  end
+
+  tool(:pause,
+    description:
+      "Pause an owner: asks are refused until owners_resume. Its agent keeps its session.",
+    access: @admin,
+    input: %{"type" => "object", "properties" => %{"name" => @name}, "required" => ["name"]},
+    output: @owner_payload
+  )
+
+  @doc "Pauses an owner."
+  @spec pause(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def pause(%{"name" => name}, caller), do: set_state(name, "paused", ["active"], caller)
+
+  tool(:resume,
+    description: "Resume a paused owner.",
+    access: @admin,
+    input: %{"type" => "object", "properties" => %{"name" => @name}, "required" => ["name"]},
+    output: @owner_payload
+  )
+
+  @doc "Resumes a paused owner."
+  @spec resume(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def resume(%{"name" => name}, caller), do: set_state(name, "active", ["paused"], caller)
+
+  tool(:retire,
+    description:
+      "Retire an owner: its agent is stopped and asks are refused. The record and its asks " <>
+        "are kept.",
+    access: @admin,
+    input: %{"type" => "object", "properties" => %{"name" => @name}, "required" => ["name"]},
+    output: @owner_payload
+  )
+
+  @doc "Retires an owner and stops its agent."
+  @spec retire(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def retire(%{"name" => name}, caller) do
+    with {:ok, owner} <- fetch(name) do
+      locked(owner.name, fn -> do_retire(owner.name, caller) end)
+    end
+  end
+
+  defp do_retire(name, caller) do
+    with {:ok, owner} <- fetch(name),
+         :ok <- not_retired(owner),
+         :ok <- stop_agent(owner, caller) do
+      put_state(owner, "retired", ["active", "paused"], caller)
+    end
+  end
+
+  tool(:ask,
+    description:
+      "Send a prompt to an owner and get its job back. The owner's agent starts on first use. " <>
+        "tags are recorded with the ask, such as asked_by:<owner id> when relaying an ask " <>
+        "from another owner.",
+    access: @admin,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "name" => @name,
+        "prompt" => %{"type" => "string"},
+        "tags" => %{
+          "type" => "array",
+          "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 256},
+          "maxItems" => @max_tags
+        },
+        "wait_seconds" => %{
+          "type" => "integer",
+          "minimum" => 0,
+          "maximum" => 600,
+          "description" => "Wait up to this long for the job to settle (default 0)."
+        },
+        "idempotency_key" => %{
+          "type" => "string",
+          "description" => "A repeat with the same key returns the first job."
+        }
+      },
+      "required" => ["name", "prompt"]
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "owner" => @owner,
+        "ask" => @ask,
+        "job" => %{"type" => "object"}
+      },
+      "required" => ["owner", "ask", "job"]
+    }
+  )
+
+  @doc "Sends a prompt to an owner's agent, starting it if needed."
+  @spec ask(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def ask(%{"name" => name, "prompt" => prompt} = args, caller) do
+    tags = Map.get(args, "tags", [])
+
+    with {:ok, owner} <- fetch(name),
+         {:ok, owner, ask, job} <-
+           locked(owner.name, fn -> start_ask(owner.name, prompt, tags, args, caller) end) do
+      job = wait(job, args["wait_seconds"] || 0, caller)
+      {:ok, %{"owner" => Owner.to_data(owner), "ask" => Ask.to_data(ask), "job" => job}}
+    end
+  end
+
+  # Under the owner's lock, so a retire or pause cannot slip between the state
+  # check and the submit. The ask is recorded before any wait, so a caller
+  # that gives up still leaves it and its tags behind.
+  defp start_ask(name, prompt, tags, args, caller) do
+    with {:ok, owner} <- fetch(name),
+         :ok <- askable(owner),
+         :ok <- ensure_agent(owner, caller),
+         {:ok, %{"job" => job}} <- submit(owner, prompt, tags, args, caller),
+         {:ok, ask, new?} <- record_ask(owner, job["id"], tags, caller) do
+      if new?, do: asked(owner, ask)
+      {:ok, owner, ask, job}
+    end
+  end
+
+  defp asked(owner, ask) do
+    Fio.Activity.append(%{
+      "facility" => "owners",
+      "kind" => "owner_asked",
+      "subject" => Fio.Node.id("owner", owner.name),
+      "ref" => ask.job_id,
+      "summary" => ask_summary(owner.name, ask)
+    })
+
+    broadcast(%{"kind" => "owner_asked", "owner" => owner.name, "job_id" => ask.job_id})
+  end
+
+  defp wait(job, 0, _caller), do: job
+
+  defp wait(job, seconds, caller) do
+    case Fio.Agents.job_wait(%{"job_id" => job["id"], "wait_seconds" => seconds}, caller) do
+      {:ok, %{"job" => waited}} -> waited
+      _ -> job
+    end
+  end
+
+  # One owner's writes run one at a time on this node.
+  defp locked(name, fun), do: :global.trans({{__MODULE__, name}, self()}, fun, [node()])
+
+  defp persona_missing?(persona, caller),
+    do: match?({:error, :not_found, _}, Fio.Agents.persona_get(%{"persona" => persona}, caller))
+
+  defp fetch(name_or_id) when is_binary(name_or_id) do
+    name = short_name(name_or_id)
+
+    case Repo.get(Owner, name) do
+      nil -> {:error, :not_found, "owner #{inspect(name)} not found"}
+      owner -> {:ok, owner}
+    end
+  end
+
+  # An owner id homed on this node names the same owner as its name.
+  defp short_name(name_or_id) do
+    node = Fio.Node.name()
+
+    case Fio.Node.parse_id(name_or_id) do
+      {:ok, %{"node" => ^node, "kind" => "owner", "local" => name}} -> name
+      _ -> name_or_id
+    end
+  end
+
+  defp agent_exists?(agent, caller),
+    do: match?({:ok, _}, Fio.Agents.agent_get(%{"agent" => agent}, caller))
+
+  defp persona_exists(changeset, caller) do
+    case Ecto.Changeset.fetch_change(changeset, :persona) do
+      {:ok, persona} ->
+        if persona_missing?(persona, caller),
+          do: {:error, :invalid_input, "persona #{inspect(persona)} not found"},
+          else: :ok
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp valid(%{valid?: true}), do: :ok
+  defp valid(changeset), do: {:error, :invalid_input, describe(changeset)}
+
+  defp not_retired(%Owner{state: "retired", name: name}),
+    do: {:error, :conflict, "owner #{name} is retired"}
+
+  defp not_retired(_owner), do: :ok
+
+  defp askable(%Owner{state: "active"}), do: :ok
+
+  defp askable(%Owner{state: state, name: name}),
+    do: {:error, :conflict, "owner #{name} is #{state}; asks are refused"}
+
+  defp set_state(name, state, from, caller) do
+    with {:ok, owner} <- fetch(name) do
+      locked(owner.name, fn -> refetch_put_state(owner.name, state, from, caller) end)
+    end
+  end
+
+  defp refetch_put_state(name, state, from, caller) do
+    with {:ok, owner} <- fetch(name), do: put_state(owner, state, from, caller)
+  end
+
+  defp put_state(owner, state, from, caller) do
+    if owner.state in from do
+      owner = owner |> Owner.state_changeset(state) |> Repo.update!()
+      changed(owner, "owner_" <> verb(state), "owner #{owner.name} #{verb(state)}", caller)
+      {:ok, %{"owner" => Owner.to_data(owner)}}
+    else
+      {:error, :conflict, "owner #{owner.name} is #{owner.state}"}
+    end
+  end
+
+  defp verb("active"), do: "resumed"
+  defp verb(state), do: state
+
+  # The owner's named agent: started on first use; gen_agent_server keeps it
+  # across restarts, so later asks find it running.
+  defp ensure_agent(owner, caller) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, caller) do
+      {:ok, %{"agent" => agent}} ->
+        held(owner, agent)
+
+      {:error, :not_found, _} ->
+        start = %{
+          :owner => owner.name,
+          "agent" => owner.agent,
+          "persona" => owner.persona,
+          "kind" => "owner",
+          "parent" => "leader"
+        }
+
+        case Fio.Agents.agent_start(start, caller) do
+          {:ok, _} -> :ok
+          error -> error
+        end
+
+      error ->
+        error
+    end
+  end
+
+  # The agent carries the owner's mark only if this owner started it; an
+  # agent of the same name started any other way is never adopted.
+  defp held(owner, agent) do
+    if Fio.Agents.owner_of(agent) == owner.name,
+      do: :ok,
+      else:
+        {:error, :conflict,
+         "agent #{owner.agent} exists but was not started by owner #{owner.name}"}
+  end
+
+  # The tags are part of the idempotency key, so a repeat with other tags is
+  # a new ask, not a replay that drops them.
+  defp submit(owner, prompt, tags, args, caller) do
+    submit =
+      %{"agent" => owner.agent, "prompt" => prompt, "wait_seconds" => 0}
+      |> then(fn s ->
+        case args["idempotency_key"] do
+          nil -> s
+          key -> Map.put(s, "idempotency_key", ask_key(owner, key, tags))
+        end
+      end)
+
+    Fio.Agents.submit(submit, caller)
+  end
+
+  defp ask_key(owner, key, tags) do
+    digest = :crypto.hash(:sha256, Enum.join(tags, "\n")) |> Base.encode16(case: :lower)
+    "owners_ask:#{owner.name}:#{binary_part(digest, 0, 16)}:#{key}"
+  end
+
+  defp update_agent(owner, changeset, caller) do
+    case Ecto.Changeset.fetch_change(changeset, :persona) do
+      {:ok, persona} ->
+        update_persona(owner, persona, caller)
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp update_persona(owner, persona, caller) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, caller) do
+      {:ok, %{"agent" => agent}} ->
+        with :ok <- held(owner, agent), do: set_persona(owner, persona, caller)
+
+      # Not started yet: the persona is used when it starts.
+      {:error, :not_found, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  defp set_persona(owner, persona, caller) do
+    case Fio.Agents.agent_update(%{"agent" => owner.agent, "persona" => persona}, caller) do
+      {:ok, %{"warning" => warning}} when is_binary(warning) ->
+        {:error, :unavailable, "agent #{owner.agent} updated but not saved: #{warning}"}
+
+      {:ok, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # Only an agent this owner started is stopped. A stop whose state could
+  # not be saved would come back after a restart, so it does not retire.
+  defp stop_agent(owner, caller) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, caller) do
+      {:ok, %{"agent" => agent}} ->
+        if Fio.Agents.owner_of(agent) == owner.name,
+          do: do_stop(owner, caller),
+          else: :ok
+
+      {:error, :not_found, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  defp do_stop(owner, caller) do
+    case Fio.Agents.agent_stop(%{"agent" => owner.agent}, caller) do
+      {:ok, %{"warning" => warning}} when is_binary(warning) ->
+        {:error, :unavailable, "agent #{owner.agent} stopped but not saved: #{warning}"}
+
+      {:ok, _} ->
+        :ok
+
+      {:error, :not_found, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # A repeat with the same idempotency key returns the same job: the first
+  # record stays, and only a new record is announced.
+  defp record_ask(owner, job_id, tags, caller) do
+    ask = %Ask{
+      job_id: job_id,
+      owner: owner.name,
+      tags: tags,
+      started_by: who(caller),
+      inserted_at: DateTime.utc_now()
+    }
+
+    case Repo.insert(ask, on_conflict: :nothing, conflict_target: :job_id) do
+      {:ok, _} -> existing_or_new(job_id, ask)
+      {:error, _} -> {:ok, Repo.get!(Ask, job_id), false}
+    end
+  end
+
+  # SQLite reports an ignored insert as success with no way to tell; read
+  # the row back and compare.
+  defp existing_or_new(job_id, ask) do
+    stored = Repo.get!(Ask, job_id)
+    {:ok, stored, stored.inserted_at == ask.inserted_at and stored.started_by == ask.started_by}
+  end
+
+  defp who(%{"principal" => p}) when is_binary(p) and p != "", do: p
+  defp who(%{"access" => access}), do: access
+  defp who(_caller), do: "unknown"
+
+  # asked_by tags first and each tag shortened, so clipping never drops who
+  # asked.
+  defp ask_summary(name, ask) do
+    {asked_by, rest} = Enum.split_with(ask.tags, &String.starts_with?(&1, "asked_by:"))
+    tags = Enum.map(asked_by ++ rest, &String.slice(&1, 0, 80))
+    tags = if tags == [], do: "", else: " (" <> Enum.join(tags, ", ") <> ")"
+    clip("#{ask.started_by} asked owner #{name}: job #{ask.job_id}#{tags}")
+  end
+
+  # Activity keeps summaries to 500 characters.
+  defp clip(text) when byte_size(text) <= 500, do: text
+  defp clip(text), do: String.slice(text, 0, 497) <> "..."
+
+  defp changed(owner, kind, summary, _caller) do
+    Fio.Activity.append(%{
+      "facility" => "owners",
+      "kind" => kind,
+      "subject" => Fio.Node.id("owner", owner.name),
+      "summary" => clip(summary)
+    })
+
+    broadcast(%{"kind" => kind, "owner" => owner.name})
+  end
+
+  defp broadcast(change), do: Phoenix.PubSub.broadcast(Fio.PubSub, topic(), {:owners, change})
+
+  defp describe(changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Enum.reduce(opts, msg, fn {k, v}, acc -> String.replace(acc, "%{#{k}}", to_string(v)) end)
+    end)
+    |> Enum.map_join("; ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
+  end
+end

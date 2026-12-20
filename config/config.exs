@@ -11,7 +11,7 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.System],
+  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.Owners, Fio.System],
   generators: [timestamp_type: :utc_datetime]
 
 # The agent runner (gen_agent_server). Personas live here, not in code;
