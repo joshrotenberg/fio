@@ -65,7 +65,44 @@ defmodule Fio.Handovers do
     :ok
   end
 
-  @doc "Marks a note as given to the new session."
+  @doc """
+  The note the next prompt for the subject must carry, or nil. A note counts
+  as delivered only once the job whose prompt carried it completes: while
+  that job is queued or running nothing more carries it, and if it failed,
+  was cancelled or was lost the next prompt carries it again.
+  """
+  @spec to_carry(String.t(), String.t()) :: Handover.t() | nil
+  def to_carry(scope, subject) do
+    case undelivered(scope, subject) do
+      nil -> nil
+      %Handover{carried_by_job: nil} = h -> h
+      %Handover{carried_by_job: job} = h -> carried_status(h, job)
+    end
+  end
+
+  defp carried_status(h, job) do
+    case Fio.Agents.job_get(%{"job_id" => job}, %{"access" => "admin", "principal" => ""}) do
+      {:ok, %{"job" => %{"status" => "completed"}}} ->
+        delivered(h)
+        nil
+
+      {:ok, %{"job" => %{"status" => status}}} when status in ~w(queued running) ->
+        nil
+
+      _ ->
+        h
+    end
+  end
+
+  @doc "Records the job whose prompt carries the note."
+  def carried(%Handover{id: id}, job_id) do
+    from(h in Handover, where: h.id == ^id)
+    |> Repo.update_all(set: [carried_by_job: job_id])
+
+    :ok
+  end
+
+  @doc "Marks a note as delivered."
   def delivered(%Handover{id: id}) do
     from(h in Handover, where: h.id == ^id)
     |> Repo.update_all(set: [delivered_at: DateTime.utc_now()])

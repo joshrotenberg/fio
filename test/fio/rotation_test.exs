@@ -129,6 +129,52 @@ defmodule Fio.RotationTest do
     assert Enum.any?(events("owner_rotated"), &(&1 =~ "scoped rotated owner #{name}"))
   end
 
+  test "named principals cannot rotate, and only admins read the note back" do
+    name = create!()
+    ask!(name, "start")
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             rotate(name, %{}, access: {:principal, "owner-a"})
+
+    %{"ok" => true} = rotate(name, %{"note" => "secret plan"})
+
+    assert %{"handover" => %{"note" => nil, "epoch" => 2}} =
+             payload!(call_tool("owners_get", %{"name" => name}, access: :scoped))
+
+    assert %{"handover" => %{"note" => "secret plan"}} =
+             payload!(call_tool("owners_get", %{"name" => name}))
+  end
+
+  test "an agent of the owner's name that the owner did not start is not reset" do
+    name = create!()
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("agents_agent_start", %{
+          "agent" => "owner-" <> name,
+          "persona" => "claude-builder"
+        })
+      )
+
+    assert %{"error" => %{"code" => "conflict", "message" => message}} = rotate(name)
+    assert message =~ "not started by owner"
+
+    %{"owner" => %{"epoch" => 1}} = payload!(call_tool("owners_get", %{"name" => name}))
+  end
+
+  test "a note whose carrying job is cancelled is carried again" do
+    name = create!()
+    ask!(name, "start")
+    %{"ok" => true} = rotate(name, %{"note" => "carry me"})
+
+    slow = ask!(name, "slow:3000", 0)
+    {:ok, _} = Fio.Agents.job_cancel(%{"job_id" => slow["job"]["id"]}, @admin)
+    wait_until(fn -> job(slow["job"]["id"])["status"] in ~w(cancelled interrupted failed) end)
+
+    assert text(ask!(name, "again")) =~ "carry me"
+    assert text(ask!(name, "after")) =~ ~r/\Aafter \|/
+  end
+
   test "instruction rules at session_rotate open the rotated session" do
     rule = %{
       "name" => uniq("on-rotate"),
@@ -199,6 +245,24 @@ defmodule Fio.RotationTest do
       assert next =~ "history=0"
       assert settled(submit!(name, "four")["id"])["result"]["text"] =~ ~r/\Afour \| history=1/
       assert Enum.any?(events("agent_rotated"), &(&1 =~ "rotated agent #{name}"))
+    end
+
+    test "is refused for a task's worker" do
+      %{"ok" => true, "task" => task} =
+        payload!(
+          call_tool("tasks_start", %{
+            "title" => "t",
+            "prompt" => "x",
+            "persona" => "claude-builder"
+          })
+        )
+
+      on_exit(fn -> GenAgentServer.stop_agent(task["agent"], server: Runtime.server()) end)
+
+      assert %{"error" => %{"code" => "conflict", "message" => message}} =
+               payload!(call_tool("agents_rotate", %{"agent" => task["agent"], "note" => "n"}))
+
+      assert message =~ "task agent"
     end
 
     test "is refused while busy and for an owner's agent" do

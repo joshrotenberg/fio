@@ -734,11 +734,23 @@ defmodule Fio.Agents do
         {:error, :invalid_input, "a run agent is disposed of when it finishes; nothing to rotate"}
 
       agent ->
-        if owner_of(agent),
-          do:
-            {:error, :conflict,
-             "agent #{name} is held by owner #{owner_of(agent)}; use owners_rotate"},
-          else: do_rotate(name, note, caller)
+        rotatable_agent(agent, name, note, caller)
+    end
+  end
+
+  # Owners rotate through owners_rotate; a task's worker belongs to its task,
+  # whose follow-ups (tasks_message) would never see a note.
+  defp rotatable_agent(agent, name, note, caller) do
+    cond do
+      owner_of(agent) ->
+        {:error, :conflict,
+         "agent #{name} is held by owner #{owner_of(agent)}; use owners_rotate"}
+
+      agent["kind"] == "task" ->
+        {:error, :conflict, "agent #{name} is a #{agent["kind"]} agent; it is not rotated here"}
+
+      true ->
+        do_rotate(name, note, caller)
     end
   end
 
@@ -895,10 +907,13 @@ defmodule Fio.Agents do
         |> with_scope(caller)
 
       # The first prompt after agents_rotate opens with the brief and the note.
-      handover = Fio.Handovers.undelivered("agent", name)
+      handover = Fio.Handovers.to_carry("agent", name)
       prompt = if handover, do: rotated_opening(handover, prompt), else: prompt
       result = outcome(fn -> GenAgentServer.submit(name, prompt, opts) end)
-      if handover && match?({:ok, _}, result), do: Fio.Handovers.delivered(handover)
+
+      with {:ok, job_id} when not is_nil(handover) <- result,
+           do: Fio.Handovers.carried(handover, job_id)
+
       started(result, caller)
     end
 

@@ -12,6 +12,7 @@ defmodule Fio.Handovers.Handover do
     field :written_by, :string
     field :inserted_at, :utc_datetime_usec
     field :applied_at, :utc_datetime_usec
+    field :carried_by_job, :string
     field :delivered_at, :utc_datetime_usec
   end
 
@@ -26,6 +27,7 @@ defmodule Fio.Handovers.Handover do
       "written_by" => h.written_by,
       "at" => iso(h.inserted_at),
       "applied_at" => iso(h.applied_at),
+      "carried_by_job" => h.carried_by_job,
       "delivered_at" => iso(h.delivered_at)
     }
   end

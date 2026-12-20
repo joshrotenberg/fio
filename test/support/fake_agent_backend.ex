@@ -185,9 +185,10 @@ defmodule Fio.Test.FakeAgentBackend do
   defp opt(opts, key) when is_list(opts), do: Keyword.get(opts, key)
 
   defp reply(prompt, sid, history) do
-    case prompt do
-      "slow:" <> ms -> Process.sleep(String.to_integer(ms))
-      _ -> :ok
+    # The instruction may follow a brief or a handover note fio put first.
+    case Enum.find(String.split(prompt, "\n"), &String.starts_with?(&1, "slow:")) do
+      "slow:" <> ms -> Process.sleep(String.to_integer(String.trim(ms)))
+      nil -> :ok
     end
 
     text = "#{prompt} | history=#{length(history)} | first=#{List.first(history) || "-"}"

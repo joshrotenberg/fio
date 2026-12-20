@@ -100,7 +100,7 @@ defmodule Fio.Owners do
     "type" => ["object", "null"],
     "properties" => %{
       "epoch" => %{"type" => ["integer", "null"]},
-      "note" => %{"type" => "string"},
+      "note" => %{"type" => ["string", "null"], "description" => "Admins only."},
       "written_by" => %{"type" => "string"},
       "at" => %{"type" => "string"},
       "applied_at" => %{"type" => ["string", "null"]},
@@ -197,14 +197,18 @@ defmodule Fio.Owners do
 
   @doc "One owner and its recent asks."
   @spec get(map()) :: Fio.Facility.result()
-  def get(%{"name" => name}) do
+  def get(args, caller \\ @admin_caller)
+
+  def get(%{"name" => name}, caller) do
     with {:ok, owner} <- fetch(name) do
       asks =
         from(a in Ask, where: a.owner == ^owner.name, order_by: [desc: a.inserted_at], limit: 10)
         |> Repo.all()
         |> Enum.map(&Ask.to_data(&1, owner.epoch))
 
-      handover = Fio.Handovers.latest("owner", owner.name) |> Handover.to_data()
+      handover =
+        Fio.Handovers.latest("owner", owner.name) |> Handover.to_data() |> redact(caller)
+
       {:ok, %{"owner" => Owner.to_data(owner), "asks" => asks, "handover" => handover}}
     end
   end
@@ -368,7 +372,8 @@ defmodule Fio.Owners do
   @doc "Rotates an owner's session."
   @spec rotate(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def rotate(%{"name" => name, "note" => note} = args, caller) do
-    with {:ok, owner} <- fetch(name) do
+    with :ok <- shared_or_admin(caller),
+         {:ok, owner} <- fetch(name) do
       locked(owner.name, fn -> do_rotate(owner.name, note, args["force"] == true, caller) end)
     end
   end
@@ -377,12 +382,9 @@ defmodule Fio.Owners do
     with {:ok, owner} <- fetch(name),
          :ok <- not_retired(owner),
          in_flight = in_flight(owner, owner.epoch, caller),
-         :ok <- rotatable(owner, in_flight, force?) do
-      {:ok, owner} =
-        owner |> Ecto.Changeset.change(epoch: owner.epoch + 1) |> Repo.update()
-
-      Fio.Handovers.write("owner", owner.name, owner.epoch, note, who(caller))
-      rotated(owner, in_flight, caller)
+         :ok <- rotatable(owner, in_flight, force?),
+         :ok <- held_if_running(owner),
+         {:ok, owner} <- bump(owner, note, in_flight, caller) do
       _ = apply_rotation(owner, caller)
       handover = Fio.Handovers.latest("owner", owner.name)
 
@@ -394,6 +396,38 @@ defmodule Fio.Owners do
        }}
     end
   end
+
+  # The epoch, the note (which marks the reset as pending) and the Activity
+  # record land together or not at all.
+  defp bump(owner, note, in_flight, caller) do
+    Repo.transaction(fn ->
+      owner = owner |> Ecto.Changeset.change(epoch: owner.epoch + 1) |> Repo.update!()
+      Fio.Handovers.write("owner", owner.name, owner.epoch, note, who(caller))
+      rotated(owner, in_flight, caller)
+      owner
+    end)
+  end
+
+  # An agent of the owner's name that this owner did not start is never reset.
+  defp held_if_running(owner) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller) do
+      {:ok, %{"agent" => agent}} -> held(owner, agent)
+      _ -> :ok
+    end
+  end
+
+  # Owners share the scoped token; a named scoped principal has no owner
+  # scope yet (design.md, Owners: deferred), so it may not rotate anyone.
+  defp shared_or_admin(%{"access" => access, "principal" => p})
+       when access in ["scoped", "runner"] and is_binary(p) and p not in ["", access],
+       do: {:error, :forbidden, "named principals cannot rotate owners yet"}
+
+  defp shared_or_admin(_caller), do: :ok
+
+  # The note opens the owner's next session; only admins read it back.
+  defp redact(nil, _caller), do: nil
+  defp redact(handover, %{"access" => "admin"}), do: handover
+  defp redact(handover, _caller), do: Map.put(handover, "note", nil)
 
   defp rotatable(_owner, [], _force?), do: :ok
   defp rotatable(_owner, _in_flight, true), do: :ok
@@ -577,7 +611,7 @@ defmodule Fio.Owners do
          {:ok, started} <- ensure_agent(owner, caller),
          {:ok, prompt, handover} <- opening(started, owner, prompt),
          {:ok, %{"job" => job}} <- submit(owner, prompt, request, caller),
-         :ok <- if(handover, do: Fio.Handovers.delivered(handover), else: :ok),
+         :ok <- if(handover, do: Fio.Handovers.carried(handover, job["id"]), else: :ok),
          {:ok, ask, new?} <-
            record_ask(owner, job["id"], tags, request, prompt_hash(prompt0), caller) do
       if new?, do: asked(owner, ask)
@@ -590,14 +624,15 @@ defmodule Fio.Owners do
   # persona change or reset left without a session. One that a rotation
   # started also gets the rules at session_rotate and the handover note.
   defp opening(started, owner, prompt) do
-    handover = Fio.Handovers.undelivered("owner", owner.name)
+    handover = Fio.Handovers.to_carry("owner", owner.name)
 
     if started == :running and is_nil(handover) and has_session?(owner),
       do: {:ok, prompt, nil},
       else: opened(owner, handover, prompt)
   end
 
-  # The note counts as delivered only once the prompt carrying it is accepted.
+  # The note counts as delivered once the job carrying it completes
+  # (Fio.Handovers.to_carry/2).
   defp opened(owner, handover, prompt) do
     with {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner.name}) do
       brief = if handover, do: join(brief, Fio.Policy.rotation_text(owner.name)), else: brief

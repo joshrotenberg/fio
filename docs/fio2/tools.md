@@ -1584,7 +1584,7 @@ Output:
 One owner, with its recent asks (newest first) and its latest handover note.
 
 - Access: admin, scoped
-- Calls: `Fio.Owners.get/1`
+- Calls: `Fio.Owners.get/2`
 - Annotations: `{"readOnlyHint":true}`
 
 Input:
@@ -1675,7 +1675,11 @@ Output:
           ]
         },
         "note": {
-          "type": "string"
+          "description": "Admins only.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "written_by": {
           "type": "string"
@@ -2367,7 +2371,11 @@ Output:
           ]
         },
         "note": {
-          "type": "string"
+          "description": "Admins only.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "written_by": {
           "type": "string"

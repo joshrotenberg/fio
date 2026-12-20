@@ -20,6 +20,8 @@ defmodule Fio.Repo.Migrations.CreateHandoversAndEpochs do
       add :written_by, :string, null: false
       add :inserted_at, :utc_datetime_usec, null: false
       add :applied_at, :utc_datetime_usec
+      # The job whose prompt carried the note; delivered once it completes.
+      add :carried_by_job, :string
       add :delivered_at, :utc_datetime_usec
     end
 
