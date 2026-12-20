@@ -9,7 +9,7 @@ fio 1 (TypeScript) is parked unchanged on the `fio-1` branch.
 
 ## Quick start
 
-Toolchain: Elixir and Erlang/OTP as pinned in `.tool-versions`.
+Toolchain: Elixir and Erlang/OTP as pinned in `.tool-versions`. git 2.40 or later (fio commits task worktrees for workers that cannot, with `--attr-source`), and `sqlite3` for `scripts/fio`'s start check.
 
 As a release, the way the node runs day to day (builds when the sources
 changed, then starts in the foreground):

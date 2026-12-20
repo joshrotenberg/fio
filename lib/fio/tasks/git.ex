@@ -5,16 +5,16 @@ defmodule Fio.Tasks.Git do
   # secret to a hook or helper. No system config and no fsmonitor, which is a
   # command git would run.
   #
-  # `attr_head: true` reads .gitattributes from HEAD only, for commands in a
-  # worktree a worker edited: a worker-written .gitattributes could otherwise
-  # name a configured clean or process filter that git runs outside the
-  # worker's sandbox.
+  # `attr_source: commit` reads .gitattributes from that commit only, for
+  # commands in a worktree a worker edited: a worker-written .gitattributes
+  # could otherwise name a configured clean or process filter that git runs
+  # outside the worker's sandbox. Needs git 2.40 or later.
 
   @keep_env ~w(PATH HOME USER LOGNAME LANG LC_ALL TMPDIR)
 
   @spec run(Path.t(), [String.t()], keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def run(dir, args, opts \\ []) do
-    attr = if opts[:attr_head], do: ["--attr-source=HEAD"], else: []
+    attr = if opts[:attr_source], do: ["--attr-source=" <> opts[:attr_source]], else: []
 
     case System.find_executable("git") do
       nil ->

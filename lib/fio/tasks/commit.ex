@@ -5,9 +5,11 @@ defmodule Fio.Tasks.Commit do
   # fio commits its changes on a branch of the task's own when it reports
   # ready_for_review.
   #
-  # The worktree's files are the worker's, so git reads attributes from HEAD
-  # only (see Fio.Tasks.Git), and the steps for one worktree run one at a
-  # time. A failed commit unstages what it staged.
+  # The worktree's files are the worker's, and so is anything fio committed
+  # from them, so git reads attributes from the task's start commit only
+  # (see Fio.Tasks.Git), recorded as refs/fio/start/<task id> before fio's
+  # first commit. The steps for one worktree run one at a time. A failed
+  # commit unstages what it staged.
 
   alias Fio.Tasks.Git
 
@@ -21,9 +23,11 @@ defmodule Fio.Tasks.Commit do
 
   defp commit_locked(path, task) do
     {subject, type} = subject(task["title"], task["id"])
-    git = &Git.run(path, &1, attr_head: true)
+    plain = &Git.run(path, &1)
 
-    with :ok <- own_worktree(path, git),
+    with :ok <- own_worktree(path, plain),
+         {:ok, start} <- start_commit(plain, task["id"]),
+         git = &Git.run(path, &1, attr_source: start),
          {:ok, status} <- git.(["status", "--porcelain", "-uall"]),
          false <- String.trim(status) == "",
          {:ok, branch} <- branch(git, "#{type}/#{task["id"]}"),
@@ -42,6 +46,29 @@ defmodule Fio.Tasks.Commit do
       if real(String.trim(top)) == real(path),
         do: :ok,
         else: {:error, "#{path} is not the top of its own worktree"}
+    end
+  end
+
+  # The commit the worker started from. Before fio's first commit the
+  # worktree is still detached at it (a worker that cannot commit cannot
+  # move HEAD), so it is recorded then; later commits read the record.
+  defp start_commit(git, id) do
+    ref = "refs/fio/start/#{id}"
+
+    case git.(["rev-parse", "--verify", "--quiet", ref <> "^{commit}"]) do
+      {:ok, sha} ->
+        {:ok, String.trim(sha)}
+
+      {:error, _} ->
+        with {:error, _} <- git.(["symbolic-ref", "--quiet", "HEAD"]),
+             {:ok, sha} <- git.(["rev-parse", "--verify", "HEAD^{commit}"]),
+             sha = String.trim(sha),
+             {:ok, _} <- git.(["update-ref", ref, sha, ""]) do
+          {:ok, sha}
+        else
+          {:ok, _branch} -> {:error, "the worktree left its start commit and none is recorded"}
+          error -> error
+        end
     end
   end
 

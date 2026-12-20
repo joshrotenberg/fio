@@ -403,20 +403,48 @@ defmodule Fio.Tasks do
   # A worker whose persona cannot commit (Codex keeps .git read-only under
   # workspace_write) gets its worktree committed by fio when its report asks
   # for ready_for_review. Which personas: `config :fio, Fio.Tasks,
-  # commit_for:`. A failed commit puts the task back to working with the
-  # reason in its report, and the report call gets the error.
-  defp commit_for_worker("ready_for_review", %{"persona" => persona} = task, %Meta{} = meta) do
-    with true <- persona in commit_personas(),
-         owner when is_binary(owner) and owner != "leader" <- task["owner"],
+  # commit_for:`. The worktree to commit, or nil.
+  defp commit_target("ready_for_review", id) do
+    with {:ok, %{"persona" => persona, "owner" => owner} = task} <-
+           GenAgentServer.task_get(id, server: Runtime.server()),
+         true <- persona in commit_personas(),
+         true <- is_binary(owner) and owner != "leader",
+         %Meta{} = meta <- bound_meta(task),
          path = worktree_path(owner, meta.start_key_hash),
          true <- File.dir?(path) do
-      committed(task, Commit.commit(path, task))
+      path
     else
-      _ -> :ok
+      _ -> nil
     end
   end
 
-  defp commit_for_worker(_requested, _task, _meta), do: :ok
+  defp commit_target(_requested, _id), do: nil
+
+  # The report's other fields go first, which also checks the worker's key;
+  # then fio commits; ready_for_review is published only once the commit is
+  # in. A failed commit puts the task back to working (or needs_input) with
+  # the reason, and the report call gets the error.
+  defp commit_then_report(id, opts, path) do
+    first = Keyword.delete(opts, :state)
+
+    first =
+      if Keyword.has_key?(first, :report),
+        do: first,
+        else: Keyword.put(first, :report, "fio is committing the worker's changes")
+
+    with {:ok, task} <- task_update(id, first),
+         :ok <- committed(task, Commit.commit(path, task)),
+         {:ok, task} <- task_update(id, opts) do
+      reported(task)
+    end
+  end
+
+  defp task_update(id, opts) do
+    case GenAgentServer.task_update(id, opts) do
+      {:ok, task} -> {:ok, task}
+      error -> error(error)
+    end
+  end
 
   defp committed(task, {:ok, :nothing}) do
     append(
@@ -613,19 +641,16 @@ defmodule Fio.Tasks do
         ]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
-      case GenAgentServer.task_update(id, opts) do
-        {:ok, task} -> reported(task, args["state"])
-        error -> error(error)
-      end
+      report(id, opts, commit_target(args["state"], id))
     end
   end
 
-  defp reported(task, requested) do
-    changed(task, "task_reported", "task #{task["id"]} reported #{task["state"]}")
-    meta = bound_meta(task)
+  defp report(id, opts, nil), do: with({:ok, task} <- task_update(id, opts), do: reported(task))
+  defp report(id, opts, path), do: commit_then_report(id, opts, path)
 
-    with :ok <- commit_for_worker(requested, task, meta),
-         do: {:ok, %{"task" => to_data(task, meta)}}
+  defp reported(task) do
+    changed(task, "task_reported", "task #{task["id"]} reported #{task["state"]}")
+    {:ok, %{"task" => to_data(task, bound_meta(task))}}
   end
 
   @doc false

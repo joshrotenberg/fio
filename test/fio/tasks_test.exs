@@ -405,6 +405,28 @@ defmodule Fio.TasksTest do
     assert files =~ "a.md"
   end
 
+  test "a .gitattributes fio committed earlier does not name a filter for the next commit" do
+    repo = repo_with_commit!()
+    marker = Path.join(System.tmp_dir!(), uniq("filter-ran"))
+    on_exit(fn -> File.rm(marker) end)
+    git!(repo, ["config", "filter.evil.clean", "touch #{marker}; cat"])
+    {task, path} = codex_worktree!(repo)
+
+    # The first commit carries the worker's .gitattributes into HEAD.
+    File.write!(Path.join(path, ".gitattributes"), "* filter=evil\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+    refute File.exists?(marker)
+
+    File.write!(Path.join(path, "b.md"), "b\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+    refute File.exists?(marker)
+
+    {count, 0} =
+      System.cmd("git", ["-C", repo, "rev-list", "--count", "docs/" <> task["task_id"]])
+
+    assert String.trim(count) == "3"
+  end
+
   test "untracked files in new directories are committed" do
     repo = repo_with_commit!()
     {task, path} = codex_worktree!(repo)
@@ -463,6 +485,14 @@ defmodule Fio.TasksTest do
     assert got["last_report"] =~ "fio could not commit"
     {status, 0} = System.cmd("git", ["-C", path, "diff", "--cached", "--name-only"])
     assert status == ""
+
+    # ready_for_review was never published.
+    %{"events" => events} = payload!(call_tool("activity_tail", %{"facility" => "tasks"}))
+
+    refute Enum.any?(
+             events,
+             &(&1["summary"] =~ "#{task["task_id"]} reported ready_for_review")
+           )
   end
 
   test "a worker reports needs_input on its own task only, and a message resumes it" do
