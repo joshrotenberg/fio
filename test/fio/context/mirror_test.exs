@@ -341,6 +341,81 @@ defmodule Fio.Context.MirrorTest do
     {e, get!(e["id"])["mirror"]["path"]}
   end
 
+  test "an edit to an adopted file is not imported", %{josh: josh} do
+    {e, path} = mirrored!("Adopted then edited")
+    pull!(josh)
+    file = Path.join(josh, path)
+
+    File.write!(
+      file,
+      file
+      |> File.read!()
+      |> String.replace("status: proposed", "status: adopted")
+      |> String.replace("Adopted then edited\n", "Adopted then edited\n\nJosh's own wording.\n")
+    )
+
+    josh_commit!(josh, "docs(decisions): adopt and edit")
+    Mirror.sync()
+    got = get!(e["id"])
+    assert got["revision"] == 1
+    assert got["mirror"]["file_status"] == "adopted"
+    refute got["text"] =~ "Josh's own wording"
+  end
+
+  test "a decision file without a Decision heading fio can find is not rewritten", %{josh: josh} do
+    {e, path} = mirrored!("Heading renamed")
+    pull!(josh)
+    file = Path.join(josh, path)
+    File.write!(file, String.replace(File.read!(file), "## Decision\n", "## Decision ##\n"))
+    josh_commit!(josh, "docs(decisions): odd heading")
+    Mirror.sync()
+
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Heading renamed\n\nfio's edit"})
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "## Decision ##"
+    refute File.read!(file) =~ "fio's edit"
+    assert get!(e["id"])["mirror"]["error"] =~ "no Decision section"
+  end
+
+  test "a file a merge commit itself adds is not pushed", %{josh: josh} do
+    cfg = Mirror.config()
+    mirrored!("Merge scan")
+    sh!(cfg.path, ["checkout", "--quiet", "-b", "side"])
+    sh!(cfg.path, ["commit", "--quiet", "--allow-empty", "-m", "side"])
+    sh!(cfg.path, ["checkout", "--quiet", "main"])
+    sh!(cfg.path, ["merge", "--quiet", "--no-ff", "--no-commit", "side"])
+    File.write!(Path.join(cfg.path, "foreign.md"), "x")
+    sh!(cfg.path, ["add", "foreign.md"])
+    sh!(cfg.path, ["commit", "--quiet", "-m", "merge"])
+    head = String.trim(sh!(cfg.path, ["rev-parse", "HEAD"]))
+    Fio.Repo.update_all(Fio.Context.Mirror.Clone, set: [head: head])
+    # The rebase flattens the merge (and drops what it alone added); the
+    # range scan lists merge paths too (-m) in case one survives.
+    Mirror.sync()
+    pull!(josh)
+    refute File.exists?(Path.join(josh, "foreign.md"))
+  end
+
+  test "context_changes snapshots carry the mirror field" do
+    {e, _} = mirrored!("In the snapshot")
+    %{"snapshot" => snap} = payload!(call_tool("context_changes", %{}))
+    assert %{"mirror" => %{"state" => "pushed"}} = Enum.find(snap, &(&1["id"] == e["id"]))
+  end
+
+  test "a node topic with several path components is refused", %{fio: fio} do
+    Application.put_env(:fio, Mirror, path: fio, node_topic: "a/b")
+    assert %{error: "refused: node_topic must be one path component" <> _} = Mirror.sync()
+  end
+
+  test "a clone inside another checkout is refused", %{fio: fio} do
+    sub = Path.join(fio, "nested")
+    File.mkdir_p!(sub)
+    Application.put_env(:fio, Mirror, path: sub)
+    assert %{error: "refused: " <> why} = Mirror.sync()
+    assert why =~ "inside another checkout"
+  end
+
   test "an untracked file at a destination is not committed", %{fio: fio} do
     File.write!(Path.join(fio, "decisions/2026-12-20-untracked-target.md"), "someone's draft")
     path = "decisions/#{Date.to_iso8601(Date.utc_today())}-untracked-target.md"

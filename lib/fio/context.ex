@@ -222,7 +222,7 @@ defmodule Fio.Context do
   @spec changes(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def changes(args, caller) do
     with {:ok, who} <- identify(caller) do
-      Feed.read(args, &readable?(who, &1), fn -> query(%{"limit" => 1000}, who) end)
+      Feed.read(args, &readable?(who, &1), fn -> query(%{"limit" => 1000}, who) end, &present/1)
     end
   end
 
