@@ -11,9 +11,17 @@ defmodule FioWeb.Endpoint do
     same_site: "Lax"
   ]
 
+  # Sockets are served before any plug, so Fio.MCP.Gate never sees them:
+  # their Origin check uses the gate's allow lists instead.
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
-    longpoll: [connect_info: [session: @session_options]]
+    websocket: [
+      connect_info: [session: @session_options],
+      check_origin: {Fio.MCP.Gate, :socket_origin?, []}
+    ],
+    longpoll: [
+      connect_info: [session: @session_options],
+      check_origin: {Fio.MCP.Gate, :socket_origin?, []}
+    ]
 
   # Serve at "/" the static files from "priv/static" directory.
   #

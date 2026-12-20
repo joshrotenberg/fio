@@ -28,6 +28,12 @@ defmodule FioWeb.Shell do
 
   defp refresh(_message, socket), do: {:cont, socket}
 
+  # The owner's derived signal in the screens' status words.
+  defp status(%{"signal" => "approval"}), do: "needs_approval"
+  defp status(%{"signal" => "failing"}), do: "failing_check"
+  defp status(%{"signal" => signal}) when is_binary(signal), do: signal
+  defp status(owner), do: owner["state"]
+
   @doc "Re-reads the shell's data into `:shell_counts` and `:shell_owners`."
   @spec assign_shell(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def assign_shell(socket) do
@@ -36,7 +42,7 @@ defmodule FioWeb.Shell do
 
     assign(socket,
       shell_counts: if(items == [], do: %{}, else: %{needs_you: length(items)}),
-      shell_owners: Enum.map(owners, &%{name: &1["name"], status: &1["state"]})
+      shell_owners: Enum.map(owners, &%{name: &1["name"], status: status(&1)})
     )
   end
 end

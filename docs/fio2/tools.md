@@ -6157,6 +6157,9 @@ Input:
 {
   "properties": {
     "answer": {
+      "description": "At most 4096 bytes (checked by fio; maxLength counts characters).",
+      "maxLength": 4096,
+      "minLength": 1,
       "type": "string"
     },
     "id": {

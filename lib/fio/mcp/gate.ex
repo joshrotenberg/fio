@@ -2,7 +2,10 @@ defmodule Fio.MCP.Gate do
   @moduledoc """
   Serves `/mcp` from the Phoenix endpoint. Mount it before `Plug.Parsers`:
   snodo reads the body itself. Every other path (the screens) gets the same
-  Host check, step 1 below, and then passes through.
+  Host check, step 1 below, and an Origin check on every request, the first
+  GET included: an `Origin` header, when present, must name this node (the
+  host and port the request reached, or the endpoint's URL) or a configured
+  allowed origin. Then it passes through.
 
   Checks, in this order (ported from gen_agent_server's
   `GenAgentServer.MCP.RequestGate`):
@@ -46,7 +49,8 @@ defmodule Fio.MCP.Gate do
 
   defp host_ok?(conn, state) do
     with {:ok, conn} <- authority(conn),
-         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts) do
+         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
+         :ok <- screen_origin(conn, state.allowed_origins) do
       true
     else
       _ -> false
@@ -132,6 +136,82 @@ defmodule Fio.MCP.Gate do
 
   # Missing or repeated Host headers are ambiguous.
   def check_host(_other, _allowed), do: :forbidden
+
+  # The screens: no Origin, this node's own, or an allowed one.
+  defp screen_origin(conn, allowed) do
+    case get_req_header(conn, "origin") do
+      [] ->
+        :ok
+
+      [origin] ->
+        if own_origin?(origin, conn), do: :ok, else: check_origin([origin], allowed)
+
+      _repeated ->
+        :forbidden
+    end
+  end
+
+  defp own_origin?(origin, conn) do
+    [host] = get_req_header(conn, "host")
+
+    case well_formed_origin(origin) do
+      {:ok, origin, %URI{scheme: scheme, host: h, port: port}} ->
+        (scheme == Atom.to_string(conn.scheme) and same_authority?(host, h, port)) or
+          origin == endpoint_origin()
+
+      :error ->
+        false
+    end
+  end
+
+  # scheme://host[:port] and nothing else.
+  defp well_formed_origin(origin) do
+    origin = Fio.MCP.normalize_origin(origin)
+
+    case URI.parse(origin) do
+      %URI{scheme: s, host: h, userinfo: nil, path: nil, query: nil, fragment: nil} = uri
+      when s in ["http", "https"] and is_binary(h) and h != "" ->
+        {:ok, origin, uri}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp endpoint_origin, do: String.downcase(FioWeb.Endpoint.url())
+
+  @doc """
+  The Origin check for the screens' LiveView socket (websocket and
+  longpoll), which Phoenix serves before any plug: the origin must be well
+  formed and be the endpoint's own URL, an allowed origin, or name an
+  allowed Host with its scheme's port.
+  """
+  @spec socket_origin?(URI.t()) :: boolean()
+  def socket_origin?(%URI{} = uri) do
+    state = Fio.MCP.state()
+
+    case well_formed_origin(URI.to_string(uri)) do
+      {:ok, origin, %URI{scheme: scheme, host: h, port: port}} ->
+        origin == endpoint_origin() or origin in state.allowed_origins or
+          (scheme == "http" and Enum.any?(state.allowed_hosts, &same_authority?(&1, h, port)))
+
+      :error ->
+        false
+    end
+  end
+
+  # The Host header names the origin's host and port (a Host without a port
+  # means the scheme's default, which URI.parse fills in for the origin).
+  defp same_authority?(host_header, origin_host, origin_port) do
+    case parse_authority(String.trim(host_header)) do
+      {:ok, name, port} ->
+        same_host?(strip_brackets(name), origin_host) and
+          (port == origin_port or (is_nil(port) and origin_port in [80, 443]))
+
+      :error ->
+        false
+    end
+  end
 
   @doc false
   def check_origin([], _allowed), do: :ok

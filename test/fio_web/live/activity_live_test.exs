@@ -3,8 +3,6 @@ defmodule FioWeb.ActivityLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Fio.Fake.{Attention, Store}
-
   test "shows the tail and appends new events live", %{conn: conn} do
     {:ok, _} = Fio.Activity.append(%{facility: "test", kind: "note", summary: "before mount"})
 
@@ -18,11 +16,15 @@ defmodule FioWeb.ActivityLiveTest do
   end
 
   test "an Attention change keeps the page alive and updates the nav count", %{conn: conn} do
-    Store.reset()
-    on_exit(&Store.reset/0)
     {:ok, view, _html} = live(conn, ~p"/activity")
-    {:ok, _} = Attention.push(%{"from" => "x", "question" => "Q?", "options" => ["a"]})
-    assert has_element?(view, "#nav-needs_you [data-count]", "4")
+
+    {:ok, _} =
+      Fio.Attention.ask(%{"question" => "Q?", "options" => ["a"]}, %{
+        "access" => "admin",
+        "principal" => ""
+      })
+
+    assert has_element?(view, "#nav-needs_you [data-count]", "1")
   end
 
   test "an MCP tool call shows up on the page", %{conn: conn} do

@@ -33,6 +33,9 @@ defmodule Fio.Attention do
 
   @max_text 4_096
   @max_options 10
+  # Bytes: JSON Schema's maxLength counts characters.
+  @max_answer 4096
+
   @settled ~w(answered dismissed approved rejected resolved)
 
   @item %{
@@ -142,7 +145,15 @@ defmodule Fio.Attention do
     access: [:admin],
     input: %{
       "type" => "object",
-      "properties" => Map.merge(@id_arg, %{"answer" => %{"type" => "string"}}),
+      "properties" =>
+        Map.merge(@id_arg, %{
+          "answer" => %{
+            "type" => "string",
+            "minLength" => 1,
+            "maxLength" => 4096,
+            "description" => "At most 4096 bytes (checked by fio; maxLength counts characters)."
+          }
+        }),
       "required" => ["id", "answer"]
     },
     output: @one
@@ -346,6 +357,10 @@ defmodule Fio.Attention do
 
   @doc "The tool `attention_answer`."
   @spec answer(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def answer(%{"answer" => answer}, _caller)
+      when not is_binary(answer) or byte_size(answer) > @max_answer,
+      do: {:error, :invalid_input, "an answer is text of at most #{@max_answer} bytes"}
+
   def answer(%{"id" => id, "answer" => answer} = args, caller) do
     case Repo.get(Item, local_id(id)) do
       %Item{source: "task", state: "open"} = item -> answer_task(item, args, caller)

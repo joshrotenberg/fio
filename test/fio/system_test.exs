@@ -1,7 +1,7 @@
 defmodule Fio.SystemTest do
   use Fio.MCPCase
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
+  import Phoenix.ConnTest, only: [get: 2]
   import Phoenix.LiveViewTest
 
   alias Fio.System.ProviderCheck
@@ -215,7 +215,7 @@ defmodule Fio.SystemTest do
   test "the activity page shows a failing check in an alert" do
     stub_checks!(PassingCheck, FailingCheck)
 
-    conn = build_conn()
+    conn = FioWeb.ConnCase.local_conn()
     {:ok, view, _html} = live(conn, "/activity")
     assert render_async(view) =~ "Health check failing"
     assert has_element?(view, "#doctor-failing")
@@ -224,7 +224,7 @@ defmodule Fio.SystemTest do
 
   test "the activity page shows no alert when everything passes" do
     stub_checks!(PassingCheck, PassingCheck)
-    {:ok, view, _html} = live(build_conn(), "/activity")
+    {:ok, view, _html} = live(FioWeb.ConnCase.local_conn(), "/activity")
     render_async(view)
     # The check ran and passed, so the missing alert is not an unfinished load.
     assert {_, {:ok, %{"status" => "pass"}}} = :persistent_term.get({Fio.System, :doctor})
