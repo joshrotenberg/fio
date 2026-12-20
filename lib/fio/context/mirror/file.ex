@@ -110,12 +110,24 @@ defmodule Fio.Context.Mirror.File do
     |> String.downcase()
     |> String.replace(~r/[^a-z0-9]+/, "-")
     |> String.trim("-")
-    |> String.slice(0, 60)
-    |> String.trim("-")
+    |> cut_slug()
     |> case do
       "" -> "entry"
       s -> s
     end
+  end
+
+  # At most 60 characters, cut at a word boundary.
+  defp cut_slug(s) when byte_size(s) <= 60, do: s
+
+  defp cut_slug(s) do
+    head = String.slice(s, 0, 61)
+
+    case :binary.matches(head, "-") |> List.last() do
+      {i, _} when i > 0 -> binary_part(head, 0, i)
+      _ -> String.slice(s, 0, 60)
+    end
+    |> String.trim("-")
   end
 
   defp quote_yaml(s), do: ~s("#{String.replace(s, ~r/(["\\])/, "\\\\\\1")}")
