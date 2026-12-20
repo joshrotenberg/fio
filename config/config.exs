@@ -53,6 +53,19 @@ config :fio, Fio.Agents,
           ~s(mcp_servers.fio.url="{url}"),
           ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN")
         ]
+      },
+      # A task's worker sees only its report tool and the alias, and they
+      # run unasked (an unattended turn cannot answer an approval prompt).
+      # enabled_tools is the boundary: no approval setting in a user's
+      # config.toml can reach a tool that is not listed.
+      "runner" => %{
+        "append" => %{
+          "config_overrides" => [
+            ~s(mcp_servers.fio.enabled_tools=["tasks_update","task_update"]),
+            ~s(mcp_servers.fio.tools.tasks_update.approval_mode="approve"),
+            ~s(mcp_servers.fio.tools.task_update.approval_mode="approve")
+          ]
+        }
       }
     }
   },

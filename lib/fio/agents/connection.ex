@@ -16,6 +16,8 @@ defmodule Fio.Agents.Connection do
       sees.
     * `"append"` - list options whose values are added to the persona's own,
       such as tool permissions.
+    * `"scoped"` and `"runner"` - optional maps with their own `"append"`,
+      applied only at that access level, such as the worker's tool limits.
 
   A backend without an entry gets no connection; `options/3` says so with
   `:not_configured`, and the caller decides whether that is an error.
@@ -44,8 +46,15 @@ defmodule Fio.Agents.Connection do
 
         set = fill(entry["options"] || %{}, values)
 
+        extras =
+          Map.merge(
+            entry["append"] || %{},
+            get_in(entry, [Atom.to_string(level), "append"]) || %{},
+            fn _key, common, own -> List.wrap(common) ++ List.wrap(own) end
+          )
+
         appended =
-          Map.new(entry["append"] || %{}, fn {key, extra} ->
+          Map.new(extras, fn {key, extra} ->
             {key, Enum.uniq(List.wrap(persona_options[key]) ++ fill(extra, values))}
           end)
 
