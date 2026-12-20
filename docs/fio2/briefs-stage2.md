@@ -5,7 +5,7 @@ Stage two is built through fio. Each brief below is one owner-sized job: an owne
 The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still apply, with these changes and additions:
 
 - **Gates.** `mix quality`, `mix quality.types` and `scripts/release-smoke` (AGENTS.md, Gates). CI runs the same commands.
-- **Review.** When a pull request is ready, the owner tells the leader. The leader has the Mac review track run secondo on it (the other provider reviews, a fresh session with no shared context), and the owner addresses the findings. The pull request records the review in a Review section, then the leader merges.
+- **Review.** When a pull request is ready, the owner tells the leader. The leader has the Mac review track run secondo on it (the other provider reviews in a fresh session with no shared context; when only one provider is available, a fresh session on the same provider reviews and the Review section says so), and the owner addresses the findings. The pull request records the review in a Review section, then the leader merges.
 - **Tool surface.** Every pull request that adds or changes a tool regenerates `docs/fio2/tools.md` and has a "Tool surface" section. Josh reviews the tool surface regularly.
 - **Design first.** Records and tools come from `design.md`. Where this brief and the design disagree, the design wins: stop and report it.
 - **Standing requirements** (design.md): one leader across projects, an owner per project with owner-to-owner asks, one rule set by default, and suggestions (open). A package may leave a requirement unbuilt, but must not make it harder to build.
@@ -18,10 +18,10 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 **Build**, as one slice per pull request, in this order:
 
 1. **Owners facility.** Record and tools exactly as in design.md (Owners): `owners_create`, `owners_get`, `owners_list`, `owners_update`, `owners_pause`, `owners_resume`, `owners_retire`, `owners_ask`. An owner is a named gen_agent_server agent with kind `owner` and labels. It starts on first `owners_ask` and resumes after a restart. Kinds are `repo | project | topic`. Nothing assumes one owner per repository, or one repository per owner. Settle the open principal question (a scoped principal per owner) in design.md first, or record it as deferred with the reason.
-2. **Tasks facility.** Record and tools as in design.md (Tasks), on top of gen_agent_server's task record and `agents_run`. `started_by` and `owner` come from the caller, and a task with `needs_input` shows up in Attention. `provider` is recorded and never branched on.
+2. **Tasks facility.** Record and tools as in design.md (Tasks), on top of gen_agent_server's `task_start` and `task_message`, which keep one named agent per task so a task can stop on `needs_input` and resume when answered. Do not build tasks on `agents_run`: its agent is gone when the job settles. `started_by` and `owner` come from the caller (an owner's calls are identified by its named agent until owners get their own principal). `provider` is recorded and never branched on. A review task names the task it reviews with the tag `review_of:<task id>`. Attention comes later (stage two, item 3): for now `tasks_list` filters on `needs_input`, and the state is kept on the record so Attention can pick it up without a migration.
 3. **Minimal Policy.** A rule store with the record from design.md (Policy), node and owner scopes, the `agent_start` and `task_start` hooks, and `policy_list`, `policy_get`, `policy_set`, `policy_disable`, `policy_check` and `policy_brief`. Two built-in rules to prove it:
    - **Instructions:** the node instruction text, layered over the repository's AGENTS.md or CLAUDE.md, is written into a session's instructions at `agent_start`.
-   - **Provider:** at `task_start`, a review task uses the provider other than the one that did the work, and falls back to the same provider in a fresh session when only one backend is available.
+   - **Provider:** at `task_start`, ordinary tasks alternate Claude and Codex, and a review task uses the provider other than the one that did the task named in its `review_of` tag. With only one backend available, both fall back to that backend, and a review runs in a fresh session.
    One rule set by default: an owner-scoped rule is a recorded override, and `policy_list` shows it.
 4. **Session rotation.** `owners_rotate` (and `agents_rotate` for named agents), following design.md (Session rotation). Until Context exists, the outgoing session writes its handover note to a small store in its scope. The trigger is manual or the agent asking, and the `session_rotate` hook is wired so a Policy rule can fire it later. Rotation is recorded in Activity.
 5. **fio's own owner.** Create the first real owner, kind `repo`, subject joshrotenberg/fio, using the tools above, and write down how it was created.
@@ -33,7 +33,9 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 **Done when.** From an ordinary session using fio's tools:
 
 - `owners_ask` on fio's own owner runs a small change as a task.
-- The review task runs on the other provider, or on the same provider in a fresh session if only one is available, and `policy_check` explains why.
+- An owner-to-owner ask works: a second owner (kind `topic` is fine) calls `owners_ask` on fio's owner, and the task records that owner as `started_by`.
+- Two ordinary tasks in a row land on different providers when both are available, and `policy_check` explains each choice.
+- The review task (tagged `review_of`) runs on the other provider, or on the same provider in a fresh session if only one is available, and `policy_check` explains why.
 - `owners_rotate` hands over with a note, and the next `owners_ask` continues from it.
 - After a restart, the owner resumes.
 
