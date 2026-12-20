@@ -644,6 +644,20 @@ defmodule Fio.TasksTest do
              payload!(call_tool("tasks_start", args, access: :scoped, context_key: akey))
   end
 
+  test "an admin start may name the owner by its full id" do
+    owner = owner_with!([])
+    args = %{"title" => "t", "prompt" => "x", "persona" => "claude-builder"}
+    full = Fio.Node.id("owner", owner)
+
+    assert %{"task" => %{"owner" => ^owner}} =
+             payload!(call_tool("tasks_start", Map.put(args, "owner", full)))
+
+    assert %{"error" => %{"code" => "invalid_input"}} =
+             payload!(
+               call_tool("tasks_start", Map.put(args, "owner", "elsewhere/owner/#{owner}"))
+             )
+  end
+
   test "a start that never bound gives its row to the next caller" do
     long = String.duplicate("t", 300)
     key = uniq("key")

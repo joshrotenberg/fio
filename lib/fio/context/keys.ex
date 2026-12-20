@@ -116,6 +116,14 @@ defmodule Fio.Context.Keys do
     |> Enum.any?(fn [key] -> match?({"owner", _}, resolve(hash(key))) end)
   end
 
+  @doc "True when `text` contains any live context key."
+  @spec key_in?(String.t()) :: boolean()
+  def key_in?(text) when is_binary(text) do
+    ~r/fck_[A-Za-z0-9_-]{32}/
+    |> Regex.scan(text)
+    |> Enum.any?(fn [key] -> resolve(hash(key)) != nil end)
+  end
+
   @doc false
   def hash(key), do: :crypto.hash(:sha256, key) |> Base.encode16(case: :lower)
 end

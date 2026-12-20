@@ -78,6 +78,7 @@ defmodule Fio.Context do
   def put(args, caller) do
     with {:ok, who} <- identify(caller),
          :ok <- text_ok(args["text"]),
+         :ok <- no_key(args["text"]),
          {:ok, scope, scope_id} <- target(args, who),
          :ok <- may_write(who, scope, scope_id),
          {:ok, parent} <- parent(scope, scope_id) do
@@ -493,6 +494,14 @@ defmodule Fio.Context do
 
   defp parent_of(_, _), do: nil
 
+  # An entry reaches briefs and other sessions: a context key in one would
+  # hand it to them.
+  defp no_key(text) do
+    if Keys.key_in?(text),
+      do: {:error, :invalid_input, "text contains a context key; entries must not carry keys"},
+      else: :ok
+  end
+
   defp text_ok(text) when byte_size(text) <= @max_text, do: :ok
   defp text_ok(_), do: {:error, :invalid_input, "text is longer than 16 KiB"}
 
@@ -507,6 +516,24 @@ defmodule Fio.Context do
       {:ok, %{"node" => ^node, "kind" => "context", "local" => local}} -> local
       _ -> id
     end
+  end
+
+  @doc """
+  The Context brief a task of `owner` (nil for the leader's) starts with:
+  node entries, then the owner's, within the brief cap. Text, or "" when
+  there is nothing. Computed from the database, so the same after a restart.
+  """
+  @spec start_brief(String.t() | nil) :: String.t()
+  def start_brief(owner) do
+    layers = if owner, do: [{"node", nil}, {"owner", owner}], else: [{"node", nil}]
+    Brief.build(layers, brief_cap())["text"]
+  end
+
+  @doc false
+  def count_in(scope, scope_id) do
+    q = from(e in Entry, where: e.scope == ^scope)
+    q = if scope_id, do: from(e in q, where: e.scope_id == ^scope_id), else: q
+    Repo.aggregate(q, :count)
   end
 
   @doc false
