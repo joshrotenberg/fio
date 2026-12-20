@@ -158,7 +158,8 @@ defmodule Fio.Tasks do
     key = start_key(args["idempotency_key"])
 
     with :ok <- shared(caller),
-         {:ok, owner} <- starting_owner(args["owner"], caller),
+         {:ok, requested} <- owner_name(args["owner"]),
+         {:ok, owner} <- starting_owner(requested, caller),
          :ok <- owner_exists(owner) do
       args = if owner, do: Map.put(args, "owner", owner), else: args
       start_or_replay(args, owner, key, request_hash(args), caller)
@@ -168,6 +169,24 @@ defmodule Fio.Tasks do
   # A scoped caller is an owner's session: its owner comes from its context
   # key, never from the request, so one owner cannot start a task under
   # another (and read that owner's Context through it). Admins name any.
+  # An owner may be named by fio's full id for it (<node>/owner/<name>).
+  defp owner_name(nil), do: {:ok, nil}
+
+  defp owner_name(requested) do
+    node = Fio.Node.name()
+
+    case Fio.Node.parse_id(requested) do
+      {:ok, %{"node" => ^node, "kind" => "owner", "local" => name}} ->
+        {:ok, name}
+
+      {:ok, %{"kind" => "owner"}} ->
+        {:error, :invalid_input, "owner #{requested} is on another node"}
+
+      _ ->
+        {:ok, requested}
+    end
+  end
+
   defp starting_owner(requested, %{"access" => "scoped"} = caller) do
     case Keys.resolve(caller["context_key_hash"]) do
       {"owner", ^requested} -> {:ok, requested}
@@ -246,9 +265,8 @@ defmodule Fio.Tasks do
     with :ok <- no_owner_key(args["prompt"]),
          {:ok, decision} <- Fio.Policy.decide_task(hook),
          persona = decision["persona"],
-         {:ok, %{"text" => policy}} <- Fio.Policy.brief(%{"owner" => owner}),
-         brief = join_briefs(policy, Fio.Context.start_brief(owner)),
          pending = pending(key, request, caller),
+         {:ok, brief} <- start_brief(pending, owner),
          # The task's own context key, bound to this start until the task
          # id is known (Fio.Context.Keys resolves either).
          context_key = Keys.issue("task", "start:" <> pending),
@@ -573,6 +591,22 @@ defmodule Fio.Tasks do
 
   # The Policy brief, then what the node and the owner know (Context), so
   # the owner does not restate it in the prompt.
+  # Rendered once per start key and kept with its row, so a retry sends the
+  # same prompt (and gen_agent_server's idempotency hash stays the same).
+  defp start_brief(pending, owner) do
+    case Repo.get!(Meta, pending) do
+      %Meta{brief: brief} when is_binary(brief) ->
+        {:ok, brief}
+
+      meta ->
+        with {:ok, %{"text" => policy}} <- Fio.Policy.brief(%{"owner" => owner}) do
+          brief = join_briefs(policy, Fio.Context.start_brief(owner))
+          meta |> Ecto.Changeset.change(brief: brief) |> Repo.update!()
+          {:ok, brief}
+        end
+    end
+  end
+
   defp join_briefs(policy, ""), do: policy
   defp join_briefs("", context), do: "## What is known\n\n" <> context
   defp join_briefs(policy, context), do: policy <> "\n\n## What is known\n\n" <> context
@@ -907,6 +941,10 @@ defmodule Fio.Tasks do
   # its task, its Policy decision and its worktree. Random, or derived from
   # the idempotency key so a repeat of the same start finds the same row.
   # It is not given to the worker; gen_agent_server gives the report key.
+  @doc false
+  # The start row's id for an idempotency key (tests).
+  def start_hash(idempotency_key), do: hash(start_key(idempotency_key))
+
   defp start_key(nil), do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
   defp start_key(idempotency_key) do
@@ -937,8 +975,14 @@ defmodule Fio.Tasks do
 
     import Ecto.Query, only: [from: 2]
 
-    from(m in Meta, where: m.start_key_hash == ^meta.start_key_hash and is_nil(m.task_id))
-    |> Repo.update_all(set: [started_by: meta.started_by, request_hash: request])
+    unbound =
+      from(m in Meta, where: m.start_key_hash == ^meta.start_key_hash and is_nil(m.task_id))
+
+    # A different request is a different start: its brief is rendered anew.
+    from(m in unbound, where: m.request_hash != ^request)
+    |> Repo.update_all(set: [brief: nil])
+
+    unbound |> Repo.update_all(set: [started_by: meta.started_by, request_hash: request])
 
     meta.start_key_hash
   end

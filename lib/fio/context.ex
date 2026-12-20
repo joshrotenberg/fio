@@ -78,6 +78,7 @@ defmodule Fio.Context do
   def put(args, caller) do
     with {:ok, who} <- identify(caller),
          :ok <- text_ok(args["text"]),
+         :ok <- no_key(args["text"]),
          {:ok, scope, scope_id} <- target(args, who),
          :ok <- may_write(who, scope, scope_id),
          {:ok, parent} <- parent(scope, scope_id) do
@@ -493,6 +494,14 @@ defmodule Fio.Context do
 
   defp parent_of(_, _), do: nil
 
+  # An entry reaches briefs and other sessions: a context key in one would
+  # hand it to them.
+  defp no_key(text) do
+    if Keys.key_in?(text),
+      do: {:error, :invalid_input, "text contains a context key; entries must not carry keys"},
+      else: :ok
+  end
+
   defp text_ok(text) when byte_size(text) <= @max_text, do: :ok
   defp text_ok(_), do: {:error, :invalid_input, "text is longer than 16 KiB"}
 
@@ -518,6 +527,13 @@ defmodule Fio.Context do
   def start_brief(owner) do
     layers = if owner, do: [{"node", nil}, {"owner", owner}], else: [{"node", nil}]
     Brief.build(layers, brief_cap())["text"]
+  end
+
+  @doc false
+  def count_in(scope, scope_id) do
+    q = from(e in Entry, where: e.scope == ^scope)
+    q = if scope_id, do: from(e in q, where: e.scope_id == ^scope_id), else: q
+    Repo.aggregate(q, :count)
   end
 
   @doc false
