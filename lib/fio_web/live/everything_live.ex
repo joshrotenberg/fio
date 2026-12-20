@@ -27,6 +27,7 @@ defmodule FioWeb.EverythingLive do
     {:ok,
      socket
      |> assign(page_title: "Everything", pane: "conversation", filter: "all", filters: @filters)
+     |> assign(read_only: FioWeb.Sources.read_only?())
      |> assign(form: to_form(%{"text" => ""}, as: :message))
      |> load_conversation()
      |> load_tasks()}
@@ -52,7 +53,12 @@ defmodule FioWeb.EverythingLive do
   def handle_event("draft", %{"message" => params}, socket),
     do: {:noreply, assign(socket, form: to_form(params, as: :message))}
 
-  def handle_event("post", %{"message" => %{"text" => text}}, socket) do
+  def handle_event("post", _params, %{assigns: %{read_only: true}} = socket),
+    do:
+      {:noreply,
+       put_flash(socket, :error, "the screens are read-only on this node until sign-in")}
+
+  def handle_event("post", %{"message" => %{"text" => text}}, socket) when is_binary(text) do
     case Sources.conversation().post(%{"text" => text}) do
       {:ok, _} -> {:noreply, assign(socket, form: to_form(%{"text" => ""}, as: :message))}
       {:error, _code, message} -> {:noreply, put_flash(socket, :error, message)}
@@ -154,11 +160,12 @@ defmodule FioWeb.EverythingLive do
             id="composer-text"
             name={@form[:text].name}
             value={@form[:text].value}
-            placeholder="Message the leader"
+            placeholder={if @read_only, do: "Read-only until sign-in", else: "Message the leader"}
             autocomplete="off"
+            disabled={@read_only}
             class="input input-sm w-full"
           />
-          <button type="submit" class="btn btn-sm btn-primary">Send</button>
+          <button type="submit" disabled={@read_only} class="btn btn-sm btn-primary">Send</button>
         </.form>
       </div>
 

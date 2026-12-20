@@ -20,6 +20,7 @@ defmodule FioWeb.NeedsYouLive do
   alias FioWeb.Sources
 
   @recent 5
+  @max_answer 4096
 
   @impl true
   def mount(_params, _session, socket) do
@@ -41,8 +42,12 @@ defmodule FioWeb.NeedsYouLive do
   def handle_event("answer", %{"id" => id, "answer" => answer}, socket),
     do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
 
-  def handle_event("answer_text", %{"item_id" => id, "answer" => answer}, socket),
-    do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
+  def handle_event("answer_text", %{"item_id" => id, "answer" => answer}, socket)
+      when is_binary(id) and is_binary(answer) and byte_size(answer) <= @max_answer,
+      do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
+
+  def handle_event("answer_text", _params, socket),
+    do: {:noreply, put_flash(socket, :error, "an answer is text of at most 4096 bytes")}
 
   def handle_event("dismiss", %{"id" => id}, socket),
     do: decide(socket, Sources.attention().dismiss(%{"id" => id}))
@@ -99,6 +104,9 @@ defmodule FioWeb.NeedsYouLive do
           at={item["at"]}
         >
           {item["context"]}
+          <p :if={item["risk"]} class="mt-1" data-risk>
+            <span class="font-medium">Risk:</span> {item["risk"]}
+          </p>
           <:actions :if={!@read_only}>
             <%= cond do %>
               <% item["kind"] == "ask" and (item["options"] || []) == [] -> %>
@@ -112,6 +120,7 @@ defmodule FioWeb.NeedsYouLive do
                     name="answer"
                     rows="2"
                     required
+                    maxlength="4096"
                     aria-label="Your answer"
                     class="textarea w-full"
                   ></textarea>

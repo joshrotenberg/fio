@@ -94,7 +94,7 @@ defmodule Fio.MCP.GateTest do
   end
 
   test "other paths are not touched" do
-    conn = Phoenix.ConnTest.dispatch(Phoenix.ConnTest.build_conn(), FioWeb.Endpoint, :get, "/")
+    conn = Phoenix.ConnTest.dispatch(FioWeb.ConnCase.local_conn(), FioWeb.Endpoint, :get, "/")
     assert conn.status == 200
   end
 end

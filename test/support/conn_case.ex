@@ -33,6 +33,9 @@ defmodule FioWeb.ConnCase do
 
   setup tags do
     Fio.DataCase.setup_sandbox(tags)
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    {:ok, conn: local_conn()}
   end
+
+  @doc "A test conn addressed to the endpoint on loopback (localhost:4002)."
+  def local_conn, do: %{Phoenix.ConnTest.build_conn() | host: "localhost", port: 4002}
 end

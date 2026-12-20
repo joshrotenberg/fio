@@ -142,7 +142,10 @@ defmodule Fio.Attention do
     access: [:admin],
     input: %{
       "type" => "object",
-      "properties" => Map.merge(@id_arg, %{"answer" => %{"type" => "string"}}),
+      "properties" =>
+        Map.merge(@id_arg, %{
+          "answer" => %{"type" => "string", "minLength" => 1, "maxLength" => 4096}
+        }),
       "required" => ["id", "answer"]
     },
     output: @one

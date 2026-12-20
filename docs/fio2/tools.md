@@ -6157,6 +6157,8 @@ Input:
 {
   "properties": {
     "answer": {
+      "maxLength": 4096,
+      "minLength": 1,
       "type": "string"
     },
     "id": {
