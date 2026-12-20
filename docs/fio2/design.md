@@ -144,6 +144,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Record: Entry `{id, scope: node | owner | task, scope_id, kind: plan | decision | finding | note | fact, text, author, revision, at}`.
 - Tools: `context_put`, `context_get`, `context_list`, `context_search`, `context_brief` (the pack an agent is handed when it starts work in a scope), `context_changes`.
 - Context holds what is known and decided. How work must be done lives in Policy (Josh, 2026-12-18).
+- Storage (Josh, 2026-12-20): split. fio's database is the live store for every entry. Durable entries (`decision`, `plan`, `fact` at node or owner scope) are also written as Markdown to a configured context repository in its layout format (joshrotenberg/context `standards/context-repo`), as `proposed` where the kind has a status; the repository wins for mirrored entries. The repository is optional, and fio and taccuino share it through the files alone.
 - Rule from the facilities design, unchanged: a session is disposable and context is not. A task started by an owner gets the owner’s brief without being re-told.
 
 ### Activity

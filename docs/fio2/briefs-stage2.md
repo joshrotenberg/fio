@@ -54,7 +54,7 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 
 **Goal.** Owners and tasks share what they know instead of being re-told (stage two, item 2). A session is disposable; what it learned is not. With S1 this completes M2.
 
-**Storage** (pending Josh's choice; this brief assumes the split):
+**Storage** (Josh, 2026-12-20: split, live in fio and durable in the context repository):
 
 - fio's database holds every entry. That is the live store, written often and fast: notes, findings, handover notes, task-scope entries.
 - Durable entries (`decision`, `plan`, `fact` at node or owner scope) are also written as Markdown files to a configured context repository, in the format of joshrotenberg/context `standards/context-repo` (front matter `title`, `status`, `updated`, `scope`). A decision starts as `proposed`; only Josh adopts. fio commits to a local clone and pushes; it never edits a binding-tier file.
