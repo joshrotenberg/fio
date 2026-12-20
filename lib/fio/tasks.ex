@@ -246,7 +246,8 @@ defmodule Fio.Tasks do
     with :ok <- no_owner_key(args["prompt"]),
          {:ok, decision} <- Fio.Policy.decide_task(hook),
          persona = decision["persona"],
-         {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner}),
+         {:ok, %{"text" => policy}} <- Fio.Policy.brief(%{"owner" => owner}),
+         brief = join_briefs(policy, Fio.Context.start_brief(owner)),
          pending = pending(key, request, caller),
          # The task's own context key, bound to this start until the task
          # id is known (Fio.Context.Keys resolves either).
@@ -569,6 +570,12 @@ defmodule Fio.Tasks do
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
+
+  # The Policy brief, then what the node and the owner know (Context), so
+  # the owner does not restate it in the prompt.
+  defp join_briefs(policy, ""), do: policy
+  defp join_briefs("", context), do: "## What is known\n\n" <> context
+  defp join_briefs(policy, context), do: policy <> "\n\n## What is known\n\n" <> context
 
   defp with_brief("", prompt), do: prompt
   defp with_brief(brief, prompt), do: brief <> "\n\n## The task\n\n" <> prompt

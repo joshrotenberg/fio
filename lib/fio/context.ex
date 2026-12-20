@@ -509,6 +509,17 @@ defmodule Fio.Context do
     end
   end
 
+  @doc """
+  The Context brief a task of `owner` (nil for the leader's) starts with:
+  node entries, then the owner's, within the brief cap. Text, or "" when
+  there is nothing. Computed from the database, so the same after a restart.
+  """
+  @spec start_brief(String.t() | nil) :: String.t()
+  def start_brief(owner) do
+    layers = if owner, do: [{"node", nil}, {"owner", owner}], else: [{"node", nil}]
+    Brief.build(layers, brief_cap())["text"]
+  end
+
   @doc false
   def entries_in(scope, scope_id, limit) do
     q =

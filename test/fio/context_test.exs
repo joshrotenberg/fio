@@ -241,6 +241,66 @@ defmodule Fio.ContextTest do
     assert %{"ok" => true} = payload!(call_tool("context_list", %{}, as_owner(new)))
   end
 
+  defp prompt_of(job_id) do
+    caller = %{"access" => "admin", "principal" => ""}
+
+    wait_until(fn ->
+      {:ok, %{"job" => job}} = Fio.Agents.job_get(%{"job_id" => job_id}, caller)
+      job["status"] == "completed"
+    end)
+
+    {:ok, %{"job" => %{"result" => %{"text" => text}}}} =
+      Fio.Agents.job_get(%{"job_id" => job_id}, caller)
+
+    text |> String.split(" | history=") |> hd()
+  end
+
+  test "a task starts with the node's and its owner's context, not another owner's" do
+    owner = owner!()
+    other = owner!()
+    put!(%{"scope" => "node", "kind" => "fact", "text" => "node knows this"})
+
+    put!(
+      %{"kind" => "decision", "text" => "owner decided this"},
+      as_owner(Keys.issue("owner", owner))
+    )
+
+    put!(
+      %{"kind" => "decision", "text" => "other owner's secret"},
+      as_owner(Keys.issue("owner", other))
+    )
+
+    %{"task" => task} =
+      payload!(
+        call_tool("tasks_start", %{
+          "title" => "t",
+          "prompt" => "do the thing",
+          "persona" => "claude-builder",
+          "owner" => owner
+        })
+      )
+
+    prompt = prompt_of(task["job"])
+
+    assert prompt =~
+             ~r/## What is known.*node knows this.*owner decided this.*## The task\s+do the thing/s
+
+    refute prompt =~ "other owner's secret"
+
+    # Computed each time: the same brief for the next task.
+    %{"task" => again} =
+      payload!(
+        call_tool("tasks_start", %{
+          "title" => "t2",
+          "prompt" => "again",
+          "persona" => "claude-builder",
+          "owner" => owner
+        })
+      )
+
+    assert prompt_of(again["job"]) =~ "owner decided this"
+  end
+
   defp owner_key(owner) do
     {:ok, agent} = GenAgentServer.get_agent("owner-" <> owner, server: Runtime.server())
 
