@@ -229,4 +229,37 @@ defmodule FioWeb.NeedsYouLiveTest do
              origin
     end
   end
+
+  test "every answer path checks type and bytes", %{conn: conn} do
+    {_ask, free, _gate} = seed!()
+    {:ok, view, _html} = live(conn, ~p"/needs-you")
+    big = String.duplicate("x", 5000)
+
+    # The option button's event, sent for an optionless ask.
+    assert render_click(view, "answer", %{"id" => free["id"], "answer" => big}) =~ "at most 4096"
+
+    assert render_click(view, "answer", %{"id" => free["id"], "answer" => %{"a" => 1}}) =~
+             "at most"
+
+    assert %Item{state: "open"} = item(free["id"])
+
+    # The facility itself counts bytes: 4096 characters of two bytes each.
+    wide = String.duplicate("é", 4096)
+
+    assert {:error, :invalid_input, _} =
+             Attention.answer(%{"id" => free["id"], "answer" => wide}, @admin)
+
+    assert {:error, :invalid_input, _} =
+             Attention.answer(%{"id" => free["id"], "answer" => 42}, @admin)
+  end
+
+  test "the composer checks read-only when it posts, not only at mount", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#composer-text[disabled]")
+    Application.put_env(:fio, :screens_read_only, true)
+    on_exit(fn -> Application.delete_env(:fio, :screens_read_only) end)
+    assert render_submit(view, "post", %{"message" => %{"text" => "zz-late"}}) =~ "read-only"
+    refute has_element?(view, "#conversation li", "zz-late")
+    assert has_element?(view, "#composer-text[disabled]")
+  end
 end

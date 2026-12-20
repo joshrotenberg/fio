@@ -10,6 +10,8 @@ defmodule FioWeb.EverythingLive do
 
   alias FioWeb.Sources
 
+  @read_only "the screens are read-only on this node until sign-in"
+
   @filters [
     {"all", "All", nil},
     {"needs_input", "Needs you", "needs_input"},
@@ -27,7 +29,7 @@ defmodule FioWeb.EverythingLive do
     {:ok,
      socket
      |> assign(page_title: "Everything", pane: "conversation", filter: "all", filters: @filters)
-     |> assign(read_only: FioWeb.Sources.read_only?())
+     |> assign(read_only: Sources.read_only?())
      |> assign(form: to_form(%{"text" => ""}, as: :message))
      |> load_conversation()
      |> load_tasks()}
@@ -53,12 +55,17 @@ defmodule FioWeb.EverythingLive do
   def handle_event("draft", %{"message" => params}, socket),
     do: {:noreply, assign(socket, form: to_form(params, as: :message))}
 
-  def handle_event("post", _params, %{assigns: %{read_only: true}} = socket),
-    do:
-      {:noreply,
-       put_flash(socket, :error, "the screens are read-only on this node until sign-in")}
-
   def handle_event("post", %{"message" => %{"text" => text}}, socket) when is_binary(text) do
+    # At call time: the node's reach can change after the page mounted.
+    if Sources.read_only?(),
+      do: {:noreply, socket |> assign(read_only: true) |> put_flash(:error, @read_only)},
+      else: post(socket, text)
+  end
+
+  def handle_event("post", _params, socket),
+    do: {:noreply, put_flash(socket, :error, "a message is text")}
+
+  defp post(socket, text) do
     case Sources.conversation().post(%{"text" => text}) do
       {:ok, _} -> {:noreply, assign(socket, form: to_form(%{"text" => ""}, as: :message))}
       {:error, _code, message} -> {:noreply, put_flash(socket, :error, message)}

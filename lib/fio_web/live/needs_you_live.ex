@@ -39,15 +39,15 @@ defmodule FioWeb.NeedsYouLive do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
+  # Option buttons and the free-text field share one checked path.
   def handle_event("answer", %{"id" => id, "answer" => answer}, socket),
-    do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
+    do: answer(socket, id, answer)
 
-  def handle_event("answer_text", %{"item_id" => id, "answer" => answer}, socket)
-      when is_binary(id) and is_binary(answer) and byte_size(answer) <= @max_answer,
-      do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
+  def handle_event("answer_text", %{"item_id" => id, "answer" => answer}, socket),
+    do: answer(socket, id, answer)
 
-  def handle_event("answer_text", _params, socket),
-    do: {:noreply, put_flash(socket, :error, "an answer is text of at most 4096 bytes")}
+  def handle_event(event, _params, socket) when event in ~w(answer answer_text),
+    do: answer(socket, nil, nil)
 
   def handle_event("dismiss", %{"id" => id}, socket),
     do: decide(socket, Sources.attention().dismiss(%{"id" => id}))
@@ -57,6 +57,13 @@ defmodule FioWeb.NeedsYouLive do
 
   def handle_event("reject", %{"id" => id}, socket),
     do: decide(socket, Sources.attention().reject(%{"id" => id}))
+
+  defp answer(socket, id, answer)
+       when is_binary(id) and is_binary(answer) and byte_size(answer) <= @max_answer,
+       do: decide(socket, Sources.attention().answer(%{"id" => id, "answer" => answer}))
+
+  defp answer(socket, _id, _answer),
+    do: {:noreply, put_flash(socket, :error, "an answer is text of at most 4096 bytes")}
 
   # The change arrives on PubSub too; re-reading here keeps this view right
   # even if the broadcast is slow, and an error is shown, not swallowed.

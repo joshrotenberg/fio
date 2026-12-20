@@ -94,9 +94,8 @@ defmodule FioWeb.EverythingLiveTest do
   test "task filters narrow the list", %{conn: conn} do
     t = task!("a task")
     row = "#tasks ##{dom_id("tasks", Fio.Node.id("task", t["task_id"]))}"
-    {:ok, %{"task" => %{"state" => state}}} = Fio.Tasks.get(%{"task_id" => t["task_id"]}, @admin)
-    # A filter for another state than the task's.
-    other = Enum.find(~w(ready_for_review working needs_input), &(&1 != state))
+    # The fake worker never reports, so the task never needs input.
+    other = "needs_input"
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, row)
     view |> element("#tasks-filter-#{other}") |> render_click()
