@@ -51,7 +51,12 @@ config :fio, Fio.Agents,
       "append" => %{
         "config_overrides" => [
           ~s(mcp_servers.fio.url="{url}"),
-          ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN")
+          ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN"),
+          # Unattended turns cannot answer an approval prompt. Pre-approve
+          # only the worker's report tool and its alias; every other fio
+          # tool still needs approval, so it is refused.
+          ~s(mcp_servers.fio.tools.tasks_update.approval_mode="approve"),
+          ~s(mcp_servers.fio.tools.task_update.approval_mode="approve")
         ]
       }
     }
