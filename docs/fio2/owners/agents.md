@@ -19,7 +19,12 @@
 | B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | #191, merged |
 | Done-check | `fio2/b-done-check` | passed 2026-12-18, see below |
 | S1.1: Owners facility | `feat/owners-facility` | #222, merged |
-| S1.2: Tasks facility, MCP connection for owners and workers | `feat/tasks-facility` | in review; merges after gas PR 225 and a repin |
+| S1.2: Tasks facility, MCP connection for owners and workers | `feat/tasks-facility` | #224, merged |
+| S1.3: Minimal Policy | `feat/minimal-policy` | #226, merged |
+| S1.4: Session rotation with ownership epoch | `feat/session-rotation` | #228, merged |
+| Brief read and hung provider check fixes | `fix/brief-read-and-doctor` | #230, merged |
+| Owner tasks in their own worktree | `feat/task-worktrees` | #234, merged |
+| S1.5: fio's own owner and the S1 done-check | `docs/fio-owner` | see [fio.md](fio.md) |
 
 ## Decisions
 
@@ -96,6 +101,10 @@ Finding: the `claude-builder` seed (`permission_mode: accept_edits`) could not e
 Codex jobs report no model and no cost (`model: null`, `cost_usd: null`); token usage is reported.
 
 ## Next session needs to know
+
+- S1 done-check passed (text tasks alternate providers). Codex under `workspace_write` cannot commit, so whether build tasks alternate onto Codex is Josh's call. Until he decides, builds stay on Claude and Codex does reviews (leader, 2026-12-20).
+- Codex tasks cannot call fio's MCP tools under `approval_policy: never`. A Codex review settles from its final reply instead.
+- Open leftovers: issues 227, 231, 232, 233 and 235. Adopt gas 227 (configurable report tool name) and fix the asked_by 80-character cap (223).
 
 - Read `docs/fio2/README.md`, `design.md` (Agents section and Conventions),
   then Brief B in `briefs.md`.
