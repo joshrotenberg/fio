@@ -253,11 +253,20 @@ defmodule Fio.Context.Mirror.File do
 
   defp split_front(content), do: {%{}, content}
 
+  # Top-level keys only (a nested `status:` is not the file's status); the
+  # first occurrence of a key wins.
   defp parse_front(front) do
-    for line <- String.split(front, "\n"),
-        [k, v] <- [String.split(line, ":", parts: 2)],
-        into: %{},
-        do: {String.trim(k), unquote_yaml(v)}
+    front
+    |> String.split("\n")
+    |> Enum.reject(&String.match?(&1, ~r/^[ \t]/))
+    |> Enum.flat_map(fn line ->
+      case String.split(line, ":", parts: 2) do
+        [k, v] -> [{String.trim(k), unquote_yaml(v)}]
+        _ -> []
+      end
+    end)
+    |> Enum.reverse()
+    |> Map.new()
   end
 
   # A decision's text is its Decision section; a note's, the body after its

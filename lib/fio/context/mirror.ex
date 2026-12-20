@@ -26,7 +26,10 @@ defmodule Fio.Context.Mirror do
   alias Fio.Tasks.Git
 
   @kinds ~w(decision plan fact)
-  @writable ["proposed", "note"]
+  # The status a file must have for fio to write it: a decision only while
+  # proposed, a note while it is a note.
+  defp writable?(status, "decisions/" <> _), do: status == "proposed"
+  defp writable?(status, _path), do: status == "note"
   # git's empty tree: attributes come from nowhere, so no filter runs.
   @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -57,24 +60,23 @@ defmodule Fio.Context.Mirror do
   @spec enabled?() :: boolean()
   def enabled?, do: config() != nil
 
-  # The repository's identity: its remote URL, cached per clone and remote.
+  # The repository's identity: the remote's configured URL
+  # (`remote.<name>.url`, never a pushurl). Read again at every sync and
+  # cached for enqueue, which runs inside context_put.
   defp repo_id(cfg) do
     key = {__MODULE__, :repo, cfg.path, cfg.remote}
+    :persistent_term.get(key, nil) || refresh_repo(cfg)
+  end
 
-    case :persistent_term.get(key, nil) do
-      nil ->
-        id =
-          case git(cfg, ["remote", "get-url", cfg.remote]) do
-            {:ok, url} -> String.trim(url)
-            _ -> "unknown:" <> cfg.path
-          end
+  defp refresh_repo(cfg) do
+    id =
+      case git(cfg, ["config", "--get", "remote.#{cfg.remote}.url"]) do
+        {:ok, url} -> String.trim(url)
+        _ -> "unknown:" <> cfg.path
+      end
 
-        :persistent_term.put(key, id)
-        id
-
-      id ->
-        id
-    end
+    :persistent_term.put({__MODULE__, :repo, cfg.path, cfg.remote}, id)
+    id
   end
 
   @doc false
@@ -189,7 +191,7 @@ defmodule Fio.Context.Mirror do
   def sync do
     case config() do
       nil -> %{enabled: false}
-      cfg -> run(Map.put(cfg, :repo, repo_id(cfg)))
+      cfg -> run(Map.put(cfg, :repo, refresh_repo(cfg)))
     end
   end
 
@@ -203,7 +205,7 @@ defmodule Fio.Context.Mirror do
       mark_conflicts(cfg, conflicts)
       edits = read_back(cfg)
       written = write_pending(cfg)
-      dropped = drop_adopted(cfg)
+      dropped = prepare_push(cfg)
       pushed = push(cfg, fetched)
       record_head(cfg)
 
@@ -225,7 +227,7 @@ defmodule Fio.Context.Mirror do
   defp upstream(cfg), do: "#{cfg.remote}/#{cfg.branch}"
 
   defp fetch(cfg) do
-    case git(cfg, ["fetch", "--quiet", cfg.remote, cfg.branch]) do
+    case git(cfg, ["fetch", "--quiet", "--no-tags", cfg.remote, cfg.branch], transport: true) do
       {:ok, _} -> :ok
       {:error, out} -> {:error, "fetch failed: " <> String.trim(out)}
     end
@@ -385,7 +387,8 @@ defmodule Fio.Context.Mirror do
 
   defp read_one(cfg, row) do
     with %Entry{} = e <- Repo.get(Entry, row.entry_id),
-         {:ok, content} <- read_safe(cfg, row.path) do
+         {:ok, content} <- read_safe(cfg, row.path),
+         true <- String.valid?(content) || {:error, "#{row.path} is not UTF-8 text"} do
       %{status: status, text: text} = MFile.parse(content, kind_of(row.path))
       row = if status != row.file_status, do: save(row, file_status: status), else: row
 
@@ -489,6 +492,10 @@ defmodule Fio.Context.Mirror do
   # Checked at write time: whether the entry still qualifies, still belongs
   # in the file's section, and the file still takes fio's edits.
   defp skip_reason(cfg, row, e) do
+    eligibility_reason(cfg, row, e) || status_reason(row)
+  end
+
+  defp eligibility_reason(cfg, row, e) do
     cond do
       not mirrors?(e, cfg) ->
         "the entry no longer mirrors here"
@@ -496,12 +503,17 @@ defmodule Fio.Context.Mirror do
       row.path && not String.starts_with?(row.path, MFile.section(e) <> "/") ->
         "the entry no longer mirrors here (its kind moved to another section)"
 
-      row.path && row.file_status not in @writable ->
-        "the file is #{row.file_status || "without a status"}; fio no longer writes it"
-
       true ->
         nil
     end
+  end
+
+  defp status_reason(%Row{path: nil}), do: nil
+
+  defp status_reason(row) do
+    if writable?(row.file_status, row.path),
+      do: nil,
+      else: "the file is #{row.file_status || "without a status"}; fio no longer writes it"
   end
 
   defp drop(row, e, why) do
@@ -518,7 +530,9 @@ defmodule Fio.Context.Mirror do
          {:ok, readme_full} <- safe(cfg, readme_path),
          existing = read(full),
          status = existing_status(existing, e) || MFile.initial_status(e),
-         true <- status in @writable || {:error, "the file is #{status}"} do
+         true <- writable?(status, path) || {:error, "the file is #{status}"},
+         :ok <- tracked_or_new(cfg, path, full),
+         :ok <- tracked_or_new(cfg, readme_path, readme_full) do
       File.mkdir_p!(Path.dirname(full))
       File.write!(full, MFile.render(e, status, existing))
       File.write!(readme_full, MFile.index(read(readme_full), e, path, status))
@@ -615,34 +629,58 @@ defmodule Fio.Context.Mirror do
 
   # -- before the push
 
-  # A file adopted upstream since fio's commit keeps the repository's
-  # version: fio's change to it is reverted before the push.
-  defp drop_adopted(cfg) do
+  # Each unpushed entry is checked again against the fetched upstream: the
+  # file must still take fio's edits there, and the entry must still
+  # qualify. If any fails, fio's unpushed commits are rebuilt from the
+  # upstream tip without it, so its edit is never in the pushed history.
+  defp prepare_push(cfg) do
     rows =
       from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path))
       |> Repo.all()
 
-    for row <- rows,
-        %Entry{} = e <- [Repo.get(Entry, row.entry_id)],
-        {:ok, content} <- [git(cfg, ["show", "#{upstream(cfg)}:#{row.path}"])],
-        status = MFile.parse(content, kind_of(row.path)).status,
-        status not in @writable do
-      {:ok, _} = git(cfg, ["checkout", upstream(cfg), "--", row.path])
+    bad = for row <- rows, why = push_block(cfg, row), do: {row, why}
 
-      commit(
-        cfg,
-        [row.path],
-        "docs(#{MFile.section(e)}): keep #{Path.basename(row.path, ".md")} as #{status}"
+    if bad == [] do
+      []
+    else
+      for {row, why} <- bad, do: drop(row, Repo.get(Entry, row.entry_id), why)
+
+      bad_ids = Enum.map(bad, fn {row, _} -> row.entry_id end)
+
+      from(r in Row,
+        where: r.repo == ^cfg.repo and r.state == "committed" and r.entry_id not in ^bad_ids
       )
+      |> Repo.update_all(set: [state: "pending", updated_at: DateTime.utc_now()])
 
-      save(row,
-        file_status: status,
-        written_hash: MFile.hash(MFile.parse(content, kind_of(row.path)).text)
-      )
-
-      drop(row, e, "the file is #{status || "without a status"}; fio no longer writes it")
-      e.id
+      {:ok, _} = git(cfg, ["reset", "--quiet", "--hard", upstream(cfg)])
+      record_head(cfg)
+      write_pending(cfg)
+      bad_ids
     end
+  end
+
+  defp push_block(cfg, row) do
+    e = Repo.get(Entry, row.entry_id)
+
+    cond do
+      e == nil ->
+        "the entry is gone"
+
+      skip = eligibility_reason(cfg, row, e) ->
+        skip
+
+      true ->
+        case git(cfg, ["show", "#{upstream(cfg)}:#{row.path}"]) do
+          {:ok, content} -> status_block(MFile.parse(content, kind_of(row.path)).status, row.path)
+          {:error, _} -> nil
+        end
+    end
+  end
+
+  defp status_block(status, path) do
+    if writable?(status, path),
+      do: nil,
+      else: "the file is #{status || "without a status"} upstream; fio no longer writes it"
   end
 
   # -- push
@@ -673,8 +711,16 @@ defmodule Fio.Context.Mirror do
     end
   end
 
+  defp do_push(%{repo: "unknown:" <> _}), do: {:error, "the remote has no configured url"}
+
   defp do_push(cfg) do
-    case git(cfg, ["push", "--quiet", cfg.remote, "HEAD:#{cfg.branch}"]) do
+    # To the remote's configured URL itself, so a pushurl or extra push URLs
+    # do not apply, and without tags.
+    case git(
+           cfg,
+           ["push", "--quiet", "--no-follow-tags", cfg.repo, "HEAD:refs/heads/#{cfg.branch}"],
+           transport: true
+         ) do
       {:ok, _} -> :ok
       {:error, out} -> {:error, "push failed: " <> String.trim(out)}
     end
@@ -739,6 +785,17 @@ defmodule Fio.Context.Mirror do
     end
   end
 
+  # A destination that exists must be tracked: fio never commits a file
+  # someone left untracked in the clone.
+  defp tracked_or_new(cfg, rel, full) do
+    cond do
+      not File.exists?(full) -> :ok
+      not File.regular?(full) -> {:error, "#{rel} is not a regular file"}
+      match?({:ok, _}, git(cfg, ["ls-files", "--error-unmatch", "--", rel])) -> :ok
+      true -> {:error, "#{rel} exists but is not tracked; fio does not commit it"}
+    end
+  end
+
   defp taken?(cfg, path),
     do:
       File.exists?(Path.join(cfg.path, path)) or
@@ -746,8 +803,8 @@ defmodule Fio.Context.Mirror do
 
   defp commit(cfg, paths, message) do
     with {:ok, _} <- git(cfg, ["add", "--" | paths]),
-         {:error, _} <- git(cfg, ["diff", "--cached", "--quiet"]),
-         {:ok, _} <- git(cfg, ["commit", "--quiet", "-m", message]) do
+         {:error, _} <- git(cfg, ["diff", "--cached", "--quiet", "--" | paths]),
+         {:ok, _} <- git(cfg, ["commit", "--quiet", "-m", message, "--" | paths]) do
       record_head(cfg)
       :ok
     else
@@ -773,10 +830,11 @@ defmodule Fio.Context.Mirror do
     })
   end
 
-  defp git(cfg, args) do
+  # Only fetch and push (transport: true) get the SSH agent.
+  defp git(cfg, args, opts \\ []) do
     Git.run(cfg.path, args,
       attr_source: @empty_tree,
-      keep_env: ["SSH_AUTH_SOCK"],
+      keep_env: if(opts[:transport], do: ["SSH_AUTH_SOCK"], else: []),
       env: [{"GIT_TERMINAL_PROMPT", "0"}]
     )
   end

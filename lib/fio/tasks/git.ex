@@ -39,6 +39,7 @@ defmodule Fio.Tasks.Git do
   # needs SSH_AUTH_SOCK); `env:` adds fixed ones.
   defp scrubbed_env(keep) do
     unset = for {name, _} <- System.get_env(), name not in (@keep_env ++ keep), do: {name, nil}
-    [{"GIT_CONFIG_NOSYSTEM", "1"} | unset]
+    # Fixed values last, so the unset list cannot undo them.
+    unset ++ [{"GIT_CONFIG_NOSYSTEM", "1"}]
   end
 end

@@ -71,6 +71,17 @@ defmodule Fio.Context.MirrorTest do
     sh!(dir, ["config", "commit.gpgsign", "false"])
   end
 
+  # The remote goes away and comes back, as a network would.
+  defp offline!(cfg) do
+    remote = Path.join(Path.dirname(cfg.path), "remote.git")
+    File.rename!(remote, remote <> ".off")
+  end
+
+  defp online!(cfg) do
+    remote = Path.join(Path.dirname(cfg.path), "remote.git")
+    File.rename!(remote <> ".off", remote)
+  end
+
   defp pull!(dir), do: sh!(dir, ["pull", "--quiet", "--rebase", "origin", "main"])
 
   defp put!(args) do
@@ -230,10 +241,10 @@ defmodule Fio.Context.MirrorTest do
     # fio's own edit, committed before it sees Josh's.
     put!(%{"id" => e["id"], "kind" => "fact", "text" => "Port is 4747 (fio's edit)"})
     cfg = Mirror.config()
-    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    offline!(cfg)
     Mirror.sync()
 
-    sh!(cfg.path, ["config", "remote.origin.url", Path.join(Path.dirname(cfg.path), "remote.git")])
+    online!(cfg)
 
     Mirror.sync()
 
@@ -248,7 +259,6 @@ defmodule Fio.Context.MirrorTest do
 
   test "an index row lost to a conflict is added again", %{josh: josh} do
     cfg = Mirror.config()
-    good = Path.join(Path.dirname(cfg.path), "remote.git")
 
     # Josh adds a row while fio, offline, adds its own.
     readme = Path.join(josh, "decisions/README.md")
@@ -261,10 +271,10 @@ defmodule Fio.Context.MirrorTest do
     sh!(josh, ["commit", "--quiet", "-am", "docs(decisions): josh"])
     sh!(josh, ["push", "--quiet", "origin", "main"])
 
-    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    offline!(cfg)
     e = put!(%{"scope" => "node", "kind" => "decision", "text" => "fio's own"})
     Mirror.sync()
-    sh!(cfg.path, ["config", "remote.origin.url", good])
+    online!(cfg)
     Mirror.sync()
 
     assert get!(e["id"])["mirror"]["state"] == "pushed"
@@ -297,8 +307,7 @@ defmodule Fio.Context.MirrorTest do
 
   test "a failed push stays committed, is reported once and is pushed later", %{josh: josh} do
     cfg = Mirror.config()
-    good = Path.join(Path.dirname(cfg.path), "remote.git")
-    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    offline!(cfg)
 
     e = put!(%{"scope" => "node", "kind" => "plan", "text" => "Mirror first, then search"})
     Mirror.sync()
@@ -306,7 +315,7 @@ defmodule Fio.Context.MirrorTest do
     assert get!(e["id"])["mirror"]["state"] == "committed"
     assert length(mirror_events("mirror_sync_failed")) == 1
 
-    sh!(cfg.path, ["config", "remote.origin.url", good])
+    online!(cfg)
     Mirror.sync()
     assert get!(e["id"])["mirror"]["state"] == "pushed"
     pull!(josh)
@@ -330,6 +339,61 @@ defmodule Fio.Context.MirrorTest do
     e = put!(%{"scope" => "node", "kind" => kind, "text" => text})
     Mirror.sync()
     {e, get!(e["id"])["mirror"]["path"]}
+  end
+
+  test "an untracked file at a destination is not committed", %{fio: fio} do
+    File.write!(Path.join(fio, "decisions/2026-12-20-untracked-target.md"), "someone's draft")
+    path = "decisions/#{Date.to_iso8601(Date.utc_today())}-untracked-target.md"
+    File.write!(Path.join(fio, path), "someone's draft")
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "Untracked target"})
+    Mirror.sync()
+    # A different name is chosen, since that one is taken; the draft is untouched.
+    m = get!(e["id"])["mirror"]
+    refute m["path"] == path
+    assert File.read!(Path.join(fio, path)) == "someone's draft"
+    refute sh!(fio, ["log", "--format=%s", "--all", "--", path]) =~ "docs"
+  end
+
+  test "an entry that stops qualifying before the push is left out of the pushed commits", %{
+    josh: josh
+  } do
+    cfg = Mirror.config()
+    topic = owner!("topic")
+    admin = %{"access" => "admin", "principal" => ""}
+    keep = put!(%{"scope" => "node", "kind" => "fact", "text" => "Still mirrored"})
+
+    offline!(cfg)
+
+    {:ok, %{"entry" => e}} =
+      Fio.Context.put(
+        %{
+          "scope" => "owner",
+          "scope_id" => topic,
+          "kind" => "fact",
+          "text" => "Not for the repo after all"
+        },
+        admin
+      )
+
+    Mirror.sync()
+    assert get!(e["id"])["mirror"]["state"] == "committed"
+
+    import Ecto.Query
+    Fio.Repo.update_all(from(o in Fio.Owners.Owner, where: o.name == ^topic), set: [kind: "repo"])
+    online!(cfg)
+    Mirror.sync()
+
+    pull!(josh)
+    assert get!(keep["id"])["mirror"]["state"] == "pushed"
+    assert get!(e["id"])["mirror"]["error"] =~ "no longer mirrors"
+    refute sh!(josh, ["log", "-p"]) =~ "Not for the repo after all"
+  end
+
+  test "a nested status does not count as the file's" do
+    content =
+      "---\ntitle: x\nstatus: adopted\nmeta:\n  status: proposed\n---\n# x\n\n## Decision\n\ny\n"
+
+    assert Fio.Context.Mirror.File.parse(content, "decision").status == "adopted"
   end
 
   test "a heading inside the text does not cut it on read back" do
@@ -389,24 +453,28 @@ defmodule Fio.Context.MirrorTest do
     assert mirror_events("mirror_sync_failed") != []
   end
 
-  test "an edit to a file adopted upstream meanwhile is reverted before the push", %{josh: josh} do
+  test "an edit to a file adopted upstream meanwhile is dropped from the pushed history", %{
+    josh: josh
+  } do
     cfg = Mirror.config()
-    good = Path.join(Path.dirname(cfg.path), "remote.git")
     {e, path} = mirrored!("Adopt me")
 
-    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    offline!(cfg)
     put!(%{"id" => e["id"], "kind" => "decision", "text" => "Adopt me\n\nchanged by fio"})
     Mirror.sync()
+    online!(cfg)
 
     pull!(josh)
     file = Path.join(josh, path)
     File.write!(file, String.replace(File.read!(file), "status: proposed", "status: adopted"))
     josh_commit!(josh, "docs(decisions): adopt")
 
-    sh!(cfg.path, ["config", "remote.origin.url", good])
     Mirror.sync()
     pull!(josh)
     assert File.read!(file) =~ "status: adopted"
+    # fio's edit is not in the pushed history at all.
+    refute sh!(josh, ["log", "--format=%s", "--", path]) =~ "update"
+    refute sh!(josh, ["log", "-p", "--", path]) =~ "changed by fio"
     refute File.read!(file) =~ "changed by fio"
     assert mirror_events("mirror_dropped") != []
   end
