@@ -119,7 +119,13 @@ defmodule Fio.Context.MirrorTest do
     assert file =~ ~s(title: "Use SQLite for the queue")
     assert file =~ "status: proposed"
     assert file =~ ~r/updated: \d{4}-\d{2}-\d{2}/
-    assert file =~ "## Decision\n\nUse SQLite for the queue\n\nIt is enough."
+
+    assert file =~
+             ~r/## Context\n\nProposed from fio by admin, at node scope \(global\)\. Source: Context entry `ctx_[0-9a-f]+`\./
+
+    assert file =~
+             "## Decision\n\nUse SQLite for the queue\n\nIt is enough.\n\n## Consequences\n\nNot yet recorded."
+
     refute file =~ "scope:"
 
     readme = File.read!(Path.join(josh, "decisions/README.md"))
@@ -190,6 +196,16 @@ defmodule Fio.Context.MirrorTest do
     Mirror.sync()
     pull!(josh)
     assert File.read!(file) =~ "on Mondays"
+    # Other sections are kept when fio rewrites the decision.
+    File.write!(file, String.replace(File.read!(file), "Not yet recorded.", "Fewer releases."))
+    sh!(josh, ["commit", "--quiet", "-am", "docs(decisions): consequences"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+    Mirror.sync()
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Ship every two weeks, on Tuesdays"})
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "on Tuesdays"
+    assert File.read!(file) =~ "## Consequences\n\nFewer releases."
     assert get!(e["id"])["mirror"]["state"] == "pushed"
   end
 

@@ -330,7 +330,7 @@ defmodule Fio.Context.Mirror do
 
     full = Path.join(cfg.path, path)
     File.mkdir_p!(Path.dirname(full))
-    File.write!(full, MFile.render(e, status))
+    File.write!(full, MFile.render(e, status, read(full)))
 
     readme_full = Path.join(cfg.path, readme_path)
     readme = read(readme_full)

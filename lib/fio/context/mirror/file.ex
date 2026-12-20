@@ -45,22 +45,56 @@ defmodule Fio.Context.Mirror.File do
     |> String.slice(0, 100)
   end
 
-  @doc "The file for an entry, keeping `status` if the file already had one."
-  @spec render(Entry.t(), String.t()) :: String.t()
-  def render(%Entry{} = e, status) do
-    title = title(e.text)
+  @doc """
+  The file for an entry with `status`. A decision follows the repository's
+  decisions format (Context, Decision, Consequences); rewriting an existing
+  decision file replaces only its title, front matter and Decision section,
+  so edits to its other sections stay.
+  """
+  @spec render(Entry.t(), String.t(), String.t() | nil) :: String.t()
+  def render(e, status, existing \\ nil)
+
+  def render(%Entry{kind: "decision"} = e, status, existing) when is_binary(existing) do
+    {_front, body} = split_front(existing)
+
+    case Regex.split(~r/^## Decision[ \t]*\n/m, body, parts: 2) do
+      [before, rest] ->
+        tail =
+          case Regex.split(~r/^## /m, rest, parts: 2) do
+            [_old, after_] -> "\n## " <> after_
+            [_old] -> ""
+          end
+
+        before = Regex.replace(~r/\A\s*# .*\n/, before, "# #{title(e.text)}\n", global: false)
+        front(e, status) <> before <> "## Decision\n\n#{String.trim(e.text)}\n" <> tail
+
+      [_] ->
+        render(e, status, nil)
+    end
+  end
+
+  def render(%Entry{kind: "decision"} = e, status, _existing) do
+    front(e, status) <>
+      "# #{title(e.text)}\n\n## Context\n\n#{provenance(e)}\n\n## Decision\n\n#{String.trim(e.text)}\n\n## Consequences\n\nNot yet recorded.\n"
+  end
+
+  def render(%Entry{} = e, status, _existing) do
+    front(e, status) <> "# #{title(e.text)}\n\n#{String.trim(e.text)}\n"
+  end
+
+  defp front(e, status) do
     scope = if e.scope == "owner", do: "scope: project:#{e.scope_id}\n", else: ""
 
-    front =
-      "---\ntitle: #{quote_yaml(title)}\nstatus: #{status}\nupdated: #{today()}\n#{scope}---\n"
-
-    body =
-      if e.kind == "decision",
-        do: "# #{title}\n\n## Decision\n\n#{String.trim(e.text)}\n",
-        else: "# #{title}\n\n#{String.trim(e.text)}\n"
-
-    front <> body
+    "---\ntitle: #{quote_yaml(title(e.text))}\nstatus: #{status}\nupdated: #{today()}\n#{scope}---\n"
   end
+
+  defp provenance(%Entry{scope: "owner"} = e),
+    do:
+      "Proposed from fio by #{e.author}, in the scope of owner `#{e.scope_id}` (project:#{e.scope_id}). Source: Context entry `#{e.id}`."
+
+  defp provenance(e),
+    do:
+      "Proposed from fio by #{e.author}, at node scope (global). Source: Context entry `#{e.id}`."
 
   @doc "A file's front matter status and the entry text it holds."
   @spec parse(String.t(), String.t()) :: %{status: String.t() | nil, text: String.t()}
