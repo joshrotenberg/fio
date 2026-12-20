@@ -165,7 +165,7 @@ defmodule Fio.PolicyTest do
 
   test "a symlinked or oversized AGENTS.md is not read" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    git_dir!(dir)
     secret = Path.join(dir, "secret.txt")
     File.write!(secret, "do not leak")
     File.ln_s!(secret, Path.join(dir, "AGENTS.md"))
@@ -179,6 +179,95 @@ defmodule Fio.PolicyTest do
     refute text =~ "do not leak"
     refute text =~ "xxxx"
     assert [%{"layer" => "node"}] = layers
+  end
+
+  test "a checkout counts as its real path, and only if it is a git working copy" do
+    base = Path.join(System.tmp_dir!(), uniq("links"))
+    plain = Path.join(base, "plain")
+    repo = Path.join(base, "repo")
+    File.mkdir_p!(plain)
+    git_dir!(repo)
+    File.write!(Path.join(plain, "AGENTS.md"), "not a checkout")
+    File.write!(Path.join(repo, "AGENTS.md"), "the real repository")
+    File.ln_s!(plain, Path.join(base, "to-plain"))
+    File.ln_s!(repo, Path.join(base, "to-repo"))
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    brief = fn dir ->
+      owner = owner!(%{"checkouts" => [Path.join(base, dir)]})
+      payload!(call_tool("policy_brief", %{"owner" => owner}))
+    end
+
+    refute brief.("to-plain")["text"] =~ "not a checkout"
+    %{"text" => text, "layers" => [%{"source" => source} | _]} = brief.("to-repo")
+    assert text =~ "the real repository"
+    # The source names the resolved path, not the link.
+    refute source =~ "to-repo"
+  end
+
+  defp git_dir!(dir) do
+    File.mkdir_p!(Path.join(dir, ".git"))
+    File.write!(Path.join([dir, ".git", "HEAD"]), "ref: refs/heads/main\n")
+  end
+
+  test "a checkout whose .git is empty, a stray file or a symlink does not count" do
+    base = Path.join(System.tmp_dir!(), uniq("notgit"))
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    cases = %{
+      "empty" => fn d -> File.mkdir_p!(Path.join(d, ".git")) end,
+      "file" => fn d -> File.write!(Path.join(d, ".git"), "hello") end,
+      "link" => fn d -> File.ln_s!(Path.join(base, "nowhere"), Path.join(d, ".git")) end
+    }
+
+    for {name, make} <- cases do
+      dir = Path.join(base, name)
+      File.mkdir_p!(dir)
+      make.(dir)
+      File.write!(Path.join(dir, "AGENTS.md"), "leak #{name}")
+      owner = owner!(%{"checkouts" => [dir]})
+      %{"text" => text} = payload!(call_tool("policy_brief", %{"owner" => owner}))
+      refute text =~ "leak", "#{name} .git counted as a working copy"
+    end
+
+    # A linked worktree's .git file counts.
+    wt = Path.join(base, "worktree")
+    File.mkdir_p!(wt)
+    File.write!(Path.join(wt, ".git"), "gitdir: /somewhere/.git/worktrees/wt\n")
+    File.write!(Path.join(wt, "AGENTS.md"), "worktree facts")
+    owner = owner!(%{"checkouts" => [wt]})
+    assert payload!(call_tool("policy_brief", %{"owner" => owner}))["text"] =~ "worktree facts"
+  end
+
+  test "a checkout saved as ~/... resolves against the home directory" do
+    repo = Path.join(System.tmp_dir!(), uniq("homerepo"))
+    git_dir!(repo)
+    File.write!(Path.join(repo, "AGENTS.md"), "home repo facts")
+    on_exit(fn -> File.rm_rf!(repo) end)
+
+    # ~/../../<repo>: from the home directory up to / and down to the repo.
+    ups = System.user_home!() |> Path.split() |> length() |> Kernel.-(1)
+    saved = "~/" <> String.duplicate("../", ups) <> String.trim_leading(repo, "/")
+
+    owner = owner!(%{"checkouts" => [saved]})
+    assert payload!(call_tool("policy_brief", %{"owner" => owner}))["text"] =~ "home repo facts"
+  end
+
+  test "dot-dot in a checkout path is taken after the links before it" do
+    base = Path.join(System.tmp_dir!(), uniq("dotdot"))
+    repo = Path.join([base, "deep", "repo"])
+    git_dir!(repo)
+    File.write!(Path.join(repo, "AGENTS.md"), "found through the link")
+    File.mkdir_p!(Path.join(base, "elsewhere"))
+    # base/link -> base/deep/repo/sub; link/.. is base/deep/repo, not base.
+    File.mkdir_p!(Path.join(repo, "sub"))
+    File.ln_s!(Path.join(repo, "sub"), Path.join(base, "link"))
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    owner = owner!(%{"checkouts" => [Path.join([base, "link", ".."])]})
+
+    assert payload!(call_tool("policy_brief", %{"owner" => owner}))["text"] =~
+             "found through the link"
   end
 
   defp owner!(extra \\ %{}) do
@@ -312,7 +401,7 @@ defmodule Fio.PolicyTest do
 
   test "the brief layers the node's rules over the repository's AGENTS.md" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    git_dir!(dir)
     File.write!(Path.join(dir, "AGENTS.md"), "This is the fio repository.")
     on_exit(fn -> File.rm_rf!(dir) end)
     owner = uniq("own")
@@ -345,7 +434,7 @@ defmodule Fio.PolicyTest do
 
   test "a task's prompt and an owner's first ask open with the brief" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    git_dir!(dir)
     File.write!(Path.join(dir, "CLAUDE.md"), "Facts from CLAUDE.md.")
     on_exit(fn -> File.rm_rf!(dir) end)
     owner = uniq("own")
