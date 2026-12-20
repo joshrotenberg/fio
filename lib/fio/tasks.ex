@@ -762,7 +762,9 @@ defmodule Fio.Tasks do
   defp start_key(idempotency_key) do
     secret = Map.fetch!(Fio.MCP.state().tokens, :admin)
 
-    :crypto.mac(:hmac, :sha256, secret, "fio-task-start:" <> idempotency_key)
+    # The prefix is the one fio used when this was the report key, so an
+    # idempotent retry from before still finds its row.
+    :crypto.mac(:hmac, :sha256, secret, "fio-task-report:" <> idempotency_key)
     |> binary_part(0, 18)
     |> Base.url_encode64(padding: false)
   end
