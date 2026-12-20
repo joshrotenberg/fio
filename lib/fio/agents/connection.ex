@@ -55,11 +55,21 @@ defmodule Fio.Agents.Connection do
           "{data_dir}" => Fio.Node.data_dir(),
           "{token}" => token(level),
           "{mcp_config}" => mcp_config!(level, context_key),
-          "{context_key_file}" => context_key && key_file!(level, context_key),
-          "{with_context_key}" => context_key && launcher!()
+          "{context_key_file}" => nil,
+          "{with_context_key}" => nil
         }
 
         context = if context_key, do: entry["context"] || %{}, else: %{}
+
+        # The key file and launcher exist only for an entry that uses them.
+        values =
+          if context["options"],
+            do: %{
+              values
+              | "{context_key_file}" => key_file!(level, context_key),
+                "{with_context_key}" => launcher!()
+            },
+            else: values
 
         set =
           deep_merge(
