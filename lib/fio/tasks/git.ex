@@ -2,18 +2,28 @@ defmodule Fio.Tasks.Git do
   @moduledoc false
   # git for task worktrees: no hooks, and none of the node's environment that
   # could point it elsewhere (GIT_DIR, GIT_INDEX_FILE and the like) or leak a
-  # secret to a hook or helper.
+  # secret to a hook or helper. No system config and no fsmonitor, which is a
+  # command git would run.
+  #
+  # `attr_head: true` reads .gitattributes from HEAD only, for commands in a
+  # worktree a worker edited: a worker-written .gitattributes could otherwise
+  # name a configured clean or process filter that git runs outside the
+  # worker's sandbox.
 
   @keep_env ~w(PATH HOME USER LOGNAME LANG LC_ALL TMPDIR)
 
-  @spec run(Path.t(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
-  def run(dir, args) do
+  @spec run(Path.t(), [String.t()], keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def run(dir, args, opts \\ []) do
+    attr = if opts[:attr_head], do: ["--attr-source=HEAD"], else: []
+
     case System.find_executable("git") do
       nil ->
         {:error, "git is not installed (not on PATH)"}
 
       git ->
-        case System.cmd(git, ["-c", "core.hooksPath=/dev/null", "-C", dir | args],
+        base = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+        case System.cmd(git, base ++ attr ++ ["-C", dir | args],
                env: scrubbed_env(),
                stderr_to_stdout: true
              ) do
@@ -26,6 +36,7 @@ defmodule Fio.Tasks.Git do
   end
 
   defp scrubbed_env do
-    for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
+    unset = for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
+    [{"GIT_CONFIG_NOSYSTEM", "1"} | unset]
   end
 end

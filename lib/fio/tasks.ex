@@ -401,44 +401,67 @@ defmodule Fio.Tasks do
     do: {:error, :unavailable, "could not make a task worktree of #{repo}: #{String.trim(why)}"}
 
   # A worker whose persona cannot commit (Codex keeps .git read-only under
-  # workspace_write) gets its worktree committed by fio when it reports
-  # ready_for_review. Which personas: `config :fio, Fio.Tasks, commit_for:`.
-  defp commit_for_worker(
-         %{"state" => "ready_for_review", "persona" => persona} = task,
-         %Meta{} = meta
-       ) do
+  # workspace_write) gets its worktree committed by fio when its report asks
+  # for ready_for_review. Which personas: `config :fio, Fio.Tasks,
+  # commit_for:`. A failed commit puts the task back to working with the
+  # reason in its report, and the report call gets the error.
+  defp commit_for_worker("ready_for_review", %{"persona" => persona} = task, %Meta{} = meta) do
     with true <- persona in commit_personas(),
          owner when is_binary(owner) and owner != "leader" <- task["owner"],
          path = worktree_path(owner, meta.start_key_hash),
          true <- File.dir?(path) do
-      case Commit.commit(path, task) do
-        {:ok, :nothing} ->
-          append(
-            task["id"],
-            "task_commit_skipped",
-            "task #{task["id"]} reported with no changes to commit"
-          )
-
-        {:ok, %{branch: branch, sha: sha}} ->
-          changed(
-            task,
-            "task_committed",
-            "fio committed task #{task["id"]}'s changes as #{sha} on #{branch}"
-          )
-
-        {:error, why} ->
-          append(
-            task["id"],
-            "task_commit_failed",
-            "fio could not commit task #{task["id"]}: #{why}"
-          )
-      end
+      committed(task, Commit.commit(path, task))
+    else
+      _ -> :ok
     end
+  end
+
+  defp commit_for_worker(_requested, _task, _meta), do: :ok
+
+  defp committed(task, {:ok, :nothing}) do
+    append(
+      task["id"],
+      "task_commit_skipped",
+      "task #{task["id"]} reported with no changes to commit"
+    )
 
     :ok
   end
 
-  defp commit_for_worker(_task, _meta), do: :ok
+  defp committed(task, {:ok, %{branch: branch, sha: sha}}) do
+    changed(
+      task,
+      "task_committed",
+      "fio committed task #{task["id"]}'s changes as #{sha} on #{branch}"
+    )
+
+    :ok
+  end
+
+  defp committed(task, {:error, why}) do
+    id = task["id"]
+    append(id, "task_commit_failed", "fio could not commit task #{id}: #{why}")
+    report = "fio could not commit the changes: #{why}"
+
+    # Back to working while the worker's turn runs (it is reporting from it);
+    # needs_input once that turn has ended, so the task waits for an answer.
+    back =
+      with {:error, _} <- reopen(id, state: "working", report: report) do
+        reopen(id,
+          state: "needs_input",
+          report: report,
+          question: "fio could not commit the worker's changes: #{why}. Fix and report again?"
+        )
+      end
+
+    with {:ok, task} <- back,
+         do: changed(task, "task_reported", "task #{id} is back to #{task["state"]}")
+
+    {:error, :unavailable, "the report was not taken: #{report}"}
+  end
+
+  defp reopen(id, opts),
+    do: GenAgentServer.task_update(id, Keyword.put(opts, :server, Runtime.server()))
 
   defp commit_personas, do: Application.get_env(:fio, Fio.Tasks, [])[:commit_for] || []
 
@@ -591,16 +614,18 @@ defmodule Fio.Tasks do
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
       case GenAgentServer.task_update(id, opts) do
-        {:ok, task} ->
-          changed(task, "task_reported", "task #{id} reported #{task["state"]}")
-          meta = bound_meta(task)
-          commit_for_worker(task, meta)
-          {:ok, %{"task" => to_data(task, meta)}}
-
-        error ->
-          error(error)
+        {:ok, task} -> reported(task, args["state"])
+        error -> error(error)
       end
     end
+  end
+
+  defp reported(task, requested) do
+    changed(task, "task_reported", "task #{task["id"]} reported #{task["state"]}")
+    meta = bound_meta(task)
+
+    with :ok <- commit_for_worker(requested, task, meta),
+         do: {:ok, %{"task" => to_data(task, meta)}}
   end
 
   @doc false

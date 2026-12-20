@@ -4,6 +4,10 @@ defmodule Fio.Tasks.Commit do
   # under workspace_write keeps every .git read-only). The worker edits;
   # fio commits its changes on a branch of the task's own when it reports
   # ready_for_review.
+  #
+  # The worktree's files are the worker's, so git reads attributes from HEAD
+  # only (see Fio.Tasks.Git), and the steps for one worktree run one at a
+  # time. A failed commit unstages what it staged.
 
   alias Fio.Tasks.Git
 
@@ -12,40 +16,75 @@ defmodule Fio.Tasks.Commit do
   @spec commit(Path.t(), map()) ::
           {:ok, :nothing | %{branch: String.t(), sha: String.t()}} | {:error, String.t()}
   def commit(path, task) do
-    {subject, type} = subject(task["title"] || "task #{task["id"]}")
+    :global.trans({{__MODULE__, path}, self()}, fn -> commit_locked(path, task) end, [node()])
+  end
 
-    with {:ok, status} <- Git.run(path, ["status", "--porcelain"]),
+  defp commit_locked(path, task) do
+    {subject, type} = subject(task["title"], task["id"])
+    git = &Git.run(path, &1, attr_head: true)
+
+    with :ok <- own_worktree(path, git),
+         {:ok, status} <- git.(["status", "--porcelain", "-uall"]),
          false <- String.trim(status) == "",
-         {:ok, branch} <- branch(path, "#{type}/#{task["id"]}"),
-         {:ok, _} <- Git.run(path, ["add", "-A"]),
-         {:ok, _} <- Git.run(path, ["commit", "-q", "-m", subject, "-m", body(task)]),
-         {:ok, sha} <- Git.run(path, ["rev-parse", "--short", "HEAD"]) do
-      {:ok, %{branch: branch, sha: String.trim(sha)}}
+         {:ok, branch} <- branch(git, "#{type}/#{task["id"]}"),
+         {:ok, sha} <- add_and_commit(git, subject, body(task)) do
+      {:ok, %{branch: branch, sha: sha}}
     else
       true -> {:ok, :nothing}
       {:error, out} -> {:error, String.trim(out)}
     end
   end
 
-  @doc false
-  # The title as a conventional commit subject, and its type.
-  def subject(title) do
-    title = title |> String.split("\n") |> hd() |> String.trim()
+  # The path must be the top of its own worktree, not a directory inside
+  # some other repository.
+  defp own_worktree(path, git) do
+    with {:ok, top} <- git.(["rev-parse", "--show-toplevel"]) do
+      if real(String.trim(top)) == real(path),
+        do: :ok,
+        else: {:error, "#{path} is not the top of its own worktree"}
+    end
+  end
 
-    case Regex.run(@conventional, title) do
-      [_, type | _] -> {title, type}
-      nil -> {"chore: " <> title, "chore"}
+  defp add_and_commit(git, subject, body) do
+    with {:ok, _} <- git.(["add", "-A"]),
+         {:ok, _} <- git.(["commit", "-q", "-m", subject, "-m", body]),
+         {:ok, sha} <- git.(["rev-parse", "--short", "HEAD"]) do
+      {:ok, String.trim(sha)}
+    else
+      error ->
+        _ = git.(["reset", "-q"])
+        error
+    end
+  end
+
+  @doc false
+  # The title as a conventional commit subject, and its type. A blank title
+  # becomes "chore: task <id>".
+  def subject(title, id \\ nil) do
+    title = (title || "") |> String.split("\n") |> hd() |> String.trim()
+
+    cond do
+      title == "" -> {"chore: task #{id}", "chore"}
+      match = Regex.run(@conventional, title) -> {title, Enum.at(match, 1)}
+      true -> {"chore: " <> title, "chore"}
     end
   end
 
   # The branch the worktree is on, or a new one for a detached worktree.
-  defp branch(path, new) do
-    case Git.run(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) do
+  defp branch(git, new) do
+    case git.(["symbolic-ref", "--quiet", "--short", "HEAD"]) do
       {:ok, current} ->
         {:ok, String.trim(current)}
 
       {:error, _} ->
-        with {:ok, _} <- Git.run(path, ["switch", "-q", "-c", new]), do: {:ok, new}
+        with {:ok, _} <- git.(["switch", "-q", "-c", new]), do: {:ok, new}
+    end
+  end
+
+  defp real(path) do
+    case Fio.Policy.real_path(path) do
+      {:ok, real} -> real
+      _ -> path
     end
   end
 
