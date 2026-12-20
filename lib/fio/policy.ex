@@ -425,7 +425,8 @@ defmodule Fio.Policy do
   defp default_effect(_ordinary), do: "alternate"
 
   defp decide(role, rule, "persona:" <> persona, _tags) do
-    with {:ok, %{"provider" => backend}} <- decide_task(%{"persona" => persona}) do
+    with {:ok, %{"provider" => backend}} <- decide_task(%{"persona" => persona}),
+         :ok <- usable(backend, rule, persona) do
       {:ok,
        decision(
          role,
@@ -533,6 +534,17 @@ defmodule Fio.Policy do
 
       choices ->
         {:ok, choices, failing}
+    end
+  end
+
+  defp usable(backend, rule, persona) do
+    case failing_backends() do
+      %{^backend => why} ->
+        {:error, :unavailable,
+         "rule #{rule.id} pins persona #{persona}, but its backend #{backend} is not usable: #{why}"}
+
+      _ ->
+        :ok
     end
   end
 

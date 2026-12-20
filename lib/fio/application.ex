@@ -18,6 +18,8 @@ defmodule Fio.Application do
       # Sample records for the screens until their facilities exist (package E).
       Fio.Fake.Store,
       Fio.MCP.executor_child_spec(),
+      # Unlinked work whose crash must not take its caller down (doctor checks).
+      {Task.Supervisor, name: Fio.TaskSupervisor},
       # The agent runner: gen_agent_server with its state in the data dir.
       Fio.Agents.Runtime,
       # Job changes into Activity.

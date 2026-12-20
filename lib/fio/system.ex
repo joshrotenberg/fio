@@ -49,9 +49,16 @@ defmodule Fio.System do
 
     results =
       backends
-      |> Task.async_stream(&backend_check(&1, checks[&1]),
-        timeout: 15_000,
-        on_timeout: :kill_task
+      # Not linked: a check that exits or throws fails that check, and does not
+      # take the caller (a tool call, a screen, Policy's routing) down with it.
+      |> then(
+        &Task.Supervisor.async_stream_nolink(
+          Fio.TaskSupervisor,
+          &1,
+          fn name -> backend_check(name, checks[name]) end,
+          timeout: 15_000,
+          on_timeout: :kill_task
+        )
       )
       |> Enum.zip(backends)
       |> Enum.map(fn

@@ -61,6 +61,25 @@ defmodule Fio.SystemTest do
     assert %{"status" => "fail"} = check(payload, "backend:claude")
   end
 
+  defmodule ExitingCheck do
+    def check, do: exit(:boom)
+  end
+
+  test "a check that exits fails that check and does not take the caller down" do
+    logged_in!()
+    original = Application.get_env(:fio, Fio.System)
+
+    Application.put_env(:fio, Fio.System,
+      provider_checks: %{"claude" => ExitingCheck, "codex" => Fio.System.Checks.Codex}
+    )
+
+    on_exit(fn -> Application.put_env(:fio, Fio.System, original) end)
+
+    payload = payload!(call_tool("system_doctor"))
+    assert %{"status" => "fail", "message" => "check crashed"} = check(payload, "backend:claude")
+    assert %{"status" => "pass"} = check(payload, "backend:codex")
+  end
+
   test "a backend without a check is unknown, not failing" do
     logged_in!()
     original = Application.get_env(:fio, Fio.System)

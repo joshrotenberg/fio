@@ -204,6 +204,61 @@ defmodule Fio.PolicyTest do
     owner
   end
 
+  test "concurrent starts alternate, and one key launches one task" do
+    tasks = concurrently(4, %{})
+
+    assert tasks |> Enum.frequencies_by(& &1["provider"]) |> Map.values() == [2, 2]
+
+    key = uniq("key")
+
+    ids = concurrently(3, %{"idempotency_key" => key}) |> Enum.map(& &1["task_id"])
+    assert length(Enum.uniq(ids)) == 1
+  end
+
+  defp concurrently(n, args) do
+    tasks =
+      1..n
+      |> Enum.map(fn _ ->
+        Task.async(fn ->
+          payload!(call_tool("tasks_start", Map.merge(%{"title" => "t", "prompt" => "x"}, args)))
+        end)
+      end)
+      |> Enum.map(&Task.await(&1, 15_000))
+      |> Enum.map(fn %{"ok" => true, "task" => task} -> task end)
+
+    for t <- tasks do
+      on_exit(fn -> GenAgentServer.stop_agent(t["agent"], server: Runtime.server()) end)
+      settle(t)
+    end
+
+    tasks
+  end
+
+  test "a persona an owner rule pins is refused when its backend is signed out" do
+    claude_signed_in(false)
+    owner = owner!()
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("policy_set", %{
+          "name" => "pin-" <> owner,
+          "scope" => "owner",
+          "scope_id" => owner,
+          "kind" => "mechanical",
+          "hook" => "task_start",
+          "effect" => %{"ordinary" => "persona:claude-builder"},
+          "source" => "test"
+        })
+      )
+
+    assert %{"error" => %{"code" => "unavailable", "message" => message}} =
+             payload!(
+               call_tool("tasks_start", %{"title" => "t", "prompt" => "x", "owner" => owner})
+             )
+
+    assert message =~ "not usable"
+  end
+
   test "an explicit persona is kept and the decision says so" do
     task = start!(%{"persona" => "codex-builder"})
     assert task["provider"] == "codex"

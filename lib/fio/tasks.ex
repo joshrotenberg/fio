@@ -164,15 +164,21 @@ defmodule Fio.Tasks do
   # A repeat of an idempotent start that already succeeded returns that task:
   # Policy's choice and the brief may differ by now. The same key with a
   # different request is refused.
+  # The row is read under the lock, so two starts with one key cannot both
+  # launch.
   defp start_or_replay(args, owner, key, request, caller) do
-    case Repo.get(Meta, hash(key)) do
-      %Meta{task_id: id} = meta when is_binary(id) -> replay(meta, request)
-      _ -> serialized(fn -> launch(args, owner, key, request, caller) end)
-    end
+    serialized(fn ->
+      case Repo.get(Meta, hash(key)) do
+        %Meta{task_id: id} = meta when is_binary(id) -> replay(meta, request)
+        _ -> launch(args, owner, key, request, caller)
+      end
+    end)
   end
 
-  # One start at a time: Policy's alternation reads the last decision.
-  defp serialized(fun), do: :global.trans({Fio.Policy, :task_start}, fun, [node()])
+  # One start at a time: Policy's alternation reads the last decision. Each
+  # caller is its own requester, or :global would let them all in at once.
+  defp serialized(fun),
+    do: :global.trans({{Fio.Policy, :task_start}, self()}, fun, [node()])
 
   defp replay(%Meta{task_id: id, request_hash: first} = meta, request) do
     if first in [nil, request],
