@@ -51,6 +51,7 @@ defmodule Fio.Context.Mirror do
           branch: cfg[:branch] || "main",
           owner_kinds: cfg[:owner_kinds] || ["project", "topic"],
           node_topic: cfg[:node_topic] || "fio",
+          url: cfg[:url],
           interval_ms: cfg[:interval_ms] || 60_000
         }
     end
@@ -68,9 +69,11 @@ defmodule Fio.Context.Mirror do
     :persistent_term.get(key, nil) || refresh_repo(cfg)
   end
 
+  # `url:` in the configuration, else the remote's `remote.<name>.url`.
   defp refresh_repo(cfg) do
     id =
-      case git(cfg, ["config", "--get", "remote.#{cfg.remote}.url"]) do
+      case cfg[:url] || git(cfg, ["config", "--get", "remote.#{cfg.remote}.url"]) do
+        url when is_binary(url) -> url
         {:ok, url} -> String.trim(url)
         _ -> "unknown:" <> cfg.path
       end
@@ -205,8 +208,13 @@ defmodule Fio.Context.Mirror do
       mark_conflicts(cfg, conflicts)
       edits = read_back(cfg)
       written = write_pending(cfg)
-      dropped = prepare_push(cfg)
-      pushed = push(cfg, fetched)
+
+      {dropped, pushed} =
+        case prepare_push(cfg) do
+          {:ok, dropped} -> {dropped, push(cfg, fetched)}
+          {:error, message} -> {[], push(cfg, {:error, message})}
+        end
+
       record_head(cfg)
 
       %{
@@ -227,7 +235,10 @@ defmodule Fio.Context.Mirror do
   defp upstream(cfg), do: "#{cfg.remote}/#{cfg.branch}"
 
   defp fetch(cfg) do
-    case git(cfg, ["fetch", "--quiet", "--no-tags", cfg.remote, cfg.branch], transport: true) do
+    # From the one configured URL, by full ref, into the remote-tracking ref.
+    refspec = "+refs/heads/#{cfg.branch}:refs/remotes/#{cfg.remote}/#{cfg.branch}"
+
+    case git(cfg, ["fetch", "--quiet", "--no-tags", cfg.repo, refspec], transport: true) do
       {:ok, _} -> :ok
       {:error, out} -> {:error, "fetch failed: " <> String.trim(out)}
     end
@@ -251,6 +262,9 @@ defmodule Fio.Context.Mirror do
       {:error, :foreign_head} ->
         refused("the clone has commits fio did not make")
 
+      {:error, {:other_repo, repo}} ->
+        refused("the clone was set up for #{repo}, but the configured url is #{cfg.repo}")
+
       {:error, out} ->
         {:error, String.trim(out)}
     end
@@ -258,6 +272,7 @@ defmodule Fio.Context.Mirror do
 
   defp head_ours(cfg, head) do
     case Repo.get(Clone, cfg.path) do
+      %Clone{repo: repo} when repo != cfg.repo -> {:error, {:other_repo, repo}}
       %Clone{head: ^head} -> :ok
       %Clone{} -> {:error, :foreign_head}
       nil -> no_local_commits(cfg)
@@ -466,13 +481,16 @@ defmodule Fio.Context.Mirror do
 
   # -- write
 
-  defp write_pending(cfg) do
+  defp write_pending(cfg, exclude \\ []) do
     pending =
-      from(r in Row, where: r.repo == ^cfg.repo and r.state == "pending", order_by: r.updated_at)
+      from(r in Row,
+        where: r.repo == ^cfg.repo and r.state == "pending" and r.entry_id not in ^exclude,
+        order_by: r.updated_at
+      )
       |> Repo.all()
 
     written = Enum.flat_map(pending, &write_one(cfg, &1))
-    reindex(cfg)
+    reindex(cfg, exclude)
     written
   end
 
@@ -605,9 +623,13 @@ defmodule Fio.Context.Mirror do
 
   # An index row lost to a rebase conflict is added again for files fio has
   # not pushed yet.
-  defp reindex(cfg) do
+  defp reindex(cfg, exclude) do
     rows =
-      from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path))
+      from(r in Row,
+        where:
+          r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path) and
+            r.entry_id not in ^exclude
+      )
       |> Repo.all()
 
     for row <- rows, %Entry{} = e <- [Repo.get(Entry, row.entry_id)] do
@@ -629,33 +651,76 @@ defmodule Fio.Context.Mirror do
 
   # -- before the push
 
-  # Each unpushed entry is checked again against the fetched upstream: the
-  # file must still take fio's edits there, and the entry must still
-  # qualify. If any fails, fio's unpushed commits are rebuilt from the
-  # upstream tip without it, so its edit is never in the pushed history.
+  # The whole outgoing range is checked against the fetched upstream, file
+  # by file: each changed file must be a section index or an entry file of
+  # this repository whose entry still qualifies and whose upstream status
+  # still takes fio's edits. If an entry fails, fio's unpushed commits are
+  # rebuilt from the upstream tip without it and checked again; its drop is
+  # recorded only once the rebuilt range passes. Anything else stops the push.
   defp prepare_push(cfg) do
-    rows =
-      from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed" and not is_nil(r.path))
-      |> Repo.all()
+    case validate_range(cfg) do
+      {:ok, []} -> {:ok, []}
+      {:ok, bad} -> rebuild(cfg, bad)
+      {:error, message} -> {:error, message}
+    end
+  end
 
-    bad = for row <- rows, why = push_block(cfg, row), do: {row, why}
+  defp rebuild(cfg, bad) do
+    bad_ids = Enum.map(bad, fn {row, _} -> row.entry_id end)
 
-    if bad == [] do
-      []
-    else
+    from(r in Row,
+      where: r.repo == ^cfg.repo and r.state == "committed" and r.entry_id not in ^bad_ids
+    )
+    |> Repo.update_all(set: [state: "pending", updated_at: DateTime.utc_now()])
+
+    with {:ok, _} <- git(cfg, ["reset", "--quiet", "--hard", upstream(cfg)]),
+         _ = record_head(cfg),
+         _ = write_pending(cfg, bad_ids),
+         {:ok, []} <- validate_range(cfg) do
       for {row, why} <- bad, do: drop(row, Repo.get(Entry, row.entry_id), why)
+      {:ok, bad_ids}
+    else
+      {:ok, still} ->
+        {:error,
+         "the rebuilt commits still change #{Enum.map_join(still, ", ", fn {r, _} -> r.path end)}"}
 
-      bad_ids = Enum.map(bad, fn {row, _} -> row.entry_id end)
+      {:error, out} ->
+        {:error, "rebuilding fio's commits failed: " <> String.trim(out)}
+    end
+  end
 
-      from(r in Row,
-        where: r.repo == ^cfg.repo and r.state == "committed" and r.entry_id not in ^bad_ids
-      )
-      |> Repo.update_all(set: [state: "pending", updated_at: DateTime.utc_now()])
+  defp validate_range(cfg) do
+    case git(cfg, ["diff", "--name-only", "-z", upstream(cfg), "HEAD"]) do
+      {:ok, out} ->
+        out
+        |> String.split(<<0>>, trim: true)
+        |> Enum.reduce_while({:ok, []}, &collect_outgoing(cfg, &1, &2))
 
-      {:ok, _} = git(cfg, ["reset", "--quiet", "--hard", upstream(cfg)])
-      record_head(cfg)
-      write_pending(cfg)
-      bad_ids
+      {:error, out} ->
+        {:error, String.trim(out)}
+    end
+  end
+
+  defp collect_outgoing(cfg, path, {:ok, bad}) do
+    case check_outgoing(cfg, path) do
+      :ok -> {:cont, {:ok, bad}}
+      {:bad, row, why} -> {:cont, {:ok, [{row, why} | bad]}}
+      {:error, message} -> {:halt, {:error, message}}
+    end
+  end
+
+  defp check_outgoing(_cfg, path) when path in ["decisions/README.md", "notes/README.md"], do: :ok
+
+  defp check_outgoing(cfg, path) do
+    case Repo.one(from(r in Row, where: r.repo == ^cfg.repo and r.path == ^path)) do
+      nil ->
+        {:error, "the outgoing commits change #{path}, which is not one of fio's entry files"}
+
+      row ->
+        case push_block(cfg, row) do
+          nil -> :ok
+          why -> {:bad, row, why}
+        end
     end
   end
 

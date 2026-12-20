@@ -256,17 +256,25 @@ defmodule Fio.Context.Mirror.File do
   # Top-level keys only (a nested `status:` is not the file's status); the
   # first occurrence of a key wins.
   defp parse_front(front) do
-    front
-    |> String.split("\n")
-    |> Enum.reject(&String.match?(&1, ~r/^[ \t]/))
-    |> Enum.flat_map(fn line ->
-      case String.split(line, ":", parts: 2) do
-        [k, v] -> [{String.trim(k), unquote_yaml(v)}]
-        _ -> []
-      end
-    end)
-    |> Enum.reverse()
-    |> Map.new()
+    pairs =
+      front
+      |> String.split("\n")
+      |> Enum.reject(&String.match?(&1, ~r/^[ \t]/))
+      |> Enum.flat_map(&front_pair/1)
+
+    map = pairs |> Enum.reverse() |> Map.new()
+
+    # Two top-level statuses: neither counts, and the file is not written.
+    if Enum.count(pairs, fn {k, _} -> k == "status" end) > 1,
+      do: Map.put(map, "status", "ambiguous (duplicate status keys)"),
+      else: map
+  end
+
+  defp front_pair(line) do
+    case String.split(line, ":", parts: 2) do
+      [k, v] -> [{String.trim(k), unquote_yaml(v)}]
+      _ -> []
+    end
   end
 
   # A decision's text is its Decision section; a note's, the body after its

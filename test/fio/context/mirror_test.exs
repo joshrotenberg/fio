@@ -389,6 +389,20 @@ defmodule Fio.Context.MirrorTest do
     refute sh!(josh, ["log", "-p"]) =~ "Not for the repo after all"
   end
 
+  test "a clone pointed at another repository is refused", %{remote: remote} do
+    cfg = Mirror.config()
+    mirrored!("Bound to its repository")
+    other = remote <> "-copy.git"
+    sh!(Path.dirname(remote), ["clone", "--quiet", "--bare", remote, other])
+    sh!(cfg.path, ["config", "remote.origin.url", other])
+    assert %{error: "refused: the clone was set up for " <> _} = Mirror.sync()
+  end
+
+  test "duplicate top-level status keys count as not writable" do
+    content = "---\ntitle: x\nstatus: proposed\nstatus: adopted\n---\n# x\n\n## Decision\n\ny\n"
+    refute Fio.Context.Mirror.File.parse(content, "decision").status in ["proposed", "adopted"]
+  end
+
   test "a nested status does not count as the file's" do
     content =
       "---\ntitle: x\nstatus: adopted\nmeta:\n  status: proposed\n---\n# x\n\n## Decision\n\ny\n"
