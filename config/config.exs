@@ -20,6 +20,7 @@ config :fio,
     Fio.Tasks.Report,
     Fio.Policy,
     Fio.Context,
+    Fio.Attention,
     Fio.System
   ],
   generators: [timestamp_type: :utc_datetime]
@@ -44,7 +45,8 @@ codex_worker_tools = ~w(tasks_update task_update context_put context_get context
 codex_owner_tools =
   ~w(nodes_self owners_get owners_rotate tasks_start tasks_get tasks_list tasks_message
      tasks_stop tasks_close agents_job_get agents_job_wait policy_brief policy_check
-     context_put context_get context_list context_search context_brief)
+     context_put context_get context_list context_search context_brief
+     attention_ask attention_list)
 
 codex_tools = fn tools ->
   [~s(mcp_servers.fio.enabled_tools=#{JSON.encode!(tools)})] ++

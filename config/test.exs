@@ -43,6 +43,7 @@ config :fio,
     Fio.Tasks.Report,
     Fio.Policy,
     Fio.Context,
+    Fio.Attention,
     Fio.System,
     Fio.Test.Sample
   ],
