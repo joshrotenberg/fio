@@ -86,19 +86,33 @@ defmodule Fio.TasksTest do
         })
       )
 
-    # The owner's launched agent can reach fio with the scoped token.
-    %{"ok" => true} = payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "x"}))
     on_exit(fn -> GenAgentServer.stop_agent("owner-" <> owner, server: Runtime.server()) end)
-    {:ok, agent} = GenAgentServer.get_agent("owner-" <> owner, server: Runtime.server())
 
-    config = agent["options"]["mcp_config"] |> File.read!() |> JSON.decode!()
+    # The owner's own session calls tasks_start with the connection it was
+    # launched with (the fake backend reads its mcp_config, as Claude does).
+    args =
+      JSON.encode!(%{
+        "title" => "from the owner",
+        "prompt" => "x",
+        "persona" => "claude-builder",
+        "owner" => owner,
+        "tags" => ["asked_by:x"]
+      })
 
-    assert config["mcpServers"]["fio"]["headers"]["Authorization"] ==
-             "Bearer " <> Fio.MCP.state().tokens.scoped
+    %{"ok" => true, "job" => %{"status" => "completed"}} =
+      payload!(
+        call_tool("owners_ask", %{
+          "name" => owner,
+          "prompt" => "fio-call:tasks_start " <> args,
+          "wait_seconds" => 5
+        })
+      )
 
-    task = start!(%{"owner" => owner, "tags" => ["asked_by:x"]}, access: :scoped)
-    assert task["started_by"] == "scoped"
-    assert task["owner"] == owner
+    %{"tasks" => [row]} = payload!(call_tool("tasks_list", %{"owner" => owner}))
+    assert row["started_by"] == "scoped"
+    assert row["owner"] == owner
+    %{"task" => task} = payload!(call_tool("tasks_get", %{"task_id" => row["task_id"]}))
+    on_exit(fn -> GenAgentServer.stop_agent(task["agent"], server: Runtime.server()) end)
     assert job(task["job"])["labels"]["fio.parent"] == owner
 
     assert %{"error" => %{"code" => "not_found"}} =
@@ -113,9 +127,18 @@ defmodule Fio.TasksTest do
   end
 
   test "a worker reports needs_input on its own task only, and a message resumes it" do
-    task = start!()
+    # The worker reports by itself, through its own launch connection.
+    task = start!(%{"prompt" => "fio-report:needs_input"})
     other = start!()
     settled(task)
+
+    wait_until(fn ->
+      match?(
+        %{"task" => %{"state" => "needs_input"}},
+        payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
+      )
+    end)
+
     key = report_key(task)
 
     report = %{"task_id" => task["task_id"], "state" => "needs_input", "question" => "which?"}
@@ -130,7 +153,8 @@ defmodule Fio.TasksTest do
                )
              )
 
-    # The name gen_agent_server's prompt gives the worker works too.
+    # By hand with the right key, under the name gen_agent_server's prompt
+    # gives the worker.
     assert %{"task" => %{"state" => "needs_input", "question" => "which?"}} =
              payload!(
                call_tool("task_update", Map.put(report, "report_key", key), access: :runner)
@@ -151,6 +175,9 @@ defmodule Fio.TasksTest do
       payload!(call_tool("tasks_message", %{"task_id" => task["task_id"], "text" => "the first"}))
 
     assert job(next)["agent"] == task["agent"]
+    wait_until(fn -> job(next)["status"] == "completed" end)
+    # The answer reached the same conversation.
+    assert job(next)["result"]["text"] =~ "history=1"
 
     # The answer cleared the question and the same conversation continued.
     %{"task" => resumed} = payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
@@ -183,6 +210,26 @@ defmodule Fio.TasksTest do
     again = start!(%{"idempotency_key" => key})
     assert again["task_id"] == first["task_id"]
     assert report_key(again) == report_key(first)
+  end
+
+  test "named principals cannot use tasks yet" do
+    for {tool, args} <- [
+          {"tasks_start", %{"title" => "t", "prompt" => "x", "persona" => "claude-builder"}},
+          {"tasks_list", %{}}
+        ] do
+      assert %{"error" => %{"code" => "forbidden"}} =
+               payload!(call_tool(tool, args, access: {:principal, "owner-a"}))
+    end
+  end
+
+  test "the connection file is readable by the node user only" do
+    task = start!()
+    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+    path = agent["options"]["mcp_config"]
+    File.chmod!(path, 0o644)
+    _ = start!()
+    assert %File.Stat{mode: mode} = File.stat!(path)
+    assert Bitwise.band(mode, 0o777) == 0o600
   end
 
   test "unknown tasks are not_found" do

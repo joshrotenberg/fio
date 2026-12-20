@@ -23,6 +23,7 @@ defmodule Fio.Test.FakeAgentBackend do
       permission_mode: %{type: :atom, values: [:default, :accept_edits, :plan], sensitive: true},
       sandbox: %{type: :atom, values: [:read_only, :workspace_write], sensitive: true},
       approval_policy: %{type: :atom, values: [:never, :on_request], sensitive: true},
+      skip_git_repo_check: %{type: :boolean, sensitive: true},
       allowed_tools: %{type: :list, sensitive: true},
       model: %{type: :string},
       working_dir: %{type: :string, sensitive: true},
@@ -70,6 +71,9 @@ defmodule Fio.Test.FakeAgentBackend do
               "session-slow:" <> ms ->
                 {[Event.new(:session, %{session_id: sid})], {:sleep, String.to_integer(ms)}}
 
+              "fio-" <> _ ->
+                {fio_reply(session, prompt, sid), :done}
+
               _ ->
                 {reply(prompt, sid, history), :done}
             end
@@ -85,6 +89,54 @@ defmodule Fio.Test.FakeAgentBackend do
       )
 
     {:ok, stream, session}
+  end
+
+  # A worker or owner calling fio's MCP endpoint with the connection it was
+  # launched with (its mcp_config file), as a real session would:
+  #   "fio-call:<tool> <json args>"  calls a tool
+  #   "fio-report:<state>"           reports on its task with the task id
+  #                                  and report key from its own prompt
+  defp fio_reply(session, prompt, sid) do
+    {tool, args} =
+      case prompt do
+        "fio-call:" <> rest ->
+          [tool, json] = String.split(rest, " ", parts: 2)
+          {tool, JSON.decode!(json)}
+
+        "fio-report:" <> rest ->
+          [state | _] = String.split(rest, "\n", parts: 2)
+          [_, task] = Regex.run(~r/This work is task (task_[0-9a-f]+)/, prompt)
+          [_, key] = Regex.run(~r/report_key "([^"]+)"/, prompt)
+          {"task_update", %{"task_id" => task, "report_key" => key, "state" => state}}
+      end
+
+    text =
+      case mcp_token(session.opts) do
+        nil ->
+          "no fio connection"
+
+        token ->
+          headers = [{"host", Fio.MCPCase.host()}, {"authorization", "Bearer " <> token}]
+
+          Fio.MCPCase.rpc("tools/call", %{"name" => tool, "arguments" => args}, headers: headers)
+          |> Map.fetch!(:resp_body)
+      end
+
+    [
+      Event.new(:text, %{text: text}),
+      Event.new(:result, %{text: text, session_id: sid})
+    ]
+  end
+
+  defp mcp_token(opts) do
+    with path when is_binary(path) <- opts[:mcp_config] || opts["mcp_config"],
+         {:ok, body} <- File.read(path),
+         %{"mcpServers" => %{"fio" => %{"headers" => %{"Authorization" => "Bearer " <> t}}}} <-
+           JSON.decode!(body) do
+      t
+    else
+      _ -> nil
+    end
   end
 
   defp reply(prompt, sid, history) do

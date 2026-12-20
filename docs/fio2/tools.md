@@ -2525,7 +2525,7 @@ Output:
 One task with its latest state, report, question and outputs.
 
 - Access: admin, scoped
-- Calls: `Fio.Tasks.get/1`
+- Calls: `Fio.Tasks.get/2`
 - Annotations: `{"readOnlyHint":true}`
 
 Input:
@@ -2688,7 +2688,7 @@ Output:
 Tasks, most recently changed first. state needs_input lists the tasks waiting for an answer.
 
 - Access: admin, scoped
-- Calls: `Fio.Tasks.list/1`
+- Calls: `Fio.Tasks.list/2`
 - Annotations: `{"readOnlyHint":true}`
 
 Input:

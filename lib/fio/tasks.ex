@@ -149,7 +149,8 @@ defmodule Fio.Tasks do
   def start(args, caller) do
     owner = args["owner"]
 
-    with :ok <- owner_exists(owner),
+    with :ok <- shared(caller),
+         :ok <- owner_exists(owner),
          {:ok, provider} <- Fio.Agents.persona_backend(args["persona"]),
          {:ok, options} <- Fio.Agents.connection_options(args["persona"], :runner) do
       key = report_key(args["idempotency_key"])
@@ -195,13 +196,15 @@ defmodule Fio.Tasks do
   )
 
   @doc "One task."
-  @spec get(map()) :: Fio.Facility.result()
-  def get(%{"task_id" => id}) do
+  @spec get(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def get(%{"task_id" => id}, caller) do
     id = short_id(id)
 
-    case GenAgentServer.task_get(id, server: Runtime.server()) do
-      {:ok, task} -> {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
-      error -> error(error)
+    with :ok <- shared(caller) do
+      case GenAgentServer.task_get(id, server: Runtime.server()) do
+        {:ok, task} -> {:ok, %{"task" => to_data(task, Repo.get(Meta, id))}}
+        error -> error(error)
+      end
     end
   end
 
@@ -244,8 +247,12 @@ defmodule Fio.Tasks do
   )
 
   @doc "Tasks, newest change first."
-  @spec list(map()) :: Fio.Facility.result()
-  def list(args) do
+  @spec list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def list(args, caller) do
+    with :ok <- shared(caller), do: do_list(args)
+  end
+
+  defp do_list(args) do
     opts =
       [
         state: args["state"],
@@ -281,7 +288,8 @@ defmodule Fio.Tasks do
   def update(%{"task_id" => id} = args, caller) do
     id = short_id(id)
 
-    with :ok <- may_report(id, args["report_key"], caller) do
+    with :ok <- shared(caller),
+         :ok <- may_report(id, args["report_key"], caller) do
       opts =
         [
           state: args["state"],
@@ -337,6 +345,10 @@ defmodule Fio.Tasks do
   def message(%{"task_id" => id, "text" => text}, caller) do
     id = short_id(id)
 
+    with :ok <- shared(caller), do: do_message(id, text, caller)
+  end
+
+  defp do_message(id, text, caller) do
     case GenAgentServer.task_message(id, text, from: who(caller), server: Runtime.server()) do
       {:ok, result} ->
         broadcast(%{"kind" => "task_messaged", "task_id" => id})
@@ -371,6 +383,10 @@ defmodule Fio.Tasks do
   def stop(%{"task_id" => id} = args, caller) do
     id = short_id(id)
 
+    with :ok <- shared(caller), do: do_stop(id, args, caller)
+  end
+
+  defp do_stop(id, args, caller) do
     case GenAgentServer.task_stop(id, reason: args["reason"], server: Runtime.server()) do
       {:ok, task} ->
         changed(task, "task_stopped", "#{who(caller)} stopped task #{id}")
@@ -401,6 +417,10 @@ defmodule Fio.Tasks do
   def close(%{"task_id" => id, "outcome" => outcome} = args, caller) do
     id = short_id(id)
 
+    with :ok <- shared(caller), do: do_close(id, outcome, args, caller)
+  end
+
+  defp do_close(id, outcome, args, caller) do
     case GenAgentServer.task_close(id, outcome, note: args["note"], server: Runtime.server()) do
       {:ok, task} ->
         changed(task, "task_closed", "#{who(caller)} closed task #{id} as #{outcome}")
@@ -455,6 +475,15 @@ defmodule Fio.Tasks do
   end
 
   # ------------------------------------------------------------- helpers
+
+  # A named scoped principal reaches only what its scope selects, and tasks
+  # have no scope rules yet (as upstream, gen_agent_server 224): only admin,
+  # the shared scoped token and runners (with a report key) use them.
+  defp shared(%{"access" => access, "principal" => p})
+       when access in ["scoped", "runner"] and is_binary(p) and p not in ["", access],
+       do: {:error, :forbidden, "named principals cannot use tasks yet"}
+
+  defp shared(_caller), do: :ok
 
   defp owner_exists(nil), do: :ok
 

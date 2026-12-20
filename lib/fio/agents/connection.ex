@@ -92,14 +92,21 @@ defmodule Fio.Agents.Connection do
         }
       })
 
-    unless File.read(path) == {:ok, content} do
-      tmp = path <> ".tmp"
-      File.write!(tmp, content)
-      File.chmod!(tmp, 0o600)
-      File.rename!(tmp, path)
-    end
+    if File.read(path) == {:ok, content},
+      do: File.chmod!(path, 0o600),
+      else: write_private!(path, content)
 
     path
+  end
+
+  # Created empty with mode 0600 under a name no other writer uses, filled,
+  # then moved into place, so the token is never readable by others.
+  defp write_private!(path, content) do
+    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+    File.write!(tmp, "", [:exclusive])
+    File.chmod!(tmp, 0o600)
+    File.write!(tmp, content)
+    File.rename!(tmp, path)
   end
 
   defp fill(value, values) when is_binary(value),

@@ -13,7 +13,9 @@ defmodule Fio.Agents.Runtime do
 
   # fio's own tokens never reach an agent's environment (gen_agent_server
   # already scrubs its own token variables).
-  @scrub_env ~w(FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN)
+  # FIO_MCP_TOKEN is the connection token a Codex agent is given explicitly
+  # (Fio.Agents.Connection); explicit env wins over this list.
+  @scrub_env ~w(FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN FIO_MCP_TOKEN)
 
   @passthrough [
     :base,

@@ -84,7 +84,12 @@ config :fio, Fio.Agents,
       "backend" => "codex",
       "description" =>
         "Codex, writes code: edits files and runs commands in its working directory.",
-      "options" => %{"sandbox" => "workspace_write", "approval_policy" => "never"}
+      # Agents run in <data>/agents/work, which is not a git repository.
+      "options" => %{
+        "sandbox" => "workspace_write",
+        "approval_policy" => "never",
+        "skip_git_repo_check" => true
+      }
     },
     "claude-reviewer" => %{
       "backend" => "claude",
@@ -94,7 +99,11 @@ config :fio, Fio.Agents,
     "codex-reviewer" => %{
       "backend" => "codex",
       "description" => "Codex, reviews: reads and reports, changes nothing.",
-      "options" => %{"sandbox" => "read_only", "approval_policy" => "never"}
+      "options" => %{
+        "sandbox" => "read_only",
+        "approval_policy" => "never",
+        "skip_git_repo_check" => true
+      }
     }
   }
 
