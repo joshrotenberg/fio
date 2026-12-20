@@ -797,7 +797,13 @@ defmodule Fio.Tasks do
          {:ok, task} <- fetch_task(id),
          :ok <- task_owner_caller(task, caller),
          :ok <- expected(task, args["expected_question"]) do
-      do_message(id, text, caller, waiting_on(task))
+      do_message(
+        id,
+        text,
+        caller,
+        args["expected_question"] || waiting_on(task),
+        args["expected_question"]
+      )
     end
   end
 
@@ -833,20 +839,26 @@ defmodule Fio.Tasks do
 
   defp task_owner_caller(_task, _caller), do: {:error, :forbidden, "not allowed"}
 
+  # An early, friendlier refusal; gen_agent_server checks again in the same
+  # call that sends, so an answer never reaches a newer question.
   defp expected(_task, nil), do: :ok
 
   defp expected(%{"state" => "needs_input", "question" => q}, q), do: :ok
 
-  defp expected(task, _q),
-    do:
-      {:error, :conflict,
-       "task #{task["id"]} no longer waits on that question (it is #{task["state"]})"}
+  defp expected(task, _q), do: question_changed(task["id"])
+
+  defp question_changed(id),
+    do: {:error, :conflict, "task #{id} no longer waits on that question"}
 
   defp waiting_on(%{"state" => "needs_input", "question" => q}), do: q
   defp waiting_on(_task), do: nil
 
-  defp do_message(id, text, caller, question) do
-    case GenAgentServer.task_message(id, text, from: who(caller), server: Runtime.server()) do
+  # `question`: what the text answers. Sent as expected_question when the
+  # caller gave one, and used to settle only that question's item.
+  defp do_message(id, text, caller, question, expected) do
+    opts = [from: who(caller), expected_question: expected, server: Runtime.server()]
+
+    case GenAgentServer.task_message(id, text, opts) do
       {:ok, result} ->
         broadcast(%{"kind" => "task_messaged", "task_id" => id})
 
@@ -1166,6 +1178,14 @@ defmodule Fio.Tasks do
   defp error({:error, {:unknown_task, id}}), do: {:error, :not_found, "task #{id} not found"}
   defp error({:error, :unreachable}), do: {:error, :not_found, "task not found"}
   defp error({:error, :task_closed}), do: {:error, :closed, "the task is closed"}
+
+  defp error({:error, :question_changed}),
+    do: {:error, :conflict, "the task no longer waits on that question"}
+
+  defp error({:error, {:delivery_failed, _agent, :not_live}}),
+    do:
+      {:error, :unavailable,
+       "the running turn cannot take an answer now; it was not sent, so try again when the task's job has finished"}
 
   defp error({:error, :idempotency_conflict}),
     do: {:error, :conflict, "idempotency_key was used for a different request"}
