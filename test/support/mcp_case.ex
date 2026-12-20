@@ -24,6 +24,18 @@ defmodule Fio.MCPCase do
   setup tags do
     if tags[:async], do: raise("use Fio.MCPCase without async: true (shared sandbox)")
     Fio.DataCase.setup_sandbox(tags)
+
+    # Runs after the test's own on_exit callbacks (agents stopped) and before
+    # the sandbox owner stops: the feed writes what those jobs changed while
+    # this test still owns the connection, not into the next test's.
+    on_exit(fn ->
+      try do
+        Fio.Agents.Feed.sync()
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
     :ok
   end
 

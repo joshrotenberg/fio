@@ -39,6 +39,7 @@ defmodule Fio.Agents do
     ]
 
   alias Fio.Agents.{Connection, Meta, Requests, Runtime}
+  alias Fio.Handovers.Handover
   alias Fio.MCP.Tokens
   alias GenAgentServer.{RunnerView, Scope}
 
@@ -696,6 +697,86 @@ defmodule Fio.Agents do
     end
   end
 
+  tool(:rotate,
+    description:
+      "Rotate a named agent's session: record a handover note and reset its conversation; " <>
+        "its next submitted prompt opens with the node's brief and the note. Refused while " <>
+        "the agent is busy, and for an agent an owner holds (use owners_rotate).",
+    access: @admin,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "agent" => @agent_name,
+        "note" => %{
+          "type" => "string",
+          "minLength" => 1,
+          "maxLength" => 20_000,
+          "description" => "What is in flight, open questions, next steps."
+        }
+      },
+      "required" => ["agent", "note"]
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{"agent" => @object, "handover" => @object},
+      "required" => ["agent", "handover"]
+    }
+  )
+
+  @doc "Rotates a named agent's session."
+  @spec rotate(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def rotate(%{"agent" => name, "note" => note}, caller) do
+    case read_agent(name) do
+      nil ->
+        {:error, :not_found, "agent #{inspect(name)} not found"}
+
+      %{"ephemeral" => true} ->
+        {:error, :invalid_input, "a run agent is disposed of when it finishes; nothing to rotate"}
+
+      agent ->
+        if owner_of(agent),
+          do:
+            {:error, :conflict,
+             "agent #{name} is held by owner #{owner_of(agent)}; use owners_rotate"},
+          else: do_rotate(name, note, caller)
+    end
+  end
+
+  defp do_rotate(name, note, caller) do
+    case GenAgentServer.update_agent(name, %{"reset_session" => true}, server: Runtime.server()) do
+      {:error, :busy} ->
+        {:error, :conflict, "agent #{name} is busy with a turn; rotate it when the turn settles"}
+
+      {:ok, _} = ok ->
+        handover = Fio.Handovers.write("agent", name, nil, note, who(caller))
+        :ok = Fio.Handovers.applied("agent", name)
+        rotated(name, caller)
+
+        reply(ok, caller, fn _ ->
+          %{
+            "agent" => read_agent(name),
+            "handover" => Handover.to_data(Fio.Handovers.latest("agent", name) || handover)
+          }
+        end)
+
+      error ->
+        reply(error, caller)
+    end
+  end
+
+  defp rotated(name, caller) do
+    Fio.Activity.append(%{
+      "facility" => "agents",
+      "kind" => "agent_rotated",
+      "subject" => name,
+      "summary" => String.slice("#{who(caller)} rotated agent #{name}'s session", 0, 500)
+    })
+  end
+
+  defp who(%{"principal" => p}) when is_binary(p) and p != "", do: p
+  defp who(%{"access" => access}), do: access
+  defp who(_caller), do: "unknown"
+
   tool(:agent_stop,
     description: "Stop and delete an agent, including one whose saved definition is invalid.",
     access: @admin,
@@ -813,7 +894,12 @@ defmodule Fio.Agents do
         |> put_parent_job(args)
         |> with_scope(caller)
 
-      started(outcome(fn -> GenAgentServer.submit(name, prompt, opts) end), caller)
+      # The first prompt after agents_rotate opens with the brief and the note.
+      handover = Fio.Handovers.undelivered("agent", name)
+      prompt = if handover, do: rotated_opening(handover, prompt), else: prompt
+      result = outcome(fn -> GenAgentServer.submit(name, prompt, opts) end)
+      if handover && match?({:ok, _}, result), do: Fio.Handovers.delivered(handover)
+      started(result, caller)
     end
 
     Requests.once(
@@ -824,6 +910,15 @@ defmodule Fio.Agents do
       start,
       &started(&1, args, 0, caller)
     )
+  end
+
+  defp rotated_opening(handover, prompt) do
+    {:ok, %{"text" => brief}} = Fio.Policy.brief(%{})
+
+    brief =
+      [brief, Fio.Policy.rotation_text(nil)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+
+    Fio.Handovers.opening(brief, handover, "The prompt", prompt)
   end
 
   tool(:run,

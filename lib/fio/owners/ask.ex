@@ -8,13 +8,17 @@ defmodule Fio.Owners.Ask do
     field :tags, {:array, :string}, default: []
     field :request_key, :string
     field :request_hash, :string
+    field :epoch, :integer, default: 1
     field :started_by, :string
     field :inserted_at, :utc_datetime_usec
   end
 
-  def to_data(%__MODULE__{} = a) do
+  @doc "The ask; stale when it was sent before the owner's current epoch."
+  def to_data(%__MODULE__{} = a, current_epoch \\ nil) do
     %{
       "job_id" => a.job_id,
+      "epoch" => a.epoch,
+      "stale" => is_integer(current_epoch) and a.epoch < current_epoch,
       "owner" => a.owner,
       "tags" => a.tags,
       "started_by" => a.started_by,

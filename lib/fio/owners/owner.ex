@@ -16,6 +16,7 @@ defmodule Fio.Owners.Owner do
     field :persona, :string
     field :agent, :string
     field :state, :string, default: "active"
+    field :epoch, :integer, default: 1
     timestamps(type: :utc_datetime_usec)
   end
 
@@ -68,6 +69,7 @@ defmodule Fio.Owners.Owner do
       "persona" => o.persona,
       "agent" => o.agent,
       "state" => o.state,
+      "epoch" => o.epoch,
       "node" => Fio.Node.name()
     }
   end

@@ -26,17 +26,19 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_persona_get`](#agents_persona_get) | admin, scoped | A persona's full definition: backend, description, extends and options. Option values that can carry credentials read as "[redacted]". |
 | [`agents_persona_list`](#agents_persona_list) | admin, scoped | Saved personas: reusable agent definitions (a backend plus its options). Each entry is {name, extends, backend, available, description}; backend is the one the persona resolves to, and available says whether this node can run it. |
 | [`agents_persona_put`](#agents_persona_put) | admin | Create or replace a persona. The backend validates the options before anything is saved. Running agents pick up a change with agent_update. |
+| [`agents_rotate`](#agents_rotate) | admin | Rotate a named agent's session: record a handover note and reset its conversation; its next submitted prompt opens with the node's brief and the note. Refused while the agent is busy, and for an agent an owner holds (use owners_rotate). |
 | [`agents_run`](#agents_run) | admin, scoped | Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options. |
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 | [`owners_ask`](#owners_ask) | admin | Send a prompt to an owner and get its job back. The owner's agent starts on first use. tags are recorded with the ask, such as asked_by:<owner id> when relaying an ask from another owner. |
 | [`owners_create`](#owners_create) | admin | Register an owner: a long-running agent for one subject (a repository, a set of repositories or a topic). Its agent starts on the first owners_ask. |
-| [`owners_get`](#owners_get) | admin, scoped | One owner, with its recent asks (newest first). |
+| [`owners_get`](#owners_get) | admin, scoped | One owner, with its recent asks (newest first) and its latest handover note. |
 | [`owners_list`](#owners_list) | admin, scoped | Owners on this node, by name. Retired owners only with include_retired. |
 | [`owners_pause`](#owners_pause) | admin | Pause an owner: asks are refused until owners_resume. Its agent keeps its session. |
 | [`owners_resume`](#owners_resume) | admin | Resume a paused owner. |
 | [`owners_retire`](#owners_retire) | admin | Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept. |
+| [`owners_rotate`](#owners_rotate) | admin, scoped | Rotate an owner's session: write a handover note, raise its epoch, and give the next ask a fresh session that opens with the Policy brief and the note. Refused while an ask of the current epoch is in flight unless force; a forced rotate cancels nothing, and those asks finish under the old session and read as stale. |
 | [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes. |
 | [`policy_brief`](#policy_brief) | admin, scoped | The instructions a session in a scope opens with: the repository's AGENTS.md or CLAUDE.md as project facts, then the node's rules and the owner's overrides. |
 | [`policy_check`](#policy_check) | admin, scoped | What applies at a hook, and why. task_start with task_id: the decision recorded when the task started. task_start without one: what would be decided now for owner and tags. agent_start: the rules and files that make up the brief. |
@@ -1007,6 +1009,61 @@ Output:
 }
 ```
 
+### agents_rotate
+
+Rotate a named agent's session: record a handover note and reset its conversation; its next submitted prompt opens with the node's brief and the note. Refused while the agent is busy, and for an agent an owner holds (use owners_rotate).
+
+- Access: admin
+- Calls: `Fio.Agents.rotate/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "description": "Agent name.",
+      "type": "string"
+    },
+    "note": {
+      "description": "What is in flight, open questions, next steps.",
+      "maxLength": 20000,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "note"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "agent": {
+      "type": "object"
+    },
+    "handover": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok",
+    "agent",
+    "handover"
+  ],
+  "type": "object"
+}
+```
+
 ### agents_agent_stop
 
 Stop and delete an agent, including one whose saved definition is invalid.
@@ -1463,6 +1520,10 @@ Output:
           },
           "type": "array"
         },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -1504,6 +1565,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -1519,7 +1581,7 @@ Output:
 
 ### owners_get
 
-One owner, with its recent asks (newest first).
+One owner, with its recent asks (newest first) and its latest handover note.
 
 - Access: admin, scoped
 - Calls: `Fio.Owners.get/1`
@@ -1553,11 +1615,18 @@ Output:
           "at": {
             "type": "string"
           },
+          "epoch": {
+            "type": "integer"
+          },
           "job_id": {
             "type": "string"
           },
           "owner": {
             "type": "string"
+          },
+          "stale": {
+            "description": "Sent before the owner's current epoch: its answer is from an old session.",
+            "type": "boolean"
           },
           "started_by": {
             "type": "string"
@@ -1571,6 +1640,8 @@ Output:
         },
         "required": [
           "job_id",
+          "epoch",
+          "stale",
           "owner",
           "tags",
           "started_by",
@@ -1579,6 +1650,41 @@ Output:
         "type": "object"
       },
       "type": "array"
+    },
+    "handover": {
+      "properties": {
+        "applied_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "delivered_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "epoch": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "written_by": {
+          "type": "string"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "ok": {
       "const": true
@@ -1593,6 +1699,10 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
         },
         "id": {
           "type": "string"
@@ -1635,6 +1745,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -1643,7 +1754,8 @@ Output:
   "required": [
     "ok",
     "owner",
-    "asks"
+    "asks",
+    "handover"
   ],
   "type": "object"
 }
@@ -1702,6 +1814,10 @@ Output:
             },
             "type": "array"
           },
+          "epoch": {
+            "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -1743,6 +1859,7 @@ Output:
           "persona",
           "agent",
           "state",
+          "epoch",
           "node"
         ],
         "type": "object"
@@ -1822,6 +1939,10 @@ Output:
           },
           "type": "array"
         },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -1863,6 +1984,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -1919,6 +2041,10 @@ Output:
           },
           "type": "array"
         },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -1960,6 +2086,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -2016,6 +2143,10 @@ Output:
           },
           "type": "array"
         },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -2057,6 +2188,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -2113,6 +2245,10 @@ Output:
           },
           "type": "array"
         },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -2154,6 +2290,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -2162,6 +2299,162 @@ Output:
   "required": [
     "ok",
     "owner"
+  ],
+  "type": "object"
+}
+```
+
+### owners_rotate
+
+Rotate an owner's session: write a handover note, raise its epoch, and give the next ask a fresh session that opens with the Policy brief and the note. Refused while an ask of the current epoch is in flight unless force; a forced rotate cancels nothing, and those asks finish under the old session and read as stale.
+
+- Access: admin, scoped
+- Calls: `Fio.Owners.rotate/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "force": {
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
+      "type": "string"
+    },
+    "note": {
+      "description": "What is in flight, open questions, next steps.",
+      "maxLength": 20000,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "note"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "handover": {
+      "properties": {
+        "applied_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "delivered_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "epoch": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "written_by": {
+          "type": "string"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "in_flight": {
+      "description": "Jobs of the old epoch still running; the session resets after them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "owner": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "repo",
+            "project",
+            "topic"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "retired"
+          ],
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "subject",
+        "checkouts",
+        "persona",
+        "agent",
+        "state",
+        "epoch",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "owner",
+    "handover",
+    "in_flight"
   ],
   "type": "object"
 }
@@ -2224,11 +2517,18 @@ Output:
         "at": {
           "type": "string"
         },
+        "epoch": {
+          "type": "integer"
+        },
         "job_id": {
           "type": "string"
         },
         "owner": {
           "type": "string"
+        },
+        "stale": {
+          "description": "Sent before the owner's current epoch: its answer is from an old session.",
+          "type": "boolean"
         },
         "started_by": {
           "type": "string"
@@ -2242,6 +2542,8 @@ Output:
       },
       "required": [
         "job_id",
+        "epoch",
+        "stale",
         "owner",
         "tags",
         "started_by",
@@ -2265,6 +2567,10 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "epoch": {
+          "description": "Raised by one at each owners_rotate (design.md, Session rotation).",
+          "type": "integer"
         },
         "id": {
           "type": "string"
@@ -2307,6 +2613,7 @@ Output:
         "persona",
         "agent",
         "state",
+        "epoch",
         "node"
       ],
       "type": "object"
@@ -4241,7 +4548,8 @@ Input:
     "hook": {
       "enum": [
         "agent_start",
-        "task_start"
+        "task_start",
+        "session_rotate"
       ],
       "type": "string"
     },
