@@ -4,6 +4,7 @@ defmodule Fio.TasksTest do
   import Ecto.Query
 
   alias Fio.Agents.Runtime
+  alias Fio.Test.FakeAgentBackend
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
@@ -29,10 +30,23 @@ defmodule Fio.TasksTest do
     job
   end
 
-  # The key fio put in the worker's prompt.
+  # The key gen_agent_server put in the worker's first prompt, as the fake
+  # backend received it (job previews never show it).
   defp report_key(task) do
-    [_, key] = Regex.run(~r/report_key "([^"]+)"/, job(task["job"])["prompt"])
-    key
+    marker = "This work is task #{task["task_id"]}."
+
+    FakeAgentBackend.table()
+    |> :ets.tab2list()
+    |> Enum.flat_map(fn {_sid, prompts} -> prompts end)
+    |> Enum.filter(&String.contains?(&1, marker))
+    |> Enum.find_value(&key_in/1)
+  end
+
+  defp key_in(prompt) do
+    case Regex.run(~r/report_key "([^"]+)"/, prompt) do
+      [_, key] -> key
+      nil -> nil
+    end
   end
 
   defp settled(task) do
@@ -50,7 +64,7 @@ defmodule Fio.TasksTest do
     assert task["provider"] == "claude"
     assert task["id"] == Fio.Node.id("task", task["task_id"])
 
-    assert %{"fio.kind" => "task", "fio.parent" => "leader", "fio.report" => hash} =
+    assert %{"fio.kind" => "task", "fio.parent" => "leader", "fio.start" => hash} =
              job(task["job"])["labels"]
 
     assert byte_size(hash) == 64
@@ -298,7 +312,8 @@ defmodule Fio.TasksTest do
     assert %{"error" => %{"code" => "forbidden"}} =
              payload!(call_tool("tasks_update", report, access: :runner))
 
-    assert %{"error" => %{"code" => "forbidden"}} =
+    # A wrong key is not_found, as for a task the caller cannot reach.
+    assert %{"error" => %{"code" => "not_found"}} =
              payload!(
                call_tool("tasks_update", Map.put(report, "report_key", report_key(other)),
                  access: :runner
@@ -361,7 +376,7 @@ defmodule Fio.TasksTest do
     first = start!(%{"idempotency_key" => key})
     again = start!(%{"idempotency_key" => key})
     assert again["task_id"] == first["task_id"]
-    assert report_key(again) == report_key(first)
+    assert again["job"] == first["job"]
   end
 
   test "a report that arrives before the start returns is accepted" do
@@ -376,7 +391,7 @@ defmodule Fio.TasksTest do
         set: [task_id: nil]
       )
 
-    # Nor a task launched with another key, even one no row holds.
+    # Its key does not reach a task launched by another start.
     other = start!()
 
     {1, _} =
@@ -385,7 +400,7 @@ defmodule Fio.TasksTest do
         set: [task_id: nil]
       )
 
-    assert %{"error" => %{"code" => "forbidden"}} =
+    assert %{"error" => %{"code" => "not_found"}} =
              payload!(
                call_tool(
                  "tasks_update",

@@ -55,7 +55,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`tasks_message`](#tasks_message) | admin, scoped | Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent). |
 | [`tasks_start`](#tasks_start) | admin, scoped | Start a task: a named agent running persona works on prompt and reports with tasks_update. owner is the owner it is for, if any. A review names the task it reviews with the tag review_of:<task id>. |
 | [`tasks_stop`](#tasks_stop) | admin, scoped | Cancel a task's job and mark it stopped. It can be messaged to resume. |
-| [`tasks_update`](#tasks_update) | admin, scoped, runner | The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt. |
+| [`tasks_update`](#tasks_update) | admin, scoped, runner | The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt; gen_agent_server checks it. |
 
 ## Facility `nodes`
 
@@ -3124,7 +3124,7 @@ Output:
 
 ### tasks_update
 
-The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt.
+The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt; gen_agent_server checks it.
 
 - Access: admin, scoped, runner
 - Calls: `Fio.Tasks.update/2`

@@ -2,7 +2,7 @@ defmodule Fio.Tasks.Meta do
   @moduledoc false
   use Ecto.Schema
 
-  @primary_key {:report_key_hash, :string, autogenerate: false}
+  @primary_key {:start_key_hash, :string, autogenerate: false}
   schema "tasks_meta" do
     field :task_id, :string
     field :started_by, :string
