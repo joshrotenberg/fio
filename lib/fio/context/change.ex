@@ -12,6 +12,7 @@ defmodule Fio.Context.Change do
     field :kind, :string
     field :text, :string
     field :author, :string
+    field :handover, :boolean, default: false
     field :at, :utc_datetime_usec
   end
 end

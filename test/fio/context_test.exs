@@ -346,6 +346,46 @@ defmodule Fio.ContextTest do
     refute prompt =~ "written later"
   end
 
+  test "a task cannot read its owner's handover note by any path" do
+    owner = owner!()
+    {_task, tkey} = task!(owner)
+    okey = Keys.issue("owner", owner)
+    %{"cursor" => cursor} = payload!(call_tool("context_changes", %{}, as_task(tkey)))
+
+    {:ok, note} =
+      Fio.Repo.transaction(fn ->
+        Fio.Context.write_handover(owner, "secret handover plan", "admin")
+      end)
+
+    id = Fio.Node.id("context", note.id)
+    seen? = fn entries -> Enum.any?(entries, &(&1["id"] == id)) end
+
+    # get
+    assert code(call_tool("context_get", %{"id" => id}, as_task(tkey))) in [
+             "not_found",
+             "forbidden"
+           ]
+
+    assert payload!(call_tool("context_get", %{"id" => id}, as_owner(okey)))["entry"]["id"] == id
+    # list
+    refute seen?.(payload!(call_tool("context_list", %{}, as_task(tkey)))["entries"])
+    assert seen?.(payload!(call_tool("context_list", %{}, as_owner(okey)))["entries"])
+    # search
+    refute seen?.(
+             payload!(call_tool("context_search", %{"query" => "secret handover"}, as_task(tkey)))[
+               "entries"
+             ]
+           )
+
+    # changes: snapshot and after a cursor
+    refute seen?.(payload!(call_tool("context_changes", %{}, as_task(tkey)))["entries"] || [])
+
+    changes =
+      payload!(call_tool("context_changes", %{"cursor" => cursor}, as_task(tkey)))["changes"]
+
+    refute Enum.any?(changes, &(&1["entry"]["id"] == id))
+  end
+
   defp prompt_of(job_id) do
     caller = %{"access" => "admin", "principal" => ""}
 

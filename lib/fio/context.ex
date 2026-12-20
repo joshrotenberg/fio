@@ -40,6 +40,7 @@ defmodule Fio.Context do
       "text" => %{"type" => "string"},
       "author" => %{"type" => "string"},
       "revision" => %{"type" => "integer"},
+      "handover" => %{"type" => "boolean"},
       "at" => %{"type" => "string"}
     },
     "required" => ~w(id scope scope_id kind text author revision at)
@@ -290,6 +291,8 @@ defmodule Fio.Context do
   defp readable?({"owner", o}, %Entry{scope: "owner", scope_id: o}), do: true
   defp readable?({"owner", o}, %Entry{scope: "task", parent: o}), do: true
   defp readable?({"task", t, _}, %Entry{scope: "task", scope_id: t}), do: true
+  # A handover note is for the owner's next session, never its tasks.
+  defp readable?({"task", _, _}, %Entry{handover: true}), do: false
   defp readable?({"task", _, o}, %Entry{scope: "owner", scope_id: o}), do: true
 
   defp readable?(_who, _e), do: false
@@ -371,6 +374,7 @@ defmodule Fio.Context do
       kind: e.kind,
       text: e.text,
       author: e.author,
+      handover: e.handover,
       at: e.updated_at
     })
 
@@ -433,7 +437,7 @@ defmodule Fio.Context do
     from(e in q,
       where:
         e.scope == "node" or (e.scope == "task" and e.scope_id == ^t) or
-          (e.scope == "owner" and e.scope_id == ^owner)
+          (e.scope == "owner" and e.scope_id == ^owner and e.handover == false)
     )
   end
 
@@ -529,18 +533,45 @@ defmodule Fio.Context do
     Brief.build(layers, brief_cap())["text"]
   end
 
+  @doc """
+  Writes an owner's handover note as a Context entry (kind note, owner
+  scope, marked as a handover). Called inside the rotation's transaction,
+  so it records no Activity of its own: the rotation's event covers it.
+  """
+  @spec write_handover(String.t(), String.t(), String.t()) :: Entry.t()
+  def write_handover(owner, note, author) do
+    now = DateTime.utc_now()
+
+    %Entry{
+      id: "ctx_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
+      scope: "owner",
+      scope_id: owner,
+      kind: "note",
+      text: note,
+      author: author,
+      handover: true,
+      revision: 1,
+      inserted_at: now,
+      updated_at: now
+    }
+    |> Repo.insert!()
+    |> changed()
+  end
+
   @doc false
   def count_in(scope, scope_id) do
-    q = from(e in Entry, where: e.scope == ^scope)
+    q = from(e in Entry, where: e.scope == ^scope and e.handover == false)
     q = if scope_id, do: from(e in q, where: e.scope_id == ^scope_id), else: q
     Repo.aggregate(q, :count)
   end
 
   @doc false
+  # Briefs leave handover notes out: the owner's next session gets the
+  # note on its own, and a task never does.
   def entries_in(scope, scope_id, limit) do
     q =
       from(e in Entry,
-        where: e.scope == ^scope,
+        where: e.scope == ^scope and e.handover == false,
         order_by: [desc: e.updated_at, desc: e.id],
         limit: ^limit
       )

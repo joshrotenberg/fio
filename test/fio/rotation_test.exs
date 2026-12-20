@@ -314,4 +314,91 @@ defmodule Fio.RotationTest do
       other -> other
     end
   end
+
+  test "an owner's note is a Context entry: its next session gets the brief and the note, tasks never" do
+    name = create!()
+    ask!(name, "one")
+    key = Keys.issue("owner", name)
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("context_put", %{"kind" => "decision", "text" => "we use sqlite"},
+          access: :scoped,
+          context_key: key
+        )
+      )
+
+    %{"handover" => handover} = rotate(name, %{"note" => "next: finish the queue"})
+    assert handover["note"] == "next: finish the queue"
+    assert String.starts_with?(handover["entry_id"], "#{Fio.Node.name()}/context/")
+
+    %{"entry" => entry} = payload!(call_tool("context_get", %{"id" => handover["entry_id"]}))
+
+    assert %{"scope" => "owner", "scope_id" => ^name, "kind" => "note", "handover" => true} =
+             entry
+
+    assert entry["text"] == "next: finish the queue"
+
+    # The fresh session: Policy brief, the owner's Context brief, then the note.
+    opening = text(ask!(name, "two"))
+
+    assert opening =~
+             ~r/What is known.*we use sqlite.*Handover note.*next: finish the queue.*## The ask\s+two/s
+
+    # The brief itself does not repeat the note.
+    [known, _] = String.split(opening, "## Handover note", parts: 2)
+    refute known =~ "finish the queue"
+
+    # owners_get keeps showing the latest note.
+    assert %{"handover" => %{"note" => "next: finish the queue"}} =
+             payload!(call_tool("owners_get", %{"name" => name}))
+
+    # A task of the owner gets the decision but never the note.
+    %{"task" => task} =
+      payload!(
+        call_tool("tasks_start", %{
+          "title" => "t",
+          "prompt" => "go",
+          "persona" => "claude-builder",
+          "owner" => name
+        })
+      )
+
+    prompt = settled(task["job"])["result"]["text"]
+    assert prompt =~ "we use sqlite"
+    refute prompt =~ "finish the queue"
+
+    %{"text" => brief} =
+      payload!(call_tool("context_brief", %{"scope" => "owner", "scope_id" => name}))
+
+    refute brief =~ "finish the queue"
+  end
+
+  test "a revised note is delivered under its latest author" do
+    name = create!()
+    ask!(name, "one")
+    %{"handover" => handover} = rotate(name, %{"note" => "first draft"})
+    key = Keys.issue("owner", name)
+
+    %{"entry" => %{"author" => author}} =
+      payload!(
+        call_tool(
+          "context_put",
+          %{"id" => handover["entry_id"], "kind" => "note", "text" => "revised note"},
+          access: :scoped,
+          context_key: key
+        )
+      )
+
+    refute author == "admin"
+    opening = text(ask!(name, "two"))
+    assert opening =~ "Handover note (from the previous session, #{author})"
+    assert opening =~ "revised note"
+  end
+
+  test "a named agent's note stays in handovers" do
+    h = Fio.Handovers.write("agent", "some-agent", nil, "agent note", "admin")
+    assert h.entry_id == nil
+    assert Fio.Handovers.text(h) == "agent note"
+  end
 end

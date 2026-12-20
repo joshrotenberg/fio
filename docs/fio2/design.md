@@ -222,7 +222,7 @@ What S1 builds, and what waits for the full Policy:
 Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-18). It is the same handover as the leader flip: the session is disposable, the context is not.
 
 1. A trigger fires: a Policy rule at `session_rotate` (context use, tokens, age or turns over a threshold), the agent asking for it, or a person or the leader calling it.
-2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps. (Until Context exists, stage two item 1 uses a small interim store in the same scope, moved into Context when it lands.)
+2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps. (An owner's note is a Context entry since S2 slice 3; a named agent's stays in `handovers` until Context has an agent scope.)
 3. fio starts a fresh session for the same named agent, with the Policy brief, the Context brief (once Context lands) and that note.
 4. The old session ends. Running jobs finish under it or are marked lost, as for a restart.
 
@@ -236,7 +236,7 @@ Tool: `agents_rotate` (or `owners_rotate` once Owners exists). Rotation is recor
 
 **How S1 builds it:**
 - A named agent has one session at a time in gen_agent_server. So the session is reset (`reset_session`) when the old epoch's asks have all settled: right away if none are in flight, otherwise at the next ask after they settle. An ask that arrives while old-epoch jobs still run is refused with `conflict` and names them.
-- The handover note is kept in `handovers` (scope `owner` or `agent`, subject, epoch, note, written_by, applied_at, delivered_at), the interim store until Context lands. `owners_get` shows the latest note.
+- An owner's handover note is a Context entry: kind `note`, owner scope, marked `handover: true`. Its `handovers` row keeps the delivery state (epoch, `applied_at`, the carrier job, `delivered_at`) and the entry id, so an in-flight note is never lost. A named agent's note stays in `handovers` (with its text) until Context has an agent scope. Owner rows from before were moved into Context by migration. Briefs leave handover notes out: the owner's next session gets the Policy brief, the owner's Context brief and then the note, and a task never reads it: not in its brief, nor through `context_get`, `context_list`, `context_search` or `context_changes` (change rows carry the flag). The note is delivered under its entry's latest author. `owners_get` shows the latest note (its text only to admins).
 - The new session's first prompt opens with the Policy brief, the instruction rules at `session_rotate`, and the note. The note counts as delivered once the job that carried it completes. If that job fails, is cancelled or is lost, the next prompt carries the note again. `owners_get` shows the note to admins only.
 - Only admins and the shared scoped token may rotate an owner. A named scoped principal has no owner scope yet. An agent of the owner's name that the owner did not start is never reset, and the epoch bump, the note and the Activity record are written in one transaction.
 - The trigger is manual: a person or the leader through `owners_rotate` (admin), or the owner's agent asking (scoped; owners cannot be told apart yet, so Activity records the caller as `scoped`).

@@ -4863,6 +4863,9 @@ Output:
         "author": {
           "type": "string"
         },
+        "handover": {
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -4956,6 +4959,9 @@ Output:
         },
         "author": {
           "type": "string"
+        },
+        "handover": {
+          "type": "boolean"
         },
         "id": {
           "type": "string"
@@ -5072,6 +5078,9 @@ Output:
           },
           "author": {
             "type": "string"
+          },
+          "handover": {
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -5198,6 +5207,9 @@ Output:
           },
           "author": {
             "type": "string"
+          },
+          "handover": {
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -5361,6 +5373,9 @@ Output:
           },
           "author": {
             "type": "string"
+          },
+          "handover": {
+            "type": "boolean"
           },
           "id": {
             "type": "string"

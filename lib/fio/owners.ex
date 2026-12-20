@@ -664,7 +664,7 @@ defmodule Fio.Owners do
   end
 
   # A session with no conversation yet opens with Policy's brief
-  # (agent_start): a new agent, one whose first prompt was refused, or one a
+  # (agent_start) and the owner's Context brief: a new agent, one whose first prompt was refused, or one a
   # persona change or reset left without a session. One that a rotation
   # started also gets the rules at session_rotate and the handover note.
   defp opening(started, owner, prompt) do
@@ -680,6 +680,7 @@ defmodule Fio.Owners do
   defp opened(owner, handover, prompt) do
     with {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner.name}) do
       brief = if handover, do: join(brief, Fio.Policy.rotation_text(owner.name)), else: brief
+      brief = join(brief, known(Fio.Context.start_brief(owner.name)))
       {:ok, Fio.Handovers.opening(brief, handover, "The ask", prompt), handover}
     end
   end
@@ -690,6 +691,9 @@ defmodule Fio.Owners do
       Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller)
     )
   end
+
+  defp known(""), do: ""
+  defp known(text), do: "## What is known\n\n" <> text
 
   defp join("", b), do: b
   defp join(a, ""), do: a
