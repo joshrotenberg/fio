@@ -18,6 +18,7 @@ config :fio,
     Fio.Owners,
     Fio.Tasks,
     Fio.Tasks.Report,
+    Fio.Policy,
     Fio.System
   ],
   generators: [timestamp_type: :utc_datetime]
@@ -105,6 +106,20 @@ config :fio, Fio.Agents,
         "skip_git_repo_check" => true
       }
     }
+  }
+
+# Policy (docs/fio2/design.md, Minimal Policy). The node's working rules,
+# given to every session at its start, and the personas Policy chooses from
+# for each role; provider names appear only in the personas.
+config :fio, Fio.Policy,
+  instructions: """
+  - Work on a feature branch and open a pull request; never commit to the default branch.
+  - Run the project's formatter, linter and tests before every push.
+  - Report what you did, what is next, blockers and decisions, plainly.
+  """,
+  personas: %{
+    "build" => ["claude-builder", "codex-builder"],
+    "review" => ["claude-reviewer", "codex-reviewer"]
   }
 
 # Health checks for agent backends, by backend name. A backend without one is

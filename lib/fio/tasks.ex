@@ -127,7 +127,11 @@ defmodule Fio.Tasks do
       "properties" => %{
         "title" => %{"type" => "string", "minLength" => 1, "maxLength" => 200},
         "prompt" => %{"type" => "string", "minLength" => 1},
-        "persona" => %{"type" => "string", "description" => "Persona the worker runs."},
+        "persona" => %{
+          "type" => "string",
+          "description" =>
+            "Persona the worker runs. Without one, Policy chooses it (policy_check explains)."
+        },
         "owner" => %{"type" => "string", "description" => "Name of the owner it is for."},
         "tags" => %{
           "type" => "array",
@@ -140,7 +144,7 @@ defmodule Fio.Tasks do
           "description" => "A repeat with the same key and request returns the first task."
         }
       },
-      "required" => ["title", "prompt", "persona"]
+      "required" => ["title", "prompt"]
     },
     output: @task_payload
   )
@@ -149,21 +153,45 @@ defmodule Fio.Tasks do
   @spec start(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def start(args, caller) do
     owner = args["owner"]
+    key = report_key(args["idempotency_key"])
 
     with :ok <- shared(caller),
-         :ok <- owner_exists(owner),
-         {:ok, provider} <- Fio.Agents.persona_backend(args["persona"]),
-         {:ok, options} <- Fio.Agents.connection_options(args["persona"], :runner) do
-      key = report_key(args["idempotency_key"])
+         :ok <- owner_exists(owner) do
+      # A repeat of an idempotent start that already succeeded returns that
+      # task: Policy's choice and the brief may differ by now.
+      case Repo.get(Meta, hash(key)) do
+        %Meta{task_id: id} = meta when is_binary(id) -> existing(id, meta)
+        _ -> launch(args, owner, key, caller)
+      end
+    end
+  end
+
+  defp existing(id, meta) do
+    case GenAgentServer.task_get(id, server: Runtime.server()) do
+      {:ok, task} -> {:ok, %{"task" => to_data(task, meta)}}
+      error -> error(error)
+    end
+  end
+
+  # Policy's task_start hook picks the persona (unless given), and the
+  # agent_start brief opens the prompt.
+  defp launch(args, owner, key, caller) do
+    tags = args["tags"] || []
+    hook = %{"persona" => args["persona"], "owner" => owner, "tags" => tags}
+
+    with {:ok, decision} <- Fio.Policy.decide_task(hook),
+         persona = decision["persona"],
+         {:ok, options} <- Fio.Agents.connection_options(persona, :runner),
+         {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner}) do
       pending = pending(key, caller)
 
       opts =
         [
-          persona: args["persona"],
+          persona: persona,
           owner: owner || "leader",
-          tags: args["tags"] || [],
+          tags: tags,
           priority: args["priority"] || "normal",
-          provider: provider,
+          provider: decision["provider"],
           labels: %{
             "fio.kind" => "task",
             "fio.parent" => owner || "leader",
@@ -176,11 +204,14 @@ defmodule Fio.Tasks do
         ]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
-      prompt = args["prompt"]
+      # The report note first, so the job's prompt preview shows the task's
+      # own instructions to report.
+      prompt = worker_note(key) <> "\n\n" <> with_brief(brief, args["prompt"])
 
-      case GenAgentServer.task_start(args["title"], prompt <> worker_note(key), opts) do
+      case GenAgentServer.task_start(args["title"], prompt, opts) do
         {:ok, task} ->
           meta = bind(pending, task["id"])
+          :ok = Fio.Policy.record(task["id"], decision)
           changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
           {:ok, %{"task" => to_data(task, meta)}}
 
@@ -191,6 +222,9 @@ defmodule Fio.Tasks do
       end
     end
   end
+
+  defp with_brief("", prompt), do: prompt
+  defp with_brief(brief, prompt), do: brief <> "\n\n## The task\n\n" <> prompt
 
   tool(:get,
     description: "One task with its latest state, report, question and outputs.",
@@ -525,7 +559,7 @@ defmodule Fio.Tasks do
 
   defp worker_note(key),
     do:
-      "\n\n[fio: report on this task with the tasks_update tool (task_update also works), " <>
+      "[fio: report on this task with the tasks_update tool (task_update also works), " <>
         "giving task_id and report_key \"#{key}\".]"
 
   # Written before the start, so a worker that reports during its first
@@ -585,13 +619,18 @@ defmodule Fio.Tasks do
     do: {:error, :forbidden, "report_key is required: it is in the task's prompt"}
 
   # An early report may bind only the task launched with this report key:
-  # the one whose label carries the key's hash, and that no row holds yet.
+  # the one whose label carries the key's hash, and that no other row holds.
+  # The start may bind the row between the caller's read and this one.
   defp unbound_task?(id, meta) do
-    with nil <- meta(id),
-         {:ok, %{"labels" => %{@report_label => hash}}} <-
-           GenAgentServer.task_get(id, server: Runtime.server()) do
-      Plug.Crypto.secure_compare(hash, meta.report_key_hash)
-    else
+    case meta(id) do
+      nil -> labelled?(id, meta.report_key_hash)
+      %Meta{report_key_hash: hash} -> hash == meta.report_key_hash
+    end
+  end
+
+  defp labelled?(id, hash) do
+    case GenAgentServer.task_get(id, server: Runtime.server()) do
+      {:ok, %{"labels" => %{@report_label => label}}} -> Plug.Crypto.secure_compare(label, hash)
       _ -> false
     end
   end

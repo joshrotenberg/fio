@@ -40,14 +40,6 @@ defmodule Fio.OwnersTest do
     )
   end
 
-  defp wait_until(fun, tries \\ 100) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(50) && wait_until(fun, tries - 1)
-    end
-  end
-
   defp agent_running?(agent) do
     match?({:ok, _}, GenAgentServer.get_agent(agent, server: Runtime.server()))
   catch

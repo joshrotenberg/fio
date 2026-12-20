@@ -56,6 +56,8 @@
 | 2026-12-20 | Per-owner scoped principal deferred (design.md, Owners): all owners share the scoped token; caller identity comes from the leader's call via `asked_by` tags | No per-agent secret path in gen_agent_server to hand a token to an owner's agent |
 | 2026-12-20 | An owner's agent is `owner-<name>`, started through `Fio.Agents` on the first `owners_ask`; asks are recorded in `owners_asks` with tags and caller | Owners stays thin over Agents; gen_agent_server resumes the agent after a restart |
 | 2026-12-20 | A task's worker reports with a per-task report key that fio puts in its prompt; scoped and runner callers must give it | Limits a worker to its own task under the shared runner token (gas 224 would do it upstream) |
+| 2026-12-20 | Minimal Policy: the brief opens the session's first prompt (a task's prompt, an owner's first ask after its agent starts) rather than a system prompt | Setting a system prompt needs a backend option name, which facility code must not hold |
+| 2026-12-20 | Policy's role personas live in `config :fio, Fio.Policy, personas:`; the provider rule picks among those whose backend is enabled | Provider names stay in configuration |
 | 2026-12-20 | Agents reach fio's MCP through `config :fio, Fio.Agents, connect:` per backend (Fio.Agents.Connection): Claude gets an mcp_config file (0600) plus `mcp__fio` in allowed_tools, Codex gets config_overrides and a token in env | Provider specifics stay in configuration; tokens never in an option admins read back |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 

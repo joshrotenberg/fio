@@ -71,11 +71,8 @@ defmodule Fio.Test.FakeAgentBackend do
               "session-slow:" <> ms ->
                 {[Event.new(:session, %{session_id: sid})], {:sleep, String.to_integer(ms)}}
 
-              "fio-" <> _ ->
-                {fio_reply(session, prompt, sid), :done}
-
               _ ->
-                {reply(prompt, sid, history), :done}
+                {first_reply(session, prompt, sid, history), :done}
             end
 
           {:sleep, ms} ->
@@ -96,15 +93,31 @@ defmodule Fio.Test.FakeAgentBackend do
   #   "fio-call:<tool> <json args>"  calls a tool
   #   "fio-report:<state>"           reports on its task with the task id
   #                                  and report key from its own prompt
+  defp first_reply(session, prompt, sid, history) do
+    if fio_call?(prompt),
+      do: fio_reply(session, prompt, sid),
+      else: reply(prompt, sid, history)
+  end
+
+  # The instruction may follow a brief fio put first: find its line.
+  defp fio_call?(prompt), do: fio_line(prompt) != nil
+
+  defp fio_line(prompt) do
+    prompt
+    |> String.split("\n")
+    |> Enum.find(
+      &(String.starts_with?(&1, "fio-call:") or String.starts_with?(&1, "fio-report:"))
+    )
+  end
+
   defp fio_reply(session, prompt, sid) do
     {tool, args} =
-      case prompt do
+      case fio_line(prompt) do
         "fio-call:" <> rest ->
           [tool, json] = String.split(rest, " ", parts: 2)
           {tool, JSON.decode!(json)}
 
-        "fio-report:" <> rest ->
-          [state | _] = String.split(rest, "\n", parts: 2)
+        "fio-report:" <> state ->
           [_, task] = Regex.run(~r/This work is task (task_[0-9a-f]+)/, prompt)
           [_, key] = Regex.run(~r/report_key "([^"]+)"/, prompt)
           {"task_update", %{"task_id" => task, "report_key" => key, "state" => state}}
@@ -132,8 +145,14 @@ defmodule Fio.Test.FakeAgentBackend do
     ]
   end
 
+  # Either connection shape fio configures: an mcp_config file (as Claude
+  # takes it) or config_overrides plus a token in env (as Codex takes it).
   defp mcp_server(opts) do
-    with path when is_binary(path) <- opts[:mcp_config] || opts["mcp_config"],
+    from_file(opts) || from_overrides(opts)
+  end
+
+  defp from_file(opts) do
+    with path when is_binary(path) <- opt(opts, :mcp_config),
          {:ok, body} <- File.read(path),
          %{"mcpServers" => %{"fio" => %{"url" => url, "headers" => headers}}} <-
            JSON.decode!(body),
@@ -143,6 +162,27 @@ defmodule Fio.Test.FakeAgentBackend do
       _ -> nil
     end
   end
+
+  defp from_overrides(opts) do
+    overrides = opt(opts, :config_overrides) || []
+    env = Map.new(opt(opts, :env) || %{}, fn {k, v} -> {to_string(k), v} end)
+
+    with [_, url] <-
+           Enum.find_value(overrides, &Regex.run(~r/^mcp_servers\.fio\.url="(.+)"$/, &1)),
+         [_, var] <-
+           Enum.find_value(
+             overrides,
+             &Regex.run(~r/^mcp_servers\.fio\.bearer_token_env_var="(.+)"$/, &1)
+           ),
+         token when is_binary(token) <- env[var] do
+      {url, token}
+    else
+      _ -> nil
+    end
+  end
+
+  defp opt(opts, key) when is_map(opts), do: opts[key] || opts[Atom.to_string(key)]
+  defp opt(opts, key) when is_list(opts), do: Keyword.get(opts, key)
 
   defp reply(prompt, sid, history) do
     case prompt do

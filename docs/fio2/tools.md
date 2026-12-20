@@ -38,6 +38,12 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`owners_resume`](#owners_resume) | admin | Resume a paused owner. |
 | [`owners_retire`](#owners_retire) | admin | Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept. |
 | [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes. |
+| [`policy_brief`](#policy_brief) | admin, scoped | The instructions a session in a scope opens with: the repository's AGENTS.md or CLAUDE.md as project facts, then the node's rules and the owner's overrides. |
+| [`policy_check`](#policy_check) | admin, scoped | What applies at a hook, and why. task_start with task_id: the decision recorded when the task started. task_start without one: what would be decided now for owner and tags. agent_start: the rules and files that make up the brief. |
+| [`policy_disable`](#policy_disable) | admin | Disable a rule. It stays listed with include_disabled; policy_set enables it. |
+| [`policy_get`](#policy_get) | admin, scoped | One rule by id (<node>/rule/<name>) or name. |
+| [`policy_list`](#policy_list) | admin, scoped | Every rule, and where it came from. override is true for a rule outside the node scope; disabled rules only with include_disabled. |
+| [`policy_set`](#policy_set) | admin | Create or replace a rule. An instruction rule has text; a mechanical rule has an effect, for task_start {ordinary?, review?} each alternate, other_than_reviewed or persona:<name>. A rule for an owner is an override and source must say who set it and why. |
 | [`system_doctor`](#system_doctor) | admin, scoped | Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on. |
 | [`task_update`](#task_update) | admin, scoped, runner | Same as tasks_update: the worker's report on its own task, with the report_key from the task's prompt. |
 | [`tasks_changes`](#tasks_changes) | admin | Without cursor: the open tasks and a cursor. With it: the task events after it, in order. The cursor stays valid across restarts. |
@@ -2343,7 +2349,7 @@ Input:
       "type": "string"
     },
     "persona": {
-      "description": "Persona the worker runs.",
+      "description": "Persona the worker runs. Without one, Policy chooses it (policy_check explains).",
       "type": "string"
     },
     "priority": {
@@ -2375,8 +2381,7 @@ Input:
   },
   "required": [
     "title",
-    "prompt",
-    "persona"
+    "prompt"
   ],
   "type": "object"
 }
@@ -3684,6 +3689,780 @@ Output:
   "required": [
     "ok",
     "task"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `policy`
+
+Every standing rule in one place: instructions and mechanical rules.
+
+Error codes: `not_found`, `unavailable`, `invalid_input`, `forbidden`, `internal`
+
+### policy_list
+
+Every rule, and where it came from. override is true for a rule outside the node scope; disabled rules only with include_disabled.
+
+- Access: admin, scoped
+- Calls: `Fio.Policy.list/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "hook": {
+      "enum": [
+        "agent_start",
+        "task_start",
+        "session_rotate"
+      ],
+      "type": "string"
+    },
+    "include_disabled": {
+      "type": "boolean"
+    },
+    "owner": {
+      "description": "Only the node rules and this owner's.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "rules": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hook": {
+            "enum": [
+              "agent_start",
+              "task_start",
+              "session_rotate"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "instruction",
+              "mechanical"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "node",
+              "owner"
+            ],
+            "type": "string"
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "scope_id",
+          "kind",
+          "hook",
+          "enabled",
+          "source",
+          "revision",
+          "override"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "rules"
+  ],
+  "type": "object"
+}
+```
+
+### policy_get
+
+One rule by id (<node>/rule/<name>) or name.
+
+- Access: admin, scoped
+- Calls: `Fio.Policy.get/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "rule": {
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effect": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hook": {
+          "enum": [
+            "agent_start",
+            "task_start",
+            "session_rotate"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "instruction",
+            "mechanical"
+          ],
+          "type": "string"
+        },
+        "override": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "scope": {
+          "enum": [
+            "node",
+            "owner"
+          ],
+          "type": "string"
+        },
+        "scope_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "scope_id",
+        "kind",
+        "hook",
+        "enabled",
+        "source",
+        "revision",
+        "override"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "rule"
+  ],
+  "type": "object"
+}
+```
+
+### policy_set
+
+Create or replace a rule. An instruction rule has text; a mechanical rule has an effect, for task_start {ordinary?, review?} each alternate, other_than_reviewed or persona:<name>. A rule for an owner is an override and source must say who set it and why.
+
+- Access: admin
+- Calls: `Fio.Policy.set/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "effect": {
+      "type": "object"
+    },
+    "hook": {
+      "enum": [
+        "agent_start",
+        "task_start",
+        "session_rotate"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "instruction",
+        "mechanical"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "a-z, 0-9 and dashes.",
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "node",
+        "owner"
+      ],
+      "type": "string"
+    },
+    "scope_id": {
+      "description": "The owner's name, for scope owner.",
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "scope",
+    "kind",
+    "hook",
+    "source"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "rule": {
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effect": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hook": {
+          "enum": [
+            "agent_start",
+            "task_start",
+            "session_rotate"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "instruction",
+            "mechanical"
+          ],
+          "type": "string"
+        },
+        "override": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "scope": {
+          "enum": [
+            "node",
+            "owner"
+          ],
+          "type": "string"
+        },
+        "scope_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "scope_id",
+        "kind",
+        "hook",
+        "enabled",
+        "source",
+        "revision",
+        "override"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "rule"
+  ],
+  "type": "object"
+}
+```
+
+### policy_disable
+
+Disable a rule. It stays listed with include_disabled; policy_set enables it.
+
+- Access: admin
+- Calls: `Fio.Policy.disable/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "rule": {
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effect": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hook": {
+          "enum": [
+            "agent_start",
+            "task_start",
+            "session_rotate"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "instruction",
+            "mechanical"
+          ],
+          "type": "string"
+        },
+        "override": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "scope": {
+          "enum": [
+            "node",
+            "owner"
+          ],
+          "type": "string"
+        },
+        "scope_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "scope_id",
+        "kind",
+        "hook",
+        "enabled",
+        "source",
+        "revision",
+        "override"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "rule"
+  ],
+  "type": "object"
+}
+```
+
+### policy_check
+
+What applies at a hook, and why. task_start with task_id: the decision recorded when the task started. task_start without one: what would be decided now for owner and tags. agent_start: the rules and files that make up the brief.
+
+- Access: admin, scoped
+- Calls: `Fio.Policy.check/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "hook": {
+      "enum": [
+        "agent_start",
+        "task_start"
+      ],
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "hook"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "decision": {
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hook": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "rule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hook",
+        "role",
+        "persona",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "hook": {
+      "type": "string"
+    },
+    "layers": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "rules": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hook": {
+            "enum": [
+              "agent_start",
+              "task_start",
+              "session_rotate"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "instruction",
+              "mechanical"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "node",
+              "owner"
+            ],
+            "type": "string"
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "scope_id",
+          "kind",
+          "hook",
+          "enabled",
+          "source",
+          "revision",
+          "override"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "hook",
+    "rules"
+  ],
+  "type": "object"
+}
+```
+
+### policy_brief
+
+The instructions a session in a scope opens with: the repository's AGENTS.md or CLAUDE.md as project facts, then the node's rules and the owner's overrides.
+
+- Access: admin, scoped
+- Calls: `Fio.Policy.brief/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "owner": {
+      "description": "Owner name; the node if absent.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "layers": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "text",
+    "layers"
   ],
   "type": "object"
 }
