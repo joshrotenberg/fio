@@ -5,6 +5,7 @@ defmodule Fio.RotationTest do
 
   alias Fio.Activity.Event
   alias Fio.Agents.Runtime
+  alias Fio.Context.Keys
 
   @admin %{"access" => "admin", "principal" => ""}
 
@@ -134,8 +135,17 @@ defmodule Fio.RotationTest do
     name = create!()
     ask!(name, "start")
 
+    key = Keys.issue("owner", name)
+    other = create!()
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             rotate(other, %{"note" => "not yours"}, access: :scoped, context_key: key)
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             rotate(name, %{"note" => "no key"}, access: :scoped)
+
     %{"ok" => true, "owner" => %{"epoch" => 2}} =
-      rotate(name, %{"note" => "context is full"}, access: :scoped)
+      rotate(name, %{"note" => "context is full"}, access: :scoped, context_key: key)
 
     assert Enum.any?(events("owner_rotated"), &(&1 =~ "scoped rotated owner #{name}"))
   end

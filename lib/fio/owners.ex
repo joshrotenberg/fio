@@ -330,6 +330,7 @@ defmodule Fio.Owners do
     with {:ok, owner} <- fetch(name),
          :ok <- not_retired(owner),
          :ok <- stop_agent(owner, caller) do
+      :ok = Keys.revoke("owner", owner.name)
       put_state(owner, "retired", ["active", "paused"], caller)
     end
   end
@@ -374,7 +375,8 @@ defmodule Fio.Owners do
   @spec rotate(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def rotate(%{"name" => name, "note" => note} = args, caller) do
     with :ok <- shared_or_admin(caller),
-         {:ok, owner} <- fetch(name) do
+         {:ok, owner} <- fetch(name),
+         :ok <- own_session(owner, caller) do
       locked(owner.name, fn -> do_rotate(owner.name, note, args["force"] == true, caller) end)
     end
   end
@@ -433,6 +435,17 @@ defmodule Fio.Owners do
 
   defp shared_or_admin(_caller), do: :ok
 
+  # A scoped caller rotates only its own owner, named by its context key.
+  defp own_session(owner, %{"access" => "scoped"} = caller) do
+    case Keys.resolve(caller["context_key_hash"]) do
+      {"owner", name} when name == owner.name -> :ok
+      {"owner", name} -> {:error, :forbidden, "owner #{name} cannot rotate owner #{owner.name}"}
+      _ -> {:error, :forbidden, "a context key is required: rotate from the owner's own session"}
+    end
+  end
+
+  defp own_session(_owner, _caller), do: :ok
+
   # The note opens the owner's next session; only admins read it back.
   defp redact(nil, _caller), do: nil
   defp redact(handover, %{"access" => "admin"}), do: handover
@@ -490,26 +503,38 @@ defmodule Fio.Owners do
 
   # The fresh session gets a new context key; the old one stops working.
   defp reset_session(owner, _caller) do
-    key = Keys.issue("owner", owner.name)
-
-    update =
-      case Fio.Agents.connection_options(owner.persona, :scoped, key) do
-        {:ok, options} ->
-          %{"options" => options, "replace_options" => true}
-
-        _ ->
-          %{}
-      end
-
-    case Fio.Agents.agent_update(
-           Map.merge(update, %{"agent" => owner.agent, "reset_session" => true}),
-           @admin_caller
-         ) do
+    # The new key is installed with the reset; the old one is revoked only
+    # once the agent has it. Other options the agent has are kept.
+    case install_key(owner, owner.persona, %{"reset_session" => true}, false) do
       {:ok, _} -> Fio.Handovers.applied("owner", owner.name)
       # Not running: its next start is a fresh session anyway.
       {:error, :not_found, _} -> Fio.Handovers.applied("owner", owner.name)
       error -> error
     end
+  end
+
+  # Gives the owner's agent a new context key (with `persona`'s connection),
+  # then revokes the older keys; if the agent does not take it, the new key
+  # is revoked instead and the old one keeps working.
+  defp install_key(owner, persona, extra, replace?) do
+    key = Keys.issue("owner", owner.name)
+
+    result =
+      with {:ok, options} <- Fio.Agents.connection_options(persona, :scoped, key) do
+        update =
+          extra
+          |> Map.merge(%{"agent" => owner.agent, "options" => options})
+          |> then(&if(replace?, do: Map.put(&1, "replace_options", true), else: &1))
+
+        Fio.Agents.agent_update(update, @admin_caller)
+      end
+
+    case result do
+      {:ok, _} -> Keys.revoke_others("owner", owner.name, key)
+      _ -> Keys.revoke_key(key)
+    end
+
+    result
   end
 
   defp rotated(owner, in_flight, caller) do
@@ -772,7 +797,7 @@ defmodule Fio.Owners do
   defp ensure_agent(owner, caller) do
     case Fio.Agents.agent_get(%{"agent" => owner.agent}, caller) do
       {:ok, %{"agent" => agent}} ->
-        with :ok <- held(owner, agent), do: {:ok, :running}
+        with :ok <- held(owner, agent), :ok <- restored(owner), do: {:ok, :running}
 
       {:error, :not_found, _} ->
         start = %{
@@ -787,11 +812,29 @@ defmodule Fio.Owners do
 
         with {:ok, options} <- Fio.Agents.connection_options(owner.persona, :scoped, key),
              {:ok, _} <- Fio.Agents.agent_start(Map.put(start, "options", options), caller) do
+          Keys.revoke_others("owner", owner.name, key)
           {:ok, :started}
+        else
+          error ->
+            Keys.revoke_key(key)
+            error
         end
 
       error ->
         error
+    end
+  end
+
+  # An agent from before context keys (or whose key was lost) gets one
+  # without a rotation; its conversation is kept.
+  defp restored(owner) do
+    if Keys.live?("owner", owner.name) do
+      :ok
+    else
+      case install_key(owner, owner.persona, %{}, false) do
+        {:ok, _} -> :ok
+        error -> error
+      end
     end
   end
 
@@ -844,20 +887,9 @@ defmodule Fio.Owners do
     end
   end
 
-  defp set_persona(owner, persona, caller) do
+  defp set_persona(owner, persona, _caller) do
     # The connection is rebuilt for the new persona, whose backend may differ.
-    key = Keys.issue("owner", owner.name)
-
-    with {:ok, options} <- Fio.Agents.connection_options(persona, :scoped, key) do
-      update = %{
-        "agent" => owner.agent,
-        "persona" => persona,
-        "options" => options,
-        "replace_options" => true
-      }
-
-      persona_updated(owner, Fio.Agents.agent_update(update, caller))
-    end
+    persona_updated(owner, install_key(owner, persona, %{"persona" => persona}, true))
   end
 
   defp persona_updated(owner, result) do

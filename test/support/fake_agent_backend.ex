@@ -25,11 +25,13 @@ defmodule Fio.Test.FakeAgentBackend do
       approval_policy: %{type: :atom, values: [:never, :on_request], sensitive: true},
       skip_git_repo_check: %{type: :boolean, sensitive: true},
       allowed_tools: %{type: :list, sensitive: true},
+      disallowed_tools: %{type: :list, sensitive: true},
       model: %{type: :string},
       working_dir: %{type: :string, sensitive: true},
       env: %{type: :map, sensitive: true, secret: true},
       # fio's MCP connection (Fio.Agents.Connection), as the real backends name it.
       mcp_config: %{type: :string, sensitive: true},
+      binary: %{type: :string, sensitive: true},
       config_overrides: %{type: :list, secret: true}
     ]
   end
@@ -129,10 +131,14 @@ defmodule Fio.Test.FakeAgentBackend do
         nil ->
           "no fio connection"
 
-        {url, token} ->
+        {url, token, context_key} ->
           %URI{scheme: "http", host: host, port: port, path: path} = URI.parse(url)
           host = if String.contains?(host, ":"), do: "[#{host}]", else: host
           headers = [{"host", "#{host}:#{port}"}, {"authorization", "Bearer " <> token}]
+
+          headers =
+            if context_key, do: headers ++ [{"x-fio-context-key", context_key}], else: headers
+
           params = %{"name" => tool, "arguments" => args}
 
           Fio.MCPCase.rpc("tools/call", params, headers: headers, path: path)
@@ -157,7 +163,7 @@ defmodule Fio.Test.FakeAgentBackend do
          %{"mcpServers" => %{"fio" => %{"url" => url, "headers" => headers}}} <-
            JSON.decode!(body),
          %{"Authorization" => "Bearer " <> token} <- headers do
-      {url, token}
+      {url, token, headers["x-fio-context-key"]}
     else
       _ -> nil
     end
@@ -175,7 +181,14 @@ defmodule Fio.Test.FakeAgentBackend do
              &Regex.run(~r/^mcp_servers\.fio\.bearer_token_env_var="(.+)"$/, &1)
            ),
          token when is_binary(token) <- env[var] do
-      {url, token}
+      # The launcher would read the key file into the header's env var.
+      key =
+        with path when is_binary(path) <- env["FIO_CONTEXT_KEY_FILE"],
+             {:ok, k} <- File.read(path),
+             do: k,
+             else: (_ -> nil)
+
+      {url, token, key}
     else
       _ -> nil
     end

@@ -20,11 +20,11 @@ defmodule Fio.Context.Feed do
         from(c in Change, where: c.seq > ^after_seq, order_by: c.seq, limit: ^limit)
         |> Repo.all()
 
-      entries = rows |> Enum.map(& &1.entry_id) |> Enum.uniq() |> entries()
       last = rows |> List.last() |> then(&(&1 && &1.seq)) || after_seq
 
+      # Each change as it was written, not the entry as it is now.
       changes =
-        for c <- rows, e = entries[c.entry_id], e && readable?.(e) do
+        for c <- rows, e = as_written(c), readable?.(e) do
           %{"seq" => c.seq, "revision" => c.revision, "entry" => Entry.to_data(e)}
         end
 
@@ -85,8 +85,19 @@ defmodule Fio.Context.Feed do
     end
   end
 
-  defp entries(ids),
-    do: from(e in Entry, where: e.id in ^ids) |> Repo.all() |> Map.new(&{&1.id, &1})
+  defp as_written(%Change{} = c) do
+    %Entry{
+      id: c.entry_id,
+      scope: c.scope,
+      scope_id: c.scope_id,
+      parent: c.parent,
+      kind: c.kind,
+      text: c.text,
+      author: c.author,
+      revision: c.revision,
+      updated_at: c.at
+    }
+  end
 
   defp retention,
     do: Application.get_env(:fio, Fio.Context, [])[:retention_ms] || @default_retention

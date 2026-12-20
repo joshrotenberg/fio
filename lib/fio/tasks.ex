@@ -155,12 +155,51 @@ defmodule Fio.Tasks do
   @doc "Starts a task."
   @spec start(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def start(args, caller) do
-    owner = args["owner"]
     key = start_key(args["idempotency_key"])
 
     with :ok <- shared(caller),
+         {:ok, owner} <- starting_owner(args["owner"], caller),
          :ok <- owner_exists(owner) do
+      args = if owner, do: Map.put(args, "owner", owner), else: args
       start_or_replay(args, owner, key, request_hash(args), caller)
+    end
+  end
+
+  # A scoped caller is an owner's session: its owner comes from its context
+  # key, never from the request, so one owner cannot start a task under
+  # another (and read that owner's Context through it). Admins name any.
+  defp starting_owner(requested, %{"access" => "scoped"} = caller) do
+    case Keys.resolve(caller["context_key_hash"]) do
+      {"owner", ^requested} -> {:ok, requested}
+      {"owner", own} when is_nil(requested) -> {:ok, own}
+      {"owner", own} -> {:error, :forbidden, "owner #{own} cannot start tasks for #{requested}"}
+      _ -> {:error, :forbidden, "a context key is required: start tasks from an owner's session"}
+    end
+  end
+
+  defp starting_owner(requested, _caller), do: {:ok, requested}
+
+  @doc false
+  # The task a start became: its start row, else the agent carrying the
+  # start's label (a worker can call before the start returns), which then
+  # binds the row.
+  @spec task_for_start(String.t()) :: String.t() | nil
+  def task_for_start(start_hash) do
+    case Repo.get(Meta, start_hash) do
+      %Meta{task_id: id} when is_binary(id) -> id
+      %Meta{} -> labelled(start_hash)
+      nil -> nil
+    end
+  end
+
+  defp labelled(start_hash) do
+    case GenAgentServer.list_agents(
+           labels: %{@start_label => start_hash},
+           server: Runtime.server()
+         ) do
+      {:ok, [%{"name" => "task-" <> hex}]} -> bind(start_hash, "task_" <> hex).task_id
+      [%{"name" => "task-" <> hex}] -> bind(start_hash, "task_" <> hex).task_id
+      _ -> nil
     end
   end
 
@@ -777,8 +816,11 @@ defmodule Fio.Tasks do
   defp do_close(id, outcome, args, caller) do
     case GenAgentServer.task_close(id, outcome, note: args["note"], server: Runtime.server()) do
       {:ok, task} ->
+        meta = meta(id)
+        # A closed task's worker has no more use for its context key.
+        if meta, do: Keys.revoke("task", "start:" <> meta.start_key_hash)
         changed(task, "task_closed", "#{who(caller)} closed task #{id} as #{outcome}")
-        {:ok, %{"task" => to_data(task, meta(id))}}
+        {:ok, %{"task" => to_data(task, meta)}}
 
       error ->
         error(error)

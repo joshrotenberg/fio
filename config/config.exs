@@ -67,7 +67,18 @@ config :fio, Fio.Agents,
       # {mcp_config} also carries the session's context key, when it has one.
       "options" => %{"mcp_config" => "{mcp_config}"},
       # Unattended turns cannot answer a permission prompt: allow fio's tools.
-      "append" => %{"allowed_tools" => ["mcp__fio"]}
+      # Deny reads of the node's secrets (tokens, keys, agent state,
+      # databases). Read rules do not cover a command a session runs; see
+      # design.md, Agents (security). "//" starts an absolute path.
+      "append" => %{
+        "allowed_tools" => ["mcp__fio"],
+        "disallowed_tools" => [
+          "Read(/{data_dir}/mcp/**)",
+          "Read(/{data_dir}/tokens.json)",
+          "Read(/{data_dir}/agents/**)",
+          "Read(/{data_dir}/*.db*)"
+        ]
+      }
     },
     "codex" => %{
       "options" => %{"env" => %{"FIO_MCP_TOKEN" => "{token}"}},
@@ -77,9 +88,16 @@ config :fio, Fio.Agents,
           ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN")
         ]
       },
-      # The session's context key, sent as a header from a secret env var.
+      # The session's context key, sent as a header from an env var that
+      # the launcher fills from a 0600 file at spawn (never saved).
       "context" => %{
-        "options" => %{"env" => %{"FIO_CONTEXT_KEY" => "{context_key}"}},
+        "options" => %{
+          "binary" => "{with_context_key}",
+          "env" => %{
+            "FIO_CONTEXT_KEY_FILE" => "{context_key_file}",
+            "FIO_CONTEXT_EXEC" => "codex"
+          }
+        },
         "append" => %{
           "config_overrides" => [
             ~s(mcp_servers.fio.env_http_headers={"x-fio-context-key"="FIO_CONTEXT_KEY"})

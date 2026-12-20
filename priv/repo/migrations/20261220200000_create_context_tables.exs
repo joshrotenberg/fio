@@ -18,11 +18,18 @@ defmodule Fio.Repo.Migrations.CreateContextTables do
 
     create index(:context_entries, [:scope, :scope_id, :updated_at])
 
-    # One row per write, in order: the change feed.
+    # One row per write, in order: the change feed. Each row keeps the
+    # revision as written, so a reader gets every revision, not the latest.
     create table(:context_changes, primary_key: false) do
       add :seq, :integer, primary_key: true
       add :entry_id, :string, null: false
       add :revision, :integer, null: false
+      add :scope, :string, null: false
+      add :scope_id, :string
+      add :parent, :string
+      add :kind, :string, null: false
+      add :text, :text, null: false
+      add :author, :string, null: false
       add :at, :utc_datetime_usec, null: false
     end
 

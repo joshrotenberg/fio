@@ -296,7 +296,7 @@ defmodule Fio.Context do
   # ------------------------------------------------------------- storage
 
   defp write(%{"id" => id} = args, who, scope, scope_id, _parent) do
-    Repo.transaction(fn ->
+    transaction(fn ->
       case Repo.get(Entry, local_id(id)) do
         nil ->
           Repo.rollback({:not_found, "no entry #{id}"})
@@ -314,7 +314,7 @@ defmodule Fio.Context do
   defp write(args, who, scope, scope_id, parent) do
     now = DateTime.utc_now()
 
-    Repo.transaction(fn ->
+    transaction(fn ->
       %Entry{
         id: "ctx_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
         scope: scope,
@@ -333,27 +333,46 @@ defmodule Fio.Context do
     |> written()
   end
 
+  # The update applies only if the entry is still at the revision read, so
+  # two writers racing on one revision get a conflict, not a lost write.
   defp revise(e, args, who) do
-    if args["revision"] in [nil, e.revision] do
-      e
-      |> Ecto.Changeset.change(
-        kind: args["kind"],
-        text: args["text"],
-        author: who_string(who),
-        revision: e.revision + 1,
-        updated_at: DateTime.utc_now()
+    expected = args["revision"] || e.revision
+    now = DateTime.utc_now()
+    author = who_string(who)
+
+    {count, _} =
+      from(x in Entry, where: x.id == ^e.id and x.revision == ^expected)
+      |> Repo.update_all(
+        set: [
+          kind: args["kind"],
+          text: args["text"],
+          author: author,
+          revision: expected + 1,
+          updated_at: now
+        ]
       )
-      |> Repo.update!()
-      |> changed()
-    else
-      Repo.rollback(
-        {:conflict, "entry #{Fio.Node.id("context", e.id)} is at revision #{e.revision}"}
-      )
-    end
+
+    if count == 1,
+      do: changed(Repo.get!(Entry, e.id)),
+      else:
+        Repo.rollback(
+          {:conflict, "entry #{Fio.Node.id("context", e.id)} is at revision #{e.revision}"}
+        )
   end
 
   defp changed(%Entry{} = e) do
-    Repo.insert!(%Change{entry_id: e.id, revision: e.revision, at: e.updated_at})
+    Repo.insert!(%Change{
+      entry_id: e.id,
+      revision: e.revision,
+      scope: e.scope,
+      scope_id: e.scope_id,
+      parent: e.parent,
+      kind: e.kind,
+      text: e.text,
+      author: e.author,
+      at: e.updated_at
+    })
+
     e
   end
 
@@ -372,6 +391,17 @@ defmodule Fio.Context do
   end
 
   defp written({:error, {code, message}}), do: {:error, code, message}
+
+  # A write that meets another one holding SQLite's lock is a conflict the
+  # caller can retry, not an internal error.
+  defp transaction(fun) do
+    Repo.transaction(fun)
+  rescue
+    e in Exqlite.Error ->
+      if Exception.message(e) =~ ~r/busy|locked/i,
+        do: {:error, {:conflict, "the entry is being written by another caller; try again"}},
+        else: reraise(e, __STACKTRACE__)
+  end
 
   defp scope_label(%Entry{scope: "node"}), do: "node scope"
   defp scope_label(%Entry{scope: s, scope_id: id}), do: "#{s}/#{id}"

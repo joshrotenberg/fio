@@ -93,9 +93,12 @@ defmodule Fio.ContextTest do
     # A key works only with its own token.
     assert code(call_tool("context_list", %{}, access: :runner, context_key: okey)) == "forbidden"
     assert code(call_tool("context_list", %{}, access: :scoped, context_key: tkey)) == "forbidden"
-    # A rotated key stops working.
-    _new = Keys.issue("owner", owner)
+    # A new key leaves the old one working until it is revoked.
+    new = Keys.issue("owner", owner)
+    assert payload!(call_tool("context_list", %{}, as_owner(okey)))["ok"]
+    Keys.revoke_others("owner", owner, new)
     assert code(call_tool("context_list", %{}, as_owner(okey))) == "forbidden"
+    assert payload!(call_tool("context_list", %{}, as_owner(new)))["ok"]
   end
 
   test "scopes: owners and tasks write only their own, node scope only admins" do
@@ -180,8 +183,9 @@ defmodule Fio.ContextTest do
     %{"cursor" => c1, "changes" => changes} =
       payload!(call_tool("context_changes", %{"cursor" => c0}))
 
-    assert Enum.map(changes, &{&1["entry"]["id"], &1["revision"]}) ==
-             [{a["id"], 1}, {b["id"], 1}, {a["id"], 2}]
+    # Each change as written: the first revision keeps its own text.
+    assert Enum.map(changes, &{&1["entry"]["id"], &1["revision"], &1["entry"]["text"]}) ==
+             [{a["id"], 1, "a"}, {b["id"], 1, "b"}, {a["id"], 2, "a2"}]
 
     assert %{"changes" => []} = payload!(call_tool("context_changes", %{"cursor" => c1}))
 
@@ -243,5 +247,75 @@ defmodule Fio.ContextTest do
     JSON.decode!(File.read!(agent["options"]["mcp_config"]))["mcpServers"]["fio"]["headers"][
       "x-fio-context-key"
     ]
+  end
+
+  test "racing revisions of one entry give conflicts, never an internal error" do
+    e = put!(%{"scope" => "node", "kind" => "plan", "text" => "v1"})
+
+    codes =
+      1..8
+      |> Enum.map(fn i ->
+        Task.async(fn ->
+          result =
+            call_tool("context_put", %{
+              "id" => e["id"],
+              "revision" => 1,
+              "kind" => "plan",
+              "text" => "v#{i}"
+            })
+
+          payload!(result)
+        end)
+      end)
+      |> Enum.map(&Task.await(&1, 15_000))
+      |> Enum.map(&(get_in(&1, ["error", "code"]) || "ok"))
+
+    assert Enum.count(codes, &(&1 == "ok")) == 1
+    assert Enum.all?(codes, &(&1 in ["ok", "conflict"]))
+  end
+
+  test "retiring an owner and closing a task revoke their keys" do
+    owner = owner!()
+    {task_id, tkey} = task!(owner)
+    assert payload!(call_tool("context_list", %{}, as_task(tkey)))["ok"]
+
+    %{"ok" => true} =
+      payload!(call_tool("tasks_close", %{"task_id" => task_id, "outcome" => "done"}))
+
+    assert code(call_tool("context_list", %{}, as_task(tkey))) == "forbidden"
+
+    okey = Keys.issue("owner", owner)
+    %{"ok" => true} = payload!(call_tool("owners_retire", %{"name" => owner}))
+    assert code(call_tool("context_list", %{}, as_owner(okey))) == "forbidden"
+  end
+
+  test "an owner whose agent has no key gets one on its next ask, keeping its session" do
+    owner = owner!()
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "x", "wait_seconds" => 5}))
+
+    # As for an agent from before context keys.
+    Keys.revoke("owner", owner)
+
+    %{"ok" => true} =
+      payload!(call_tool("owners_ask", %{"name" => owner, "prompt" => "y", "wait_seconds" => 5}))
+
+    key = owner_key(owner)
+    assert payload!(call_tool("context_list", %{}, as_owner(key)))["ok"]
+  end
+
+  test "a task key works before its start row is bound" do
+    owner = owner!()
+    {task_id, tkey} = task!(owner)
+    # As if the worker called before tasks_start returned.
+    import Ecto.Query
+
+    Fio.Repo.update_all(from(m in Fio.Tasks.Meta, where: m.task_id == ^task_id),
+      set: [task_id: nil]
+    )
+
+    e = put!(%{"kind" => "finding", "text" => "early"}, as_task(tkey))
+    assert e["scope_id"] == task_id
   end
 end
