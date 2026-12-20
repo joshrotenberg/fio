@@ -39,8 +39,8 @@ defmodule Fio.Attention do
     "type" => "object",
     "properties" => %{
       "id" => %{"type" => "string"},
-      "kind" => %{"type" => "string", "description" => "ask or gate"},
-      "from" => %{"type" => "string", "description" => "owner/<name> or admin"},
+      "kind" => %{"type" => "string", "description" => "ask, gate or alert (raised by fio)"},
+      "from" => %{"type" => "string", "description" => "owner/<name>, admin or fio"},
       "question" => %{"type" => "string"},
       "message" => %{"type" => "string", "description" => "For an alert."},
       "source" => %{
@@ -57,7 +57,11 @@ defmodule Fio.Attention do
       "risk" => %{"type" => ["string", "null"]},
       "context" => %{"type" => ["string", "null"]},
       "if_unanswered" => %{"type" => ["string", "null"]},
-      "state" => %{"type" => "string"},
+      "state" => %{
+        "type" => "string",
+        "description" =>
+          "open, answered, dismissed, approved, rejected, or resolved (closed by fio)"
+      },
       "decided_by" => %{"type" => ["string", "null"]},
       "reason" => %{"type" => ["string", "null"]},
       "at" => %{"type" => "string"},
@@ -76,9 +80,12 @@ defmodule Fio.Attention do
 
   tool(:list,
     description:
-      "Items waiting on Josh. state open (default): questions before approvals, oldest " <>
-        "first. settled: answered, dismissed, approved and rejected items, newest settled " <>
-        "first. all: both. Owners see only their own items.",
+      "Items waiting on Josh. state open (default): questions, then approvals, then " <>
+        "alerts, oldest first within each. settled: answered, dismissed, approved, rejected " <>
+        "and resolved items, newest settled first. all: both. Owners see their own items and " <>
+        "those raised for them. Items fio raises itself are from fio with a source and " <>
+        "subject (a task's question, a failed commit, a mirror conflict or failed sync); " <>
+        "fio resolves them when the condition clears.",
     access: [:admin, :scoped],
     annotations: %{"readOnlyHint" => true},
     input: %{
@@ -358,15 +365,40 @@ defmodule Fio.Attention do
         "expected_question" => item.expected
       }
 
-      case Fio.Tasks.message(message, Map.put(caller, "decided_by", decided_by(caller))) do
-        {:ok, _} ->
-          settled_or_settle(item, args, caller)
-
-        {:error, code, why} ->
-          from(i in Item, where: i.id == ^item.id) |> Repo.update_all(set: [error: why])
-          {:error, code, "the answer did not reach task #{item.subject}: #{why}"}
+      case send_answer(message, Map.put(caller, "decided_by", decided_by(caller))) do
+        {:ok, _} -> settled_or_settle(item, args, caller)
+        {:error, code, why} -> delivery_failed(item, code, why)
       end
     end
+  end
+
+  defp send_answer(message, caller) do
+    case Fio.Tasks.message(message, caller) do
+      {:ok, _} = ok -> ok
+      {:error, code, why} when is_atom(code) and is_binary(why) -> {:error, code, why}
+      other -> {:error, :unavailable, "unexpected reply: #{inspect(other, limit: 5)}"}
+    end
+  catch
+    :exit, reason ->
+      {:error, :unavailable, "the agent server did not reply: #{inspect(reason, limit: 5)}"}
+  end
+
+  # The item stays open with the (redacted) error, and the failure is an
+  # Activity event (metadata only).
+  defp delivery_failed(item, code, why) do
+    why = Fio.Activity.redact(why) |> String.slice(0, 500)
+
+    Repo.transaction(fn ->
+      from(i in Item, where: i.id == ^item.id) |> Repo.update_all(set: [error: why])
+      summary = "fio could not deliver the answer to #{item.kind} #{item.id} (#{code})"
+      record!(item, "attention_delivery_failed", summary)
+    end)
+    |> case do
+      {:ok, event} -> Fio.Activity.publish(event)
+      _ -> :ok
+    end
+
+    {:error, code, "the answer did not reach task #{item.subject}: #{why}"}
   end
 
   defp answer_ok(%Item{options: []}, answer) do
@@ -472,10 +504,16 @@ defmodule Fio.Attention do
   # an alert), options, owner, expected, context.
   @spec raise_auto(String.t(), String.t(), map()) :: :ok
   def raise_auto(source, subject, attrs) do
+    attrs = redact_alert(attrs)
     open = open_auto(source, subject)
 
     cond do
       open && open.expected == attrs[:expected] ->
+        :ok
+
+      # A question already answered or dismissed is not raised again, as
+      # when the task still shows it while the answer is delivered live.
+      is_nil(open) and source == "task" and settled_same?(source, subject, attrs[:expected]) ->
         :ok
 
       open ->
@@ -523,6 +561,29 @@ defmodule Fio.Attention do
     Ecto.ConstraintError -> :ok
   end
 
+  # Every stored field of an alert is redacted (git and mirror error text).
+  defp redact_alert(%{kind: "alert"} = attrs) do
+    Map.new(attrs, fn
+      {k, v} when k in [:question, :expected, :context] and is_binary(v) ->
+        {k, Fio.Activity.redact(v)}
+
+      kv ->
+        kv
+    end)
+  end
+
+  defp redact_alert(attrs), do: attrs
+
+  defp settled_same?(source, subject, expected) do
+    Repo.exists?(
+      from(i in Item,
+        where:
+          i.source == ^source and i.subject == ^subject and i.expected == ^expected and
+            i.state in ["answered", "dismissed"]
+      )
+    )
+  end
+
   defp open_auto(source, subject),
     do:
       Repo.one(
@@ -555,6 +616,19 @@ defmodule Fio.Attention do
         :ok
     end
   end
+
+  @doc false
+  # Subjects of open automatic items from these sources.
+  @spec open_subjects([String.t()]) :: [String.t()]
+  def open_subjects(sources),
+    do:
+      Repo.all(
+        from(i in Item,
+          where: i.state == "open" and i.source in ^sources,
+          select: i.subject,
+          distinct: true
+        )
+      )
 
   @doc false
   # Open items per owner, for its signal: %{owner => [kind]}.

@@ -36,7 +36,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`attention_approve`](#attention_approve) | admin | Approve an open gate. Admin only. |
 | [`attention_ask`](#attention_ask) | admin, scoped | Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller. |
 | [`attention_dismiss`](#attention_dismiss) | admin | Close an open item without answering or deciding it. Admin only. |
-| [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items. |
+| [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions, then approvals, then alerts, oldest first within each. settled: answered, dismissed, approved, rejected and resolved items, newest settled first. all: both. Owners see their own items and those raised for them. Items fio raises itself are from fio with a source and subject (a task's question, a failed commit, a mirror conflict or failed sync); fio resolves them when the condition clears. |
 | [`attention_reject`](#attention_reject) | admin | Reject an open gate. Admin only. |
 | [`context_brief`](#context_brief) | admin, scoped, runner | The pack an agent is handed when it starts work in a scope: node entries, then the owner's, then the task's, newest first within a size cap; a cut is announced. |
 | [`context_changes`](#context_changes) | admin, scoped, runner | Without cursor: the entries the caller may read and a cursor. With it: the changes after it, in order, each once. A cursor older than retention is resync_required. |
@@ -5789,7 +5789,7 @@ Error codes: `not_found`, `conflict`, `invalid_input`, `forbidden`, `internal`
 
 ### attention_list
 
-Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items.
+Items waiting on Josh. state open (default): questions, then approvals, then alerts, oldest first within each. settled: answered, dismissed, approved, rejected and resolved items, newest settled first. all: both. Owners see their own items and those raised for them. Items fio raises itself are from fio with a source and subject (a task's question, a failed commit, a mirror conflict or failed sync); fio resolves them when the condition clears.
 
 - Access: admin, scoped
 - Calls: `Fio.Attention.list/2`
@@ -5861,7 +5861,7 @@ Output:
             ]
           },
           "from": {
-            "description": "owner/<name> or admin",
+            "description": "owner/<name>, admin or fio",
             "type": "string"
           },
           "id": {
@@ -5874,7 +5874,7 @@ Output:
             ]
           },
           "kind": {
-            "description": "ask or gate",
+            "description": "ask, gate or alert (raised by fio)",
             "type": "string"
           },
           "message": {
@@ -5923,6 +5923,7 @@ Output:
             ]
           },
           "state": {
+            "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
             "type": "string"
           },
           "subject": {
@@ -6050,7 +6051,7 @@ Output:
           ]
         },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6063,7 +6064,7 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
           "type": "string"
         },
         "message": {
@@ -6112,6 +6113,7 @@ Output:
           ]
         },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
         },
         "subject": {
@@ -6209,7 +6211,7 @@ Output:
           ]
         },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6222,7 +6224,7 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
           "type": "string"
         },
         "message": {
@@ -6271,6 +6273,7 @@ Output:
           ]
         },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
         },
         "subject": {
@@ -6367,7 +6370,7 @@ Output:
           ]
         },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6380,7 +6383,7 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
           "type": "string"
         },
         "message": {
@@ -6429,6 +6432,7 @@ Output:
           ]
         },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
         },
         "subject": {
@@ -6522,7 +6526,7 @@ Output:
           ]
         },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6535,7 +6539,7 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
           "type": "string"
         },
         "message": {
@@ -6584,6 +6588,7 @@ Output:
           ]
         },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
         },
         "subject": {
@@ -6680,7 +6685,7 @@ Output:
           ]
         },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6693,7 +6698,7 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
           "type": "string"
         },
         "message": {
@@ -6742,6 +6747,7 @@ Output:
           ]
         },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
         },
         "subject": {

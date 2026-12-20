@@ -120,4 +120,6 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 - `/needs-you` lists the real items and `/` shows their count.
 - After a restart, open items and cursors carry on.
 
+**Known gap.** The stale-answer check reads the task and then sends, so a question that changes in between can still receive the answer. Closing it needs `task_message` with `expected_question` in gen_agent_server (issue 238, C owner); fio adopts it once that lands.
+
 **Report back.** Gaps in gen_agent_server, as issues there. Places where this brief or design.md was wrong. Findings against the hierarchy design, as small issues or PRs in the context repository.

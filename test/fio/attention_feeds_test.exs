@@ -1,9 +1,13 @@
 defmodule Fio.AttentionFeedsTest do
   use Fio.MCPCase
 
+  import Ecto.Query
+
+  alias Fio.Activity.Event
   alias Fio.Agents.Runtime
-  alias Fio.Attention.{Feeds, Item}
+  alias Fio.Attention.{Feeds, Item, Reconciler}
   alias Fio.Context.Keys
+  alias Fio.Repo
   alias Fio.Test.FakeAgentBackend
 
   defp p(name, args \\ %{}, opts \\ []), do: payload!(call_tool(name, args, opts))
@@ -113,7 +117,7 @@ defmodule Fio.AttentionFeedsTest do
     [item] = task_items(task)
 
     # The item still shows an older question than the task now asks.
-    Fio.Repo.update_all(Item, set: [expected: "An older question?"])
+    Repo.update_all(Item, set: [expected: "An older question?"])
 
     assert code("attention_answer", %{"id" => item["id"], "answer" => "x"}) == "conflict"
     assert [%{"state" => "open", "error" => error}] = task_items(task)
@@ -193,5 +197,87 @@ defmodule Fio.AttentionFeedsTest do
     assert signal(owner) == "failing"
     Feeds.task(task, "task_committed")
     assert signal(owner) == "quiet"
+  end
+
+  test "the mirror alert's subject and every stored field carry no credentials" do
+    Feeds.mirror_failed(
+      "https://u:secret@example.com/ctx.git",
+      "push failed: https://u:secret@example.com"
+    )
+
+    [item] = Enum.filter(p("attention_list")["items"], &(&1["source"] == "mirror_sync"))
+    refute inspect(item) =~ "secret"
+    refute inspect(Repo.all(Item)) =~ "secret"
+    Feeds.mirror_ok("https://u:secret@example.com/ctx.git")
+    assert p("attention_list")["items"] == []
+  end
+
+  test "a failed commit raises one item; a worker-reported stop clears its alert" do
+    owner = owner!()
+    task = start!(owner)
+    task = Map.put(task, "id", task["task_id"])
+
+    # Back to needs_input: the task's question is the one item.
+    Feeds.commit_failed(Map.put(task, "state", "needs_input"), "boom")
+    assert Enum.filter(p("attention_list")["items"], &(&1["source"] == "task_commit")) == []
+
+    Feeds.commit_failed(Map.put(task, "state", "working"), "boom https://u:pw@x.example")
+    assert [alert] = Enum.filter(p("attention_list")["items"], &(&1["source"] == "task_commit"))
+    refute alert["message"] =~ "pw@"
+
+    p(
+      "tasks_update",
+      %{"task_id" => task["task_id"], "report_key" => report_key(task), "state" => "stopped"},
+      access: :runner
+    )
+
+    assert Enum.filter(p("attention_list")["items"], &(&1["source"] == "task_commit")) == []
+  end
+
+  test "an answered question is not raised again while the task still shows it" do
+    task = start!(owner!())
+    ask!(task, "Once?")
+    [item] = task_items(task)
+    p("attention_answer", %{"id" => item["id"], "answer" => "yes"})
+
+    # The task, as a live delivery may leave it, still shows the question.
+    Feeds.task(%{"id" => task["task_id"], "state" => "needs_input", "question" => "Once?"}, "x")
+    assert task_items(task) == []
+  end
+
+  test "a failed send keeps the item open, returns the error and records an event" do
+    task = start!(owner!())
+    ask!(task, "Send?")
+    [item] = task_items(task)
+    GenAgentServer.task_stop(task["task_id"], server: Runtime.server())
+
+    assert %{"error" => %{"code" => code}} =
+             p("attention_answer", %{"id" => item["id"], "answer" => "x"})
+
+    assert code in ~w(conflict unavailable not_found closed)
+
+    assert [%{"error" => error}] =
+             Enum.filter(
+               p("attention_list", %{"state" => "all"})["items"],
+               &(&1["id"] == item["id"])
+             )
+
+    assert is_binary(error)
+
+    assert Repo.exists?(from(e in Event, where: e.kind == "attention_delivery_failed"))
+  end
+
+  test "reconcile brings in questions and stops that fio did not see" do
+    task = start!(owner!())
+    ask!(task, "Seen?")
+    # As if the item were never raised (a task waiting before this feed).
+    Repo.delete_all(Item)
+    :ok = Reconciler.run()
+    assert [%{"question" => "Seen?"}] = task_items(task)
+
+    # gen_agent_server stops it without fio.
+    {:ok, _} = GenAgentServer.task_stop(task["task_id"], server: Runtime.server())
+    :ok = Reconciler.run()
+    assert task_items(task) == []
   end
 end

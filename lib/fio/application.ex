@@ -25,6 +25,8 @@ defmodule Fio.Application do
       # Job changes into Activity.
       Fio.Agents.Feed,
       Fio.Agents.RequestsPruner,
+      # Task questions and stops that fio did not see into Attention.
+      Fio.Attention.Reconciler,
       # Durable Context entries into a context repository, when one is configured.
       Fio.Context.Mirror,
       # Start to serve requests, typically the last entry

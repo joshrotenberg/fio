@@ -541,7 +541,6 @@ defmodule Fio.Tasks do
   defp committed(task, {:error, why}) do
     id = task["id"]
     append(id, "task_commit_failed", "fio could not commit task #{id}: #{why}")
-    Feeds.commit_failed(task, why)
     report = "fio could not commit the changes: #{why}"
 
     # Back to working while the worker's turn runs (it is reporting from it);
@@ -555,8 +554,10 @@ defmodule Fio.Tasks do
         )
       end
 
-    with {:ok, task} <- back,
-         do: changed(task, "task_reported", "task #{id} is back to #{task["state"]}")
+    with {:ok, task} <- back do
+      changed(task, "task_reported", "task #{id} is back to #{task["state"]}")
+      Feeds.commit_failed(task, why)
+    end
 
     {:error, :unavailable, "the report was not taken: #{report}"}
   end
@@ -797,6 +798,10 @@ defmodule Fio.Tasks do
       do_message(id, text, caller)
     end
   end
+
+  @doc false
+  # The task as gen_agent_server has it (short id).
+  def fetch(id), do: fetch_task(id)
 
   defp fetch_task(id) do
     case GenAgentServer.task_get(id, server: Runtime.server()) do
@@ -1079,7 +1084,8 @@ defmodule Fio.Tasks do
     from(m in Meta, where: m.task_id in ^ids) |> Repo.all() |> Map.new(&{&1.task_id, &1})
   end
 
-  defp short_id(id) do
+  @doc false
+  def short_id(id) do
     node = Fio.Node.name()
 
     case Fio.Node.parse_id(id) do

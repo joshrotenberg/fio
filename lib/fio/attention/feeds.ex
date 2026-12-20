@@ -27,8 +27,10 @@ defmodule Fio.Attention.Feeds do
           Attention.resolve("task", id, "the task is #{task["state"]}")
       end
 
-      if kind in ~w(task_committed task_closed task_stopped),
-        do: Attention.resolve("task_commit", id, kind)
+      # A commit, or a task that stopped or closed by any route, clears a
+      # failed commit.
+      if kind == "task_committed" or task["state"] in ~w(stopped done dropped),
+        do: Attention.resolve("task_commit", id, "the task is #{task["state"]}")
     end)
   end
 
@@ -43,7 +45,13 @@ defmodule Fio.Attention.Feeds do
     end)
   end
 
-  @doc "fio could not commit a Codex worker's changes."
+  @doc """
+  fio could not commit a Codex worker's changes. `task` is the task as it is
+  now: back to needs_input, its question (the failure) is already the one
+  item; back to working, an alert says so.
+  """
+  def commit_failed(%{"state" => "needs_input"}, _why), do: :ok
+
   def commit_failed(task, why) do
     guard(fn ->
       Attention.raise_auto("task_commit", task["id"], %{
@@ -75,7 +83,7 @@ defmodule Fio.Attention.Feeds do
   @doc "A sync or push failed (the first of a streak)."
   def mirror_failed(repo, message) do
     guard(fn ->
-      Attention.raise_auto("mirror_sync", repo, %{
+      Attention.raise_auto("mirror_sync", mirror_id(repo), %{
         kind: "alert",
         question: Fio.Activity.redact("the context repository sync failed: #{message}"),
         expected: "failing"
@@ -84,7 +92,37 @@ defmodule Fio.Attention.Feeds do
   end
 
   @doc "A sync succeeded."
-  def mirror_ok(repo), do: guard(fn -> Attention.resolve("mirror_sync", repo, "synced") end)
+  def mirror_ok(repo),
+    do: guard(fn -> Attention.resolve("mirror_sync", mirror_id(repo), "synced") end)
+
+  # The repository URL may carry credentials: the subject is a digest of it.
+  defp mirror_id(repo),
+    do:
+      "mirror-" <>
+        (:crypto.hash(:sha256, repo) |> Base.encode16(case: :lower) |> binary_part(0, 12))
+
+  @admin %{"access" => "admin", "principal" => ""}
+
+  @doc """
+  Brings task items in line with the tasks as they are: at boot, and on an
+  interval, so a task already in needs_input, or one gen_agent_server
+  stopped without fio seeing it, reaches the feed.
+  """
+  def reconcile do
+    guard(fn ->
+      waiting =
+        case Fio.Tasks.list(%{"state" => "needs_input", "limit" => 200}, @admin) do
+          {:ok, %{"tasks" => tasks}} -> tasks
+          _ -> []
+        end
+
+      ids = for t <- waiting, do: Fio.Tasks.short_id(t["task_id"])
+
+      for id <- Enum.uniq(ids ++ Attention.open_subjects(~w(task task_commit))),
+          {:ok, task} <- [Fio.Tasks.fetch(id)],
+          do: task(task, "reconcile")
+    end)
+  end
 
   defp owner(nil), do: nil
   defp owner("leader"), do: nil
