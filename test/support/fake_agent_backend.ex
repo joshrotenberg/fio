@@ -26,7 +26,10 @@ defmodule Fio.Test.FakeAgentBackend do
       allowed_tools: %{type: :list, sensitive: true},
       model: %{type: :string},
       working_dir: %{type: :string, sensitive: true},
-      env: %{type: :map, sensitive: true, secret: true}
+      env: %{type: :map, sensitive: true, secret: true},
+      # fio's MCP connection (Fio.Agents.Connection), as the real backends name it.
+      mcp_config: %{type: :string, sensitive: true},
+      config_overrides: %{type: :list, secret: true}
     ]
   end
 

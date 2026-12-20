@@ -11,7 +11,15 @@ config :fio,
   ecto_repos: [Fio.Repo],
   # Facilities this node serves. Each is one module using Fio.Facility; its
   # tools appear over MCP and in docs/fio2/tools.md.
-  facilities: [Fio.Nodes, Fio.Activity, Fio.Agents, Fio.Owners, Fio.System],
+  facilities: [
+    Fio.Nodes,
+    Fio.Activity,
+    Fio.Agents,
+    Fio.Owners,
+    Fio.Tasks,
+    Fio.Tasks.Report,
+    Fio.System
+  ],
   generators: [timestamp_type: :utc_datetime]
 
 # The agent runner (gen_agent_server). Personas live here, not in code;
@@ -27,6 +35,26 @@ config :fio, Fio.Agents,
   # pruned (checked hourly); a repeat after that starts the work again, so
   # keep ttl_ms above the longest job you would retry.
   requests: [ttl_ms: :timer.hours(24), prune_every_ms: :timer.hours(1)],
+  # How each backend is given fio's MCP endpoint, for owners (scoped token)
+  # and task workers (runner token). See Fio.Agents.Connection. Tokens go
+  # into a 0600 file or into env and secret options, never into an option
+  # an admin reads back.
+  connect: %{
+    "claude" => %{
+      "options" => %{"mcp_config" => "{mcp_config}"},
+      # Unattended turns cannot answer a permission prompt: allow fio's tools.
+      "append" => %{"allowed_tools" => ["mcp__fio"]}
+    },
+    "codex" => %{
+      "options" => %{"env" => %{"FIO_MCP_TOKEN" => "{token}"}},
+      "append" => %{
+        "config_overrides" => [
+          ~s(mcp_servers.fio.url="{url}"),
+          ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN")
+        ]
+      }
+    }
+  },
   personas: %{
     "claude-builder" => %{
       "backend" => "claude",

@@ -39,6 +39,15 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`owners_retire`](#owners_retire) | admin | Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept. |
 | [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes. |
 | [`system_doctor`](#system_doctor) | admin, scoped | Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on. |
+| [`task_update`](#task_update) | admin, scoped, runner | Same as tasks_update: the worker's report on its own task, with the report_key from the task's prompt. |
+| [`tasks_changes`](#tasks_changes) | admin | Without cursor: the open tasks and a cursor. With it: the task events after it, in order. The cursor stays valid across restarts. |
+| [`tasks_close`](#tasks_close) | admin, scoped | Close a task as done or dropped: its job is cancelled and its agent stopped. |
+| [`tasks_get`](#tasks_get) | admin, scoped | One task with its latest state, report, question and outputs. |
+| [`tasks_list`](#tasks_list) | admin, scoped | Tasks, most recently changed first. state needs_input lists the tasks waiting for an answer. |
+| [`tasks_message`](#tasks_message) | admin, scoped | Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent). |
+| [`tasks_start`](#tasks_start) | admin, scoped | Start a task: a named agent running persona works on prompt and reports with tasks_update. owner is the owner it is for, if any. A review names the task it reviews with the tag review_of:<task id>. |
+| [`tasks_stop`](#tasks_stop) | admin, scoped | Cancel a task's job and mark it stopped. It can be messaged to resume. |
+| [`tasks_update`](#tasks_update) | admin, scoped, runner | The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt. |
 
 ## Facility `nodes`
 
@@ -2302,6 +2311,1379 @@ Output:
     "owner",
     "ask",
     "job"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `tasks`
+
+One-off work with a lifecycle: working, needs input, ready for review, stopped, done, dropped.
+
+Error codes: `not_found`, `conflict`, `closed`, `invalid_options`, `unavailable`, `invalid_input`, `forbidden`, `internal`
+
+### tasks_start
+
+Start a task: a named agent running persona works on prompt and reports with tasks_update. owner is the owner it is for, if any. A review names the task it reviews with the tag review_of:<task id>.
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.start/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "idempotency_key": {
+      "description": "A repeat with the same key and request returns the first task.",
+      "type": "string"
+    },
+    "owner": {
+      "description": "Name of the owner it is for.",
+      "type": "string"
+    },
+    "persona": {
+      "description": "Persona the worker runs.",
+      "type": "string"
+    },
+    "priority": {
+      "enum": [
+        "normal",
+        "important",
+        "can_wait"
+      ],
+      "type": "string"
+    },
+    "prompt": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "prompt",
+    "persona"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_get
+
+One task with its latest state, report, question and outputs.
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.get/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_list
+
+Tasks, most recently changed first. state needs_input lists the tasks waiting for an answer.
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.list/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "limit": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "not_started",
+        "working",
+        "needs_input",
+        "ready_for_review",
+        "stopped",
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "tag": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "tasks": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "title",
+          "state",
+          "started_by",
+          "owner",
+          "tags",
+          "priority",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "tasks"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_update
+
+The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Tasks.update/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "options": {
+      "items": {
+        "maxLength": 200,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "outputs": {
+      "items": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url"
+        ],
+        "type": "object"
+      },
+      "maxItems": 20,
+      "type": "array"
+    },
+    "question": {
+      "maxLength": 1024,
+      "type": "string"
+    },
+    "report": {
+      "maxLength": 4096,
+      "type": "string"
+    },
+    "report_key": {
+      "description": "The report key given in the task's prompt. Admins may leave it out.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "working",
+        "needs_input",
+        "ready_for_review",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_message
+
+Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent).
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.message/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    },
+    "text": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ok": {
+      "const": true
+    },
+    "route": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "task_id",
+    "route"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_stop
+
+Cancel a task's job and mark it stopped. It can be messaged to resume.
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.stop/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_close
+
+Close a task as done or dropped: its job is cancelled and its agent stopped.
+
+- Access: admin, scoped
+- Calls: `Fio.Tasks.close/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "note": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "outcome"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+### tasks_changes
+
+Without cursor: the open tasks and a cursor. With it: the task events after it, in order. The cursor stays valid across restarts.
+
+- Access: admin
+- Calls: `Fio.Tasks.changes/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "tag": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "events": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "ok": {
+      "const": true
+    },
+    "snapshot": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "cursor"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `task`
+
+Alias of tasks_update under the name a task's prompt gives its worker.
+
+Error codes: `not_found`, `conflict`, `closed`, `invalid_options`, `unavailable`, `invalid_input`, `forbidden`, `internal`
+
+### task_update
+
+Same as tasks_update: the worker's report on its own task, with the report_key from the task's prompt.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Tasks.Report.update/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "options": {
+      "items": {
+        "maxLength": 200,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "outputs": {
+      "items": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url"
+        ],
+        "type": "object"
+      },
+      "maxItems": 20,
+      "type": "array"
+    },
+    "question": {
+      "maxLength": 1024,
+      "type": "string"
+    },
+    "report": {
+      "maxLength": 4096,
+      "type": "string"
+    },
+    "report_key": {
+      "description": "The report key given in the task's prompt. Admins may leave it out.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "working",
+        "needs_input",
+        "ready_for_review",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "task_id": {
+      "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "task": {
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_started",
+            "working",
+            "needs_input",
+            "ready_for_review",
+            "stopped",
+            "done",
+            "dropped"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "state",
+        "started_by",
+        "owner",
+        "tags",
+        "priority",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ok",
+    "task"
   ],
   "type": "object"
 }

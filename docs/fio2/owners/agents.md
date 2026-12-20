@@ -18,7 +18,8 @@
 | B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184, merged |
 | B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | #191, merged |
 | Done-check | `fio2/b-done-check` | passed 2026-12-18, see below |
-| S1.1: Owners facility | `feat/owners-facility` | #222, in review |
+| S1.1: Owners facility | `feat/owners-facility` | #222, merged |
+| S1.2: Tasks facility, MCP connection for owners and workers | `feat/tasks-facility` | in review; merges after gas PR 225 and a repin |
 
 ## Decisions
 
@@ -54,6 +55,8 @@
 | 2026-12-18 | Runner job visibility follows gen_agent_server (`:reachable`): the shared scoped token keeps every job it started, even after the agent closes to runners; jobs of earlier launches of a recreated agent are hidden | Replaces fio's own filter, which kept only ephemeral runs |
 | 2026-12-20 | Per-owner scoped principal deferred (design.md, Owners): all owners share the scoped token; caller identity comes from the leader's call via `asked_by` tags | No per-agent secret path in gen_agent_server to hand a token to an owner's agent |
 | 2026-12-20 | An owner's agent is `owner-<name>`, started through `Fio.Agents` on the first `owners_ask`; asks are recorded in `owners_asks` with tags and caller | Owners stays thin over Agents; gen_agent_server resumes the agent after a restart |
+| 2026-12-20 | A task's worker reports with a per-task report key that fio puts in its prompt; scoped and runner callers must give it | Limits a worker to its own task under the shared runner token (gas 224 would do it upstream) |
+| 2026-12-20 | Agents reach fio's MCP through `config :fio, Fio.Agents, connect:` per backend (Fio.Agents.Connection): Claude gets an mcp_config file (0600) plus `mcp__fio` in allowed_tools, Codex gets config_overrides and a token in env | Provider specifics stay in configuration; tokens never in an option admins read back |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
