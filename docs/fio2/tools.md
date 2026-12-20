@@ -36,7 +36,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`attention_approve`](#attention_approve) | admin | Approve an open gate. Admin only. |
 | [`attention_ask`](#attention_ask) | admin, scoped | Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller. |
 | [`attention_dismiss`](#attention_dismiss) | admin | Close an open item without answering or deciding it. Admin only. |
-| [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items. |
+| [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions, then approvals, then alerts, oldest first within each. settled: answered, dismissed, approved, rejected and resolved items, newest settled first. all: both. Owners see their own items and those raised for them. Items fio raises itself are from fio with a source and subject (a task's question, a failed commit, a mirror conflict or failed sync); fio resolves them when the condition clears. |
 | [`attention_reject`](#attention_reject) | admin | Reject an open gate. Admin only. |
 | [`context_brief`](#context_brief) | admin, scoped, runner | The pack an agent is handed when it starts work in a scope: node entries, then the owner's, then the task's, newest first within a size cap; a cut is announced. |
 | [`context_changes`](#context_changes) | admin, scoped, runner | Without cursor: the entries the caller may read and a cursor. With it: the changes after it, in order, each once. A cursor older than retention is resync_required. |
@@ -66,7 +66,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`tasks_close`](#tasks_close) | admin, scoped | Close a task as done or dropped: its job is cancelled and its agent stopped. |
 | [`tasks_get`](#tasks_get) | admin, scoped | One task with its latest state, report, question and outputs. |
 | [`tasks_list`](#tasks_list) | admin, scoped | Tasks, most recently changed first. state needs_input lists the tasks waiting for an answer. |
-| [`tasks_message`](#tasks_message) | admin, scoped | Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent). |
+| [`tasks_message`](#tasks_message) | admin, scoped | Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent). Admins, or the task's own owner (with its owner key). |
 | [`tasks_start`](#tasks_start) | admin, scoped | Start a task: a named agent running persona works on prompt and reports with tasks_update. owner is the owner it is for, if any. A review names the task it reviews with the tag review_of:<task id>. |
 | [`tasks_stop`](#tasks_stop) | admin, scoped | Cancel a task's job and mark it stopped. It can be messaged to resume. |
 | [`tasks_update`](#tasks_update) | admin, scoped, runner | The worker's report on its own task: state (working, needs_input, ready_for_review, stopped), report, and for needs_input a question and the options offered. report_key is the key in the task's prompt; gen_agent_server checks it. |
@@ -1751,6 +1751,18 @@ Output:
         "persona": {
           "type": "string"
         },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
+          "type": "string"
+        },
         "state": {
           "enum": [
             "active",
@@ -1935,6 +1947,18 @@ Output:
         "persona": {
           "type": "string"
         },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
+          "type": "string"
+        },
         "state": {
           "enum": [
             "active",
@@ -2047,6 +2071,18 @@ Output:
             "type": "string"
           },
           "persona": {
+            "type": "string"
+          },
+          "signal": {
+            "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+            "enum": [
+              "needs_answer",
+              "approval",
+              "failing",
+              "working",
+              "paused",
+              "quiet"
+            ],
             "type": "string"
           },
           "state": {
@@ -2174,6 +2210,18 @@ Output:
         "persona": {
           "type": "string"
         },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
+          "type": "string"
+        },
         "state": {
           "enum": [
             "active",
@@ -2274,6 +2322,18 @@ Output:
           "type": "string"
         },
         "persona": {
+          "type": "string"
+        },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
           "type": "string"
         },
         "state": {
@@ -2378,6 +2438,18 @@ Output:
         "persona": {
           "type": "string"
         },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
+          "type": "string"
+        },
         "state": {
           "enum": [
             "active",
@@ -2478,6 +2550,18 @@ Output:
           "type": "string"
         },
         "persona": {
+          "type": "string"
+        },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
           "type": "string"
         },
         "state": {
@@ -2636,6 +2720,18 @@ Output:
           "type": "string"
         },
         "persona": {
+          "type": "string"
+        },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
           "type": "string"
         },
         "state": {
@@ -2805,6 +2901,18 @@ Output:
           "type": "string"
         },
         "persona": {
+          "type": "string"
+        },
+        "signal": {
+          "description": "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list.",
+          "enum": [
+            "needs_answer",
+            "approval",
+            "failing",
+            "working",
+            "paused",
+            "quiet"
+          ],
           "type": "string"
         },
         "state": {
@@ -3541,7 +3649,7 @@ Output:
 
 ### tasks_message
 
-Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent).
+Send text to a task: delivered to its running turn, or submitted as the next prompt (which answers a needs_input question and resumes the same agent). Admins, or the task's own owner (with its owner key).
 
 - Access: admin, scoped
 - Calls: `Fio.Tasks.message/2`
@@ -3551,6 +3659,10 @@ Input:
 ```json
 {
   "properties": {
+    "expected_question": {
+      "description": "Send only while the task waits on exactly this question (needs_input); otherwise conflict, so a stale answer cannot reach a newer question.",
+      "type": "string"
+    },
     "task_id": {
       "description": "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>).",
       "type": "string"
@@ -5673,11 +5785,11 @@ Output:
 
 What is waiting on you: questions to answer and actions to approve.
 
-Error codes: `not_found`, `conflict`, `invalid_input`, `forbidden`, `internal`
+Error codes: `not_found`, `conflict`, `closed`, `unavailable`, `invalid_input`, `forbidden`, `internal`
 
 ### attention_list
 
-Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items.
+Items waiting on Josh. state open (default): questions, then approvals, then alerts, oldest first within each. settled: answered, dismissed, approved, rejected and resolved items, newest settled first. all: both. Owners see their own items and those raised for them. Items fio raises itself are from fio with a source and subject (a task's question, a failed commit, a mirror conflict or failed sync); fio resolves them when the condition clears.
 
 - Access: admin, scoped
 - Calls: `Fio.Attention.list/2`
@@ -5741,8 +5853,15 @@ Output:
               "null"
             ]
           },
+          "error": {
+            "description": "The last failed delivery.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "from": {
-            "description": "owner/<name> or admin",
+            "description": "owner/<name>, admin or fio",
             "type": "string"
           },
           "id": {
@@ -5755,7 +5874,11 @@ Output:
             ]
           },
           "kind": {
-            "description": "ask or gate",
+            "description": "ask, gate or alert (raised by fio)",
+            "type": "string"
+          },
+          "message": {
+            "description": "For an alert.",
             "type": "string"
           },
           "options": {
@@ -5763,6 +5886,13 @@ Output:
               "type": "string"
             },
             "type": "array"
+          },
+          "owner": {
+            "description": "The owner it concerns.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "question": {
             "type": "string"
@@ -5785,8 +5915,22 @@ Output:
               "null"
             ]
           },
+          "source": {
+            "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
+            "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
             "type": "string"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5825,7 +5969,7 @@ Input:
 {
   "properties": {
     "action": {
-      "description": "For a gate.",
+      "description": "Required for a gate.",
       "type": "string"
     },
     "context": {
@@ -5855,11 +5999,12 @@ Input:
       "type": "array"
     },
     "question": {
-      "description": "For an ask.",
+      "description": "Required for an ask.",
       "type": "string"
     },
     "risk": {
-      "description": "For a gate.",
+      "description": "Required for a gate: what could go wrong if it is approved.",
+      "minLength": 1,
       "type": "string"
     }
   },
@@ -5898,8 +6043,15 @@ Output:
             "null"
           ]
         },
+        "error": {
+          "description": "The last failed delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -5912,7 +6064,11 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
+          "type": "string"
+        },
+        "message": {
+          "description": "For an alert.",
           "type": "string"
         },
         "options": {
@@ -5920,6 +6076,13 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "The owner it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "type": "string"
@@ -5942,8 +6105,22 @@ Output:
             "null"
           ]
         },
+        "source": {
+          "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6026,8 +6203,15 @@ Output:
             "null"
           ]
         },
+        "error": {
+          "description": "The last failed delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6040,7 +6224,11 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
+          "type": "string"
+        },
+        "message": {
+          "description": "For an alert.",
           "type": "string"
         },
         "options": {
@@ -6048,6 +6236,13 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "The owner it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "type": "string"
@@ -6070,8 +6265,22 @@ Output:
             "null"
           ]
         },
+        "source": {
+          "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6153,8 +6362,15 @@ Output:
             "null"
           ]
         },
+        "error": {
+          "description": "The last failed delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6167,7 +6383,11 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
+          "type": "string"
+        },
+        "message": {
+          "description": "For an alert.",
           "type": "string"
         },
         "options": {
@@ -6175,6 +6395,13 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "The owner it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "type": "string"
@@ -6197,8 +6424,22 @@ Output:
             "null"
           ]
         },
+        "source": {
+          "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6277,8 +6518,15 @@ Output:
             "null"
           ]
         },
+        "error": {
+          "description": "The last failed delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6291,7 +6539,11 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
+          "type": "string"
+        },
+        "message": {
+          "description": "For an alert.",
           "type": "string"
         },
         "options": {
@@ -6299,6 +6551,13 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "The owner it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "type": "string"
@@ -6321,8 +6580,22 @@ Output:
             "null"
           ]
         },
+        "source": {
+          "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6404,8 +6677,15 @@ Output:
             "null"
           ]
         },
+        "error": {
+          "description": "The last failed delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "from": {
-          "description": "owner/<name> or admin",
+          "description": "owner/<name>, admin or fio",
           "type": "string"
         },
         "id": {
@@ -6418,7 +6698,11 @@ Output:
           ]
         },
         "kind": {
-          "description": "ask or gate",
+          "description": "ask, gate or alert (raised by fio)",
+          "type": "string"
+        },
+        "message": {
+          "description": "For an alert.",
           "type": "string"
         },
         "options": {
@@ -6426,6 +6710,13 @@ Output:
             "type": "string"
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "The owner it concerns.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "type": "string"
@@ -6448,8 +6739,22 @@ Output:
             "null"
           ]
         },
+        "source": {
+          "description": "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
+          "description": "open, answered, dismissed, approved, rejected, or resolved (closed by fio)",
           "type": "string"
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -92,3 +92,6 @@ config :fio, Fio.Agents,
   },
   # Tests read the feed with Fio.Agents.Feed.sync/0.
   feed: [interval: 3_600_000]
+
+# Tests reconcile Attention with Fio.Attention.Reconciler.run/0.
+config :fio, Fio.Attention.Reconciler, interval: 3_600_000

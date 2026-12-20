@@ -19,6 +19,11 @@ defmodule Fio.Attention.Item do
     field :at, :utc_datetime_usec
     field :settled_at, :utc_datetime_usec
     field :request_key, :string
+    field :source, :string
+    field :subject, :string
+    field :owner, :string
+    field :expected, :string
+    field :error, :string
     field :request_hash, :string
   end
 
@@ -34,12 +39,19 @@ defmodule Fio.Attention.Item do
       "decided_by" => i.decided_by,
       "reason" => i.reason,
       "at" => DateTime.to_iso8601(i.at),
-      "settled_at" => i.settled_at && DateTime.to_iso8601(i.settled_at)
+      "settled_at" => i.settled_at && DateTime.to_iso8601(i.settled_at),
+      "source" => i.source,
+      "subject" => i.subject,
+      "owner" => i.owner,
+      "error" => i.error
     }
 
     case i.kind do
       "gate" ->
         Map.merge(base, %{"action" => i.action, "risk" => i.risk})
+
+      "alert" ->
+        Map.put(base, "message", i.question)
 
       _ ->
         Map.merge(base, %{"question" => i.question, "options" => i.options, "answer" => i.answer})
