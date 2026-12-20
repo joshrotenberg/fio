@@ -13,7 +13,9 @@ defmodule Fio.Agents.Runtime do
 
   # fio's own tokens never reach an agent's environment (gen_agent_server
   # already scrubs its own token variables).
-  @scrub_env ~w(FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN)
+  # FIO_MCP_TOKEN is the connection token a Codex agent is given explicitly
+  # (Fio.Agents.Connection); explicit env wins over this list.
+  @scrub_env ~w(FIO_ADMIN_TOKEN FIO_SCOPED_TOKEN FIO_RUNNER_TOKEN FIO_MCP_TOKEN)
 
   @passthrough [
     :base,
@@ -89,13 +91,19 @@ defmodule Fio.Agents.Runtime do
     do: config |> Keyword.get(:backends, %{}) |> GenAgentServer.Backends.registry() |> Map.keys()
 
   @doc "Where the agent state file and the job log live."
-  @spec paths() :: %{state: String.t(), jobs: String.t(), work: String.t()}
+  @spec paths() :: %{
+          state: String.t(),
+          jobs: String.t(),
+          tasks: String.t(),
+          work: String.t()
+        }
   def paths do
     dir = Path.join(Fio.Node.data_dir(), "agents")
 
     %{
       state: Path.join(dir, "agents.json"),
       jobs: Path.join(dir, "jobs.jsonl"),
+      tasks: Path.join(dir, "tasks.db"),
       work: Path.join(dir, "work")
     }
   end
@@ -137,6 +145,9 @@ defmodule Fio.Agents.Runtime do
         name: @server,
         store: {GenAgentServer.Store.File, path: paths.state},
         job_store: {GenAgentServer.JobStore.File, path: paths.jobs},
+        # Task records (the Tasks facility); without a store the task API
+        # returns :tasks_disabled.
+        task_store: {GenAgentServer.TaskStore.SQLite, path: paths.tasks},
         scrub_env: @scrub_env ++ Keyword.get(config, :scrub_env, [])
       )
 

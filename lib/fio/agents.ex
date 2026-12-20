@@ -38,7 +38,7 @@ defmodule Fio.Agents do
       :unavailable
     ]
 
-  alias Fio.Agents.{Meta, Requests, Runtime}
+  alias Fio.Agents.{Connection, Meta, Requests, Runtime}
   alias Fio.MCP.Tokens
   alias GenAgentServer.{RunnerView, Scope}
 
@@ -196,6 +196,62 @@ defmodule Fio.Agents do
       {:ok, agent} -> {:ok, %{"agent" => agent |> List.wrap() |> with_meta() |> hd()}}
       error -> error(error, caller)
     end
+  end
+
+  @doc """
+  The backend a persona resolves to now, or `{:error, :not_found, message}`.
+  """
+  @spec persona_backend(String.t()) :: {:ok, String.t()} | Fio.Facility.result()
+  def persona_backend(name) do
+    all = GenAgentServer.list_personas(server: Runtime.server())
+
+    if Map.has_key?(all, name),
+      do: {:ok, persona_backend(all, name, Runtime.base_backend())},
+      else: {:error, :not_found, "persona #{inspect(name)} not found"}
+  end
+
+  @doc """
+  Options that connect an agent running `persona` to this node's MCP endpoint
+  at `level` (see `Fio.Agents.Connection`), to pass as its `options`. A
+  backend without a connection entry gets none: `{:ok, %{}}`.
+  """
+  @spec connection_options(String.t(), :scoped | :runner) :: Fio.Facility.result()
+  def connection_options(persona, level) do
+    all = GenAgentServer.list_personas(server: Runtime.server())
+
+    with {:ok, backend} <- persona_backend(persona) do
+      own = persona_options(all, persona)
+
+      case Connection.options(backend, own, level) do
+        {:ok, options} -> checked_connection(options)
+        {:error, :not_configured} -> {:ok, %{}}
+      end
+    end
+  end
+
+  # A list option the persona keeps secret reads back redacted: fio cannot
+  # add to it without losing the persona's own values.
+  defp checked_connection(options) do
+    case Enum.find(options, fn {_k, v} -> is_list(v) and "[redacted]" in v end) do
+      nil ->
+        {:ok, options}
+
+      {key, _} ->
+        {:error, :invalid_options,
+         "the persona sets a secret #{key}; fio cannot add its MCP connection to it"}
+    end
+  end
+
+  # A persona's options with its ancestors' underneath, nearest last.
+  defp persona_options(all, name, seen \\ []) do
+    p = all[name] || %{}
+
+    inherited =
+      if p["extends"] && p["extends"] not in seen,
+        do: persona_options(all, p["extends"], [name | seen]),
+        else: %{}
+
+    Map.merge(inherited, p["options"] || %{})
   end
 
   # The backend a persona resolves to: its own, else the nearest ancestor's,

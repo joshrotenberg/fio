@@ -1,0 +1,121 @@
+defmodule Fio.Agents.Connection do
+  @moduledoc """
+  Agent options that connect an agent session to this node's MCP endpoint,
+  so an owner can call fio's tools with the scoped token and a task's worker
+  can report with the runner token.
+
+  How a backend is given an MCP server is backend configuration, not facility
+  code: `config :fio, Fio.Agents, connect: %{backend => %{...}}`, where each
+  entry has
+
+    * `"options"` - agent options to set. In strings, `{url}`, `{token}` and
+      `{mcp_config}` (the path of a file holding the server entry and its
+      token, mode 0600) are filled in. A token is never written into an
+      option value directly by the shipped configuration, since admins can
+      read options back; it goes into a file or into `env`, which no reader
+      sees.
+    * `"append"` - list options whose values are added to the persona's own,
+      such as tool permissions.
+
+  A backend without an entry gets no connection; `options/3` says so with
+  `:not_configured`, and the caller decides whether that is an error.
+  """
+
+  @server_name "fio"
+
+  @doc """
+  The options to merge into an agent's options for `backend`, given the
+  persona's own options (for `append`) and the access `level` (`:scoped` or
+  `:runner`).
+  """
+  @spec options(String.t() | nil, map(), :scoped | :runner) ::
+          {:ok, map()} | {:error, :not_configured}
+  def options(backend, persona_options, level) when level in [:scoped, :runner] do
+    case connect()[backend] do
+      nil ->
+        {:error, :not_configured}
+
+      entry ->
+        values = %{
+          "{url}" => url(),
+          "{token}" => token(level),
+          "{mcp_config}" => mcp_config!(level)
+        }
+
+        set = fill(entry["options"] || %{}, values)
+
+        appended =
+          Map.new(entry["append"] || %{}, fn {key, extra} ->
+            {key, Enum.uniq(List.wrap(persona_options[key]) ++ fill(extra, values))}
+          end)
+
+        {:ok, Map.merge(set, appended)}
+    end
+  end
+
+  @doc "The MCP server name agents see fio's tools under."
+  @spec server_name() :: String.t()
+  def server_name, do: @server_name
+
+  @doc "This node's MCP endpoint as agents on this machine reach it."
+  @spec url() :: String.t()
+  def url do
+    Application.get_env(:fio, Fio.Agents, [])[:mcp_url] ||
+      "http://localhost:#{port()}" <> Fio.MCP.path()
+  end
+
+  defp port do
+    Application.get_env(:fio, FioWeb.Endpoint, [])
+    |> Keyword.get(:http, [])
+    |> Keyword.get(:port, 4747)
+  end
+
+  defp connect, do: Application.get_env(:fio, Fio.Agents, [])[:connect] || %{}
+
+  defp token(level), do: Map.fetch!(Fio.MCP.state().tokens, level)
+
+  # One file per access level, rewritten when its content would change.
+  defp mcp_config!(level) do
+    dir = Path.join(Fio.Node.data_dir(), "mcp")
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o700)
+    path = Path.join(dir, "#{level}.json")
+
+    content =
+      JSON.encode!(%{
+        "mcpServers" => %{
+          @server_name => %{
+            "type" => "http",
+            "url" => url(),
+            "headers" => %{"Authorization" => "Bearer " <> token(level)}
+          }
+        }
+      })
+
+    if File.read(path) == {:ok, content},
+      do: File.chmod!(path, 0o600),
+      else: write_private!(path, content)
+
+    path
+  end
+
+  # Created empty with mode 0600 under a name no other writer uses, filled,
+  # then moved into place, so the token is never readable by others.
+  defp write_private!(path, content) do
+    tmp = "#{path}.#{Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)}.tmp"
+    File.write!(tmp, "", [:exclusive])
+    File.chmod!(tmp, 0o600)
+    File.write!(tmp, content)
+    File.rename!(tmp, path)
+  end
+
+  defp fill(value, values) when is_binary(value),
+    do: Enum.reduce(values, value, fn {k, v}, acc -> String.replace(acc, k, v) end)
+
+  defp fill(value, values) when is_list(value), do: Enum.map(value, &fill(&1, values))
+
+  defp fill(value, values) when is_map(value),
+    do: Map.new(value, fn {k, v} -> {k, fill(v, values)} end)
+
+  defp fill(value, _values), do: value
+end

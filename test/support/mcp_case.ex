@@ -57,7 +57,7 @@ defmodule Fio.MCPCase do
     |> put_req_header("content-type", "application/json")
     |> put_req_header("accept", "application/json, text/event-stream")
     |> put_req_header("mcp-protocol-version", "2025-11-25")
-    |> post("/mcp", Jason.encode!(body))
+    |> post(Keyword.get(opts, :path, "/mcp"), Jason.encode!(body))
   end
 
   defp with_host_from(conn, headers) do

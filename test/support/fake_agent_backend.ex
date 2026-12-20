@@ -23,10 +23,14 @@ defmodule Fio.Test.FakeAgentBackend do
       permission_mode: %{type: :atom, values: [:default, :accept_edits, :plan], sensitive: true},
       sandbox: %{type: :atom, values: [:read_only, :workspace_write], sensitive: true},
       approval_policy: %{type: :atom, values: [:never, :on_request], sensitive: true},
+      skip_git_repo_check: %{type: :boolean, sensitive: true},
       allowed_tools: %{type: :list, sensitive: true},
       model: %{type: :string},
       working_dir: %{type: :string, sensitive: true},
-      env: %{type: :map, sensitive: true, secret: true}
+      env: %{type: :map, sensitive: true, secret: true},
+      # fio's MCP connection (Fio.Agents.Connection), as the real backends name it.
+      mcp_config: %{type: :string, sensitive: true},
+      config_overrides: %{type: :list, secret: true}
     ]
   end
 
@@ -67,6 +71,9 @@ defmodule Fio.Test.FakeAgentBackend do
               "session-slow:" <> ms ->
                 {[Event.new(:session, %{session_id: sid})], {:sleep, String.to_integer(ms)}}
 
+              "fio-" <> _ ->
+                {fio_reply(session, prompt, sid), :done}
+
               _ ->
                 {reply(prompt, sid, history), :done}
             end
@@ -82,6 +89,59 @@ defmodule Fio.Test.FakeAgentBackend do
       )
 
     {:ok, stream, session}
+  end
+
+  # A worker or owner calling fio's MCP endpoint with the connection it was
+  # launched with (its mcp_config file), as a real session would:
+  #   "fio-call:<tool> <json args>"  calls a tool
+  #   "fio-report:<state>"           reports on its task with the task id
+  #                                  and report key from its own prompt
+  defp fio_reply(session, prompt, sid) do
+    {tool, args} =
+      case prompt do
+        "fio-call:" <> rest ->
+          [tool, json] = String.split(rest, " ", parts: 2)
+          {tool, JSON.decode!(json)}
+
+        "fio-report:" <> rest ->
+          [state | _] = String.split(rest, "\n", parts: 2)
+          [_, task] = Regex.run(~r/This work is task (task_[0-9a-f]+)/, prompt)
+          [_, key] = Regex.run(~r/report_key "([^"]+)"/, prompt)
+          {"task_update", %{"task_id" => task, "report_key" => key, "state" => state}}
+      end
+
+    # The server entry's own URL and token: a wrong one fails here.
+    text =
+      case mcp_server(session.opts) do
+        nil ->
+          "no fio connection"
+
+        {url, token} ->
+          %URI{scheme: "http", host: host, port: port, path: path} = URI.parse(url)
+          host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+          headers = [{"host", "#{host}:#{port}"}, {"authorization", "Bearer " <> token}]
+          params = %{"name" => tool, "arguments" => args}
+
+          Fio.MCPCase.rpc("tools/call", params, headers: headers, path: path)
+          |> Map.fetch!(:resp_body)
+      end
+
+    [
+      Event.new(:text, %{text: text}),
+      Event.new(:result, %{text: text, session_id: sid})
+    ]
+  end
+
+  defp mcp_server(opts) do
+    with path when is_binary(path) <- opts[:mcp_config] || opts["mcp_config"],
+         {:ok, body} <- File.read(path),
+         %{"mcpServers" => %{"fio" => %{"url" => url, "headers" => headers}}} <-
+           JSON.decode!(body),
+         %{"Authorization" => "Bearer " <> token} <- headers do
+      {url, token}
+    else
+      _ -> nil
+    end
   end
 
   defp reply(prompt, sid, history) do

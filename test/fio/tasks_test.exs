@@ -1,0 +1,300 @@
+defmodule Fio.TasksTest do
+  use Fio.MCPCase
+
+  import Ecto.Query
+
+  alias Fio.Agents.Runtime
+
+  defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  defp wait_until(fun, tries \\ 100) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(50) && wait_until(fun, tries - 1)
+    end
+  end
+
+  defp start!(args \\ %{}, opts \\ []) do
+    %{"ok" => true, "task" => task} =
+      payload!(
+        call_tool(
+          "tasks_start",
+          Map.merge(
+            %{"title" => "a task", "prompt" => "x", "persona" => "claude-builder"},
+            args
+          ),
+          opts
+        )
+      )
+
+    on_exit(fn -> GenAgentServer.stop_agent(task["agent"], server: Runtime.server()) end)
+    task
+  end
+
+  defp job(id) do
+    {:ok, job} = GenAgentServer.get_job(id, server: Runtime.server())
+    job
+  end
+
+  # The key fio put in the worker's prompt.
+  defp report_key(task) do
+    [_, key] = Regex.run(~r/report_key "([^"]+)"/, job(task["job"])["prompt"])
+    key
+  end
+
+  defp settled(task) do
+    wait_until(fn ->
+      job(task["job"])["status"] in ~w(completed failed cancelled)
+    end)
+  end
+
+  test "start records who started it, the provider and fio's labels" do
+    task = start!(%{"tags" => ["chore"]})
+
+    assert task["state"] == "working"
+    assert task["started_by"] == "admin"
+    assert task["owner"] == nil
+    assert task["provider"] == "claude"
+    assert task["id"] == Fio.Node.id("task", task["task_id"])
+
+    assert %{"fio.kind" => "task", "fio.parent" => "leader", "fio.report" => hash} =
+             job(task["job"])["labels"]
+
+    assert byte_size(hash) == 64
+
+    # Connected to this node's MCP endpoint with the runner token.
+    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+    assert is_binary(agent["options"]["mcp_config"])
+    assert "mcp__fio" in agent["options"]["allowed_tools"]
+    assert "Edit(./**)" in agent["options"]["allowed_tools"]
+    config = agent["options"]["mcp_config"] |> File.read!() |> JSON.decode!()
+
+    assert config["mcpServers"]["fio"]["headers"]["Authorization"] ==
+             "Bearer " <> Fio.MCP.state().tokens.runner
+
+    assert %{"task" => %{"task_id" => id}} =
+             payload!(call_tool("tasks_get", %{"task_id" => task["id"]}))
+
+    assert id == task["task_id"]
+  end
+
+  test "an owner's session starts a task for its owner with the scoped token" do
+    owner = uniq("own")
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("owners_create", %{
+          "name" => owner,
+          "kind" => "repo",
+          "subject" => "joshrotenberg/fio",
+          "persona" => "claude-builder"
+        })
+      )
+
+    on_exit(fn -> GenAgentServer.stop_agent("owner-" <> owner, server: Runtime.server()) end)
+
+    # The owner's own session calls tasks_start with the connection it was
+    # launched with (the fake backend reads its mcp_config, as Claude does).
+    args =
+      JSON.encode!(%{
+        "title" => "from the owner",
+        "prompt" => "x",
+        "persona" => "claude-builder",
+        "owner" => owner,
+        "tags" => ["asked_by:x"]
+      })
+
+    %{"ok" => true, "job" => %{"status" => "completed"}} =
+      payload!(
+        call_tool("owners_ask", %{
+          "name" => owner,
+          "prompt" => "fio-call:tasks_start " <> args,
+          "wait_seconds" => 5
+        })
+      )
+
+    %{"tasks" => [row]} = payload!(call_tool("tasks_list", %{"owner" => owner}))
+    assert row["started_by"] == "scoped"
+    assert row["owner"] == owner
+    %{"task" => task} = payload!(call_tool("tasks_get", %{"task_id" => row["task_id"]}))
+    on_exit(fn -> GenAgentServer.stop_agent(task["agent"], server: Runtime.server()) end)
+    assert job(task["job"])["labels"]["fio.parent"] == owner
+
+    assert %{"error" => %{"code" => "not_found"}} =
+             payload!(
+               call_tool("tasks_start", %{
+                 "title" => "t",
+                 "prompt" => "x",
+                 "persona" => "claude-builder",
+                 "owner" => "nobody-here"
+               })
+             )
+  end
+
+  test "a worker reports needs_input on its own task only, and a message resumes it" do
+    # The worker reports by itself, through its own launch connection.
+    task = start!(%{"prompt" => "fio-report:needs_input"})
+    other = start!()
+    settled(task)
+
+    wait_until(fn ->
+      match?(
+        %{"task" => %{"state" => "needs_input"}},
+        payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
+      )
+    end)
+
+    key = report_key(task)
+
+    report = %{"task_id" => task["task_id"], "state" => "needs_input", "question" => "which?"}
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(call_tool("tasks_update", report, access: :runner))
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(
+               call_tool("tasks_update", Map.put(report, "report_key", report_key(other)),
+                 access: :runner
+               )
+             )
+
+    # By hand with the right key, under the name gen_agent_server's prompt
+    # gives the worker.
+    assert %{"task" => %{"state" => "needs_input", "question" => "which?"}} =
+             payload!(
+               call_tool("task_update", Map.put(report, "report_key", key), access: :runner)
+             )
+
+    %{"tasks" => waiting} = payload!(call_tool("tasks_list", %{"state" => "needs_input"}))
+    assert task["task_id"] in Enum.map(waiting, & &1["task_id"])
+
+    # fio restarts between the question and the answer.
+    :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
+    {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
+
+    wait_until(fn ->
+      match?({:ok, _}, GenAgentServer.get_agent(task["agent"], server: Runtime.server()))
+    end)
+
+    %{"route" => "prompt", "job_id" => next} =
+      payload!(call_tool("tasks_message", %{"task_id" => task["task_id"], "text" => "the first"}))
+
+    assert job(next)["agent"] == task["agent"]
+    wait_until(fn -> job(next)["status"] == "completed" end)
+    # The answer reached the same conversation.
+    assert job(next)["result"]["text"] =~ "history=1"
+
+    # The answer cleared the question and the same conversation continued.
+    %{"task" => resumed} = payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
+    assert resumed["question"] == nil
+    assert resumed["state"] != "needs_input"
+  end
+
+  test "stop, close and changes" do
+    task = start!()
+    %{"cursor" => cursor, "snapshot" => _} = payload!(call_tool("tasks_changes", %{}))
+
+    assert %{"task" => %{"state" => "stopped"}} =
+             payload!(call_tool("tasks_stop", %{"task_id" => task["task_id"]}))
+
+    assert %{"task" => %{"state" => "done", "outcome" => "done"}} =
+             payload!(
+               call_tool("tasks_close", %{"task_id" => task["task_id"], "outcome" => "done"})
+             )
+
+    assert %{"error" => %{"code" => "closed"}} =
+             payload!(call_tool("tasks_stop", %{"task_id" => task["task_id"]}))
+
+    %{"events" => events} = payload!(call_tool("tasks_changes", %{"cursor" => cursor}))
+    assert Enum.any?(events, &(&1["task_id"] == task["task_id"]))
+  end
+
+  test "a repeat with the same idempotency key returns the first task" do
+    key = uniq("key")
+    first = start!(%{"idempotency_key" => key})
+    again = start!(%{"idempotency_key" => key})
+    assert again["task_id"] == first["task_id"]
+    assert report_key(again) == report_key(first)
+  end
+
+  test "a report that arrives before the start returns is accepted" do
+    # As when the worker reports during its first turn, while task_start is
+    # still running: the record exists, its task id not yet filled in.
+    task = start!()
+    key = report_key(task)
+
+    {1, _} =
+      Fio.Repo.update_all(
+        from(m in Fio.Tasks.Meta, where: m.task_id == ^task["task_id"]),
+        set: [task_id: nil]
+      )
+
+    # Nor a task launched with another key, even one no row holds.
+    other = start!()
+
+    {1, _} =
+      Fio.Repo.update_all(
+        from(m in Fio.Tasks.Meta, where: m.task_id == ^other["task_id"]),
+        set: [task_id: nil]
+      )
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(
+               call_tool(
+                 "tasks_update",
+                 %{"task_id" => other["task_id"], "report_key" => key, "state" => "needs_input"},
+                 access: :runner
+               )
+             )
+
+    assert %{"task" => %{"state" => "needs_input", "started_by" => "admin"}} =
+             payload!(
+               call_tool(
+                 "tasks_update",
+                 %{"task_id" => task["task_id"], "report_key" => key, "state" => "needs_input"},
+                 access: :runner
+               )
+             )
+  end
+
+  test "a start that never bound gives its row to the next caller" do
+    long = String.duplicate("t", 300)
+    key = uniq("key")
+    args = %{"title" => long, "prompt" => "x", "persona" => "claude-builder"}
+
+    assert {:error, :invalid_input, _} =
+             Fio.Tasks.start(Map.put(args, "idempotency_key", key), %{
+               "access" => "admin",
+               "principal" => ""
+             })
+
+    task = start!(%{"idempotency_key" => key}, access: :scoped)
+    assert task["started_by"] == "scoped"
+  end
+
+  test "named principals cannot use tasks yet" do
+    for {tool, args} <- [
+          {"tasks_start", %{"title" => "t", "prompt" => "x", "persona" => "claude-builder"}},
+          {"tasks_list", %{}}
+        ] do
+      assert %{"error" => %{"code" => "forbidden"}} =
+               payload!(call_tool(tool, args, access: {:principal, "owner-a"}))
+    end
+  end
+
+  test "the connection file is readable by the node user only" do
+    task = start!()
+    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+    path = agent["options"]["mcp_config"]
+    File.chmod!(path, 0o644)
+    _ = start!()
+    assert %File.Stat{mode: mode} = File.stat!(path)
+    assert Bitwise.band(mode, 0o777) == 0o600
+  end
+
+  test "unknown tasks are not_found" do
+    assert %{"error" => %{"code" => "not_found"}} =
+             payload!(call_tool("tasks_get", %{"task_id" => "task_nope"}))
+  end
+end

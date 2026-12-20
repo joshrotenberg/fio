@@ -484,9 +484,9 @@ defmodule Fio.Owners do
           "parent" => "leader"
         }
 
-        case Fio.Agents.agent_start(start, caller) do
-          {:ok, _} -> :ok
-          error -> error
+        with {:ok, options} <- Fio.Agents.connection_options(owner.persona, :scoped),
+             {:ok, _} <- Fio.Agents.agent_start(Map.put(start, "options", options), caller) do
+          :ok
         end
 
       error ->
@@ -549,7 +549,21 @@ defmodule Fio.Owners do
   end
 
   defp set_persona(owner, persona, caller) do
-    case Fio.Agents.agent_update(%{"agent" => owner.agent, "persona" => persona}, caller) do
+    # The connection is rebuilt for the new persona, whose backend may differ.
+    with {:ok, options} <- Fio.Agents.connection_options(persona, :scoped) do
+      update = %{
+        "agent" => owner.agent,
+        "persona" => persona,
+        "options" => options,
+        "replace_options" => true
+      }
+
+      persona_updated(owner, Fio.Agents.agent_update(update, caller))
+    end
+  end
+
+  defp persona_updated(owner, result) do
+    case result do
       {:ok, %{"warning" => warning}} when is_binary(warning) ->
         {:error, :unavailable, "agent #{owner.agent} updated but not saved: #{warning}"}
 

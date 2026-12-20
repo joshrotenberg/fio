@@ -1,0 +1,701 @@
+defmodule Fio.Tasks do
+  @moduledoc """
+  The Tasks facility: one-off work with a lifecycle. See "Tasks" in
+  `docs/fio2/design.md`.
+
+  Record: Task `{id, task_id, title, state, started_by, owner, persona,
+  provider, agent, job, last_report, question, options, outputs, tags,
+  priority, outcome, at}`.
+
+  Built on gen_agent_server's tasks: each task keeps one named agent
+  (`task-<hex>`), so it can stop on `needs_input` and resume on
+  `tasks_message`, also across a restart. The agent carries fio's labels
+  (`fio.kind` = `task`, `fio.parent` = the owner, or `leader`) and is
+  connected to this node's MCP endpoint with the runner token, so its worker
+  can report.
+
+  A worker reports with `tasks_update` (or its alias `task_update`, the name
+  gen_agent_server's prompt gives it), naming its task and the report key
+  fio put in its prompt. Only an admin may report without the key. So a
+  worker holding the shared runner token reports on its own task and no
+  other.
+
+  `provider` is the persona's backend when the task started. It is recorded
+  and shown, and this facility never branches on it.
+
+  Every write appends to Activity and is broadcast on `Fio.PubSub` (topic
+  `tasks`) as `{:tasks, change}`.
+  """
+
+  use Fio.Facility,
+    name: "tasks",
+    description:
+      "One-off work with a lifecycle: working, needs input, ready for review, stopped, " <>
+        "done, dropped.",
+    errors: [:not_found, :conflict, :closed, :invalid_options, :unavailable]
+
+  alias Fio.Agents.Runtime
+  alias Fio.Repo
+  alias Fio.Tasks.Meta
+
+  @report_label "fio.report"
+  @start [:admin, :scoped]
+  @read [:admin, :scoped]
+  @report [:admin, :scoped, :runner]
+  @states ~w(not_started working needs_input ready_for_review stopped done dropped)
+  @worker_states ~w(working needs_input ready_for_review stopped)
+
+  @task_id %{
+    "type" => "string",
+    "description" => "The task id (task_<hex>), or fio's id for it (<node>/task/task_<hex>)."
+  }
+  @task %{
+    "type" => "object",
+    "properties" => %{
+      "id" => %{"type" => "string"},
+      "task_id" => %{"type" => "string"},
+      "title" => %{"type" => "string"},
+      "state" => %{"type" => "string", "enum" => @states},
+      "started_by" => %{"type" => ["string", "null"]},
+      "owner" => %{"type" => ["string", "null"]},
+      "persona" => %{"type" => ["string", "null"]},
+      "provider" => %{"type" => ["string", "null"]},
+      "agent" => %{"type" => ["string", "null"]},
+      "job" => %{"type" => ["string", "null"]},
+      "last_report" => %{"type" => ["string", "null"]},
+      "question" => %{"type" => ["string", "null"]},
+      "options" => %{"type" => "array", "items" => %{"type" => "string"}},
+      "outputs" => %{"type" => "array", "items" => %{"type" => "object"}},
+      "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
+      "priority" => %{"type" => ["string", "null"]},
+      "outcome" => %{"type" => ["string", "null"]},
+      "at" => %{"type" => ["string", "null"]}
+    },
+    "required" => ~w(id task_id title state started_by owner tags priority at)
+  }
+  @task_payload %{
+    "type" => "object",
+    "properties" => %{"task" => @task},
+    "required" => ["task"]
+  }
+
+  @report_input %{
+    "type" => "object",
+    "properties" => %{
+      "task_id" => @task_id,
+      "report_key" => %{
+        "type" => "string",
+        "description" => "The report key given in the task's prompt. Admins may leave it out."
+      },
+      "state" => %{"type" => "string", "enum" => @worker_states},
+      "report" => %{"type" => "string", "maxLength" => 4096},
+      "question" => %{"type" => "string", "maxLength" => 1024},
+      "options" => %{
+        "type" => "array",
+        "items" => %{"type" => "string", "maxLength" => 200},
+        "maxItems" => 8
+      },
+      "outputs" => %{
+        "type" => "array",
+        "maxItems" => 20,
+        "items" => %{
+          "type" => "object",
+          "properties" => %{"label" => %{"type" => "string"}, "url" => %{"type" => "string"}},
+          "required" => ["label", "url"]
+        }
+      }
+    },
+    "required" => ["task_id"]
+  }
+
+  @doc "The PubSub topic task changes are broadcast on."
+  @spec topic() :: String.t()
+  def topic, do: "tasks"
+
+  @doc "Subscribes the calling process to `{:tasks, change}` messages."
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Fio.PubSub, topic())
+
+  tool(:start,
+    description:
+      "Start a task: a named agent running persona works on prompt and reports with " <>
+        "tasks_update. owner is the owner it is for, if any. A review names the task it " <>
+        "reviews with the tag review_of:<task id>.",
+    access: @start,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "title" => %{"type" => "string", "minLength" => 1, "maxLength" => 200},
+        "prompt" => %{"type" => "string", "minLength" => 1},
+        "persona" => %{"type" => "string", "description" => "Persona the worker runs."},
+        "owner" => %{"type" => "string", "description" => "Name of the owner it is for."},
+        "tags" => %{
+          "type" => "array",
+          "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 64},
+          "maxItems" => 16
+        },
+        "priority" => %{"type" => "string", "enum" => ~w(normal important can_wait)},
+        "idempotency_key" => %{
+          "type" => "string",
+          "description" => "A repeat with the same key and request returns the first task."
+        }
+      },
+      "required" => ["title", "prompt", "persona"]
+    },
+    output: @task_payload
+  )
+
+  @doc "Starts a task."
+  @spec start(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def start(args, caller) do
+    owner = args["owner"]
+
+    with :ok <- shared(caller),
+         :ok <- owner_exists(owner),
+         {:ok, provider} <- Fio.Agents.persona_backend(args["persona"]),
+         {:ok, options} <- Fio.Agents.connection_options(args["persona"], :runner) do
+      key = report_key(args["idempotency_key"])
+      pending = pending(key, caller)
+
+      opts =
+        [
+          persona: args["persona"],
+          owner: owner || "leader",
+          tags: args["tags"] || [],
+          priority: args["priority"] || "normal",
+          provider: provider,
+          labels: %{
+            "fio.kind" => "task",
+            "fio.parent" => owner || "leader",
+            # Marks the task launched with this report key (its hash only).
+            @report_label => pending
+          },
+          options: options,
+          idempotency_key: args["idempotency_key"],
+          server: Runtime.server()
+        ]
+        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+
+      prompt = args["prompt"]
+
+      case GenAgentServer.task_start(args["title"], prompt <> worker_note(key), opts) do
+        {:ok, task} ->
+          meta = bind(pending, task["id"])
+          changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
+          {:ok, %{"task" => to_data(task, meta)}}
+
+        # The row stays: gen_agent_server may have kept the task even so,
+        # and the task's label, not the error, says which row is whose.
+        error ->
+          error(error)
+      end
+    end
+  end
+
+  tool(:get,
+    description: "One task with its latest state, report, question and outputs.",
+    access: @read,
+    annotations: %{"readOnlyHint" => true},
+    input: %{
+      "type" => "object",
+      "properties" => %{"task_id" => @task_id},
+      "required" => ["task_id"]
+    },
+    output: @task_payload
+  )
+
+  @doc "One task."
+  @spec get(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def get(%{"task_id" => id}, caller) do
+    id = short_id(id)
+
+    with :ok <- shared(caller) do
+      case GenAgentServer.task_get(id, server: Runtime.server()) do
+        {:ok, task} -> {:ok, %{"task" => to_data(task, meta(id))}}
+        error -> error(error)
+      end
+    end
+  end
+
+  tool(:list,
+    description:
+      "Tasks, most recently changed first. state needs_input lists the tasks waiting for " <>
+        "an answer.",
+    access: @read,
+    annotations: %{"readOnlyHint" => true},
+    input: %{
+      "state" => %{"type" => "string", "enum" => @states},
+      "owner" => %{"type" => "string"},
+      "tag" => %{"type" => "string"},
+      "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 200}
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "tasks" => %{
+          "type" => "array",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "id" => %{"type" => "string"},
+              "task_id" => %{"type" => "string"},
+              "title" => %{"type" => "string"},
+              "state" => %{"type" => "string"},
+              "started_by" => %{"type" => ["string", "null"]},
+              "owner" => %{"type" => ["string", "null"]},
+              "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
+              "priority" => %{"type" => ["string", "null"]},
+              "at" => %{"type" => ["string", "null"]}
+            },
+            "required" => ~w(id task_id title state started_by owner tags priority at)
+          }
+        }
+      },
+      "required" => ["tasks"]
+    }
+  )
+
+  @doc "Tasks, newest change first."
+  @spec list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def list(args, caller) do
+    with :ok <- shared(caller), do: do_list(args)
+  end
+
+  defp do_list(args) do
+    opts =
+      [
+        state: args["state"],
+        owner: args["owner"],
+        tag: args["tag"],
+        limit: args["limit"],
+        server: Runtime.server()
+      ]
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+
+    case GenAgentServer.task_list(opts) do
+      {:ok, rows} ->
+        metas = metas(Enum.map(rows, & &1["id"]))
+        {:ok, %{"tasks" => Enum.map(rows, &row(&1, metas[&1["id"]]))}}
+
+      error ->
+        error(error)
+    end
+  end
+
+  tool(:update,
+    description:
+      "The worker's report on its own task: state (working, needs_input, " <>
+        "ready_for_review, stopped), report, and for needs_input a question and the " <>
+        "options offered. report_key is the key in the task's prompt.",
+    access: @report,
+    input: @report_input,
+    output: @task_payload
+  )
+
+  @doc "Records a worker's report."
+  @spec update(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def update(%{"task_id" => id} = args, caller) do
+    id = short_id(id)
+
+    with :ok <- shared(caller),
+         :ok <- may_report(id, args["report_key"], caller) do
+      opts =
+        [
+          state: args["state"],
+          report: args["report"],
+          question: args["question"],
+          options: args["options"],
+          outputs: args["outputs"],
+          server: Runtime.server()
+        ]
+        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+
+      case GenAgentServer.task_update(id, opts) do
+        {:ok, task} ->
+          changed(task, "task_reported", "task #{id} reported #{task["state"]}")
+          {:ok, %{"task" => to_data(task, meta(id))}}
+
+        error ->
+          error(error)
+      end
+    end
+  end
+
+  @doc false
+  # The schemas of tasks_update, shared with its alias task_update.
+  def report_input, do: @report_input
+
+  @doc false
+  def report_output, do: @task_payload
+
+  tool(:message,
+    description:
+      "Send text to a task: delivered to its running turn, or submitted as the next prompt " <>
+        "(which answers a needs_input question and resumes the same agent).",
+    access: @read,
+    input: %{
+      "type" => "object",
+      "properties" => %{"task_id" => @task_id, "text" => %{"type" => "string", "minLength" => 1}},
+      "required" => ["task_id", "text"]
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "task_id" => %{"type" => "string"},
+        "route" => %{"type" => "string"},
+        "job_id" => %{"type" => ["string", "null"]}
+      },
+      "required" => ["task_id", "route"]
+    }
+  )
+
+  @doc "Sends text to a task."
+  @spec message(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def message(%{"task_id" => id, "text" => text}, caller) do
+    id = short_id(id)
+
+    with :ok <- shared(caller), do: do_message(id, text, caller)
+  end
+
+  defp do_message(id, text, caller) do
+    case GenAgentServer.task_message(id, text, from: who(caller), server: Runtime.server()) do
+      {:ok, result} ->
+        broadcast(%{"kind" => "task_messaged", "task_id" => id})
+
+        append(
+          id,
+          "task_messaged",
+          "#{who(caller)} sent task #{id} a message (#{result["route"]})"
+        )
+
+        {:ok,
+         %{"task_id" => id, "route" => to_string(result["route"]), "job_id" => result["job_id"]}}
+
+      error ->
+        error(error)
+    end
+  end
+
+  tool(:stop,
+    description: "Cancel a task's job and mark it stopped. It can be messaged to resume.",
+    access: @read,
+    input: %{
+      "type" => "object",
+      "properties" => %{"task_id" => @task_id, "reason" => %{"type" => "string"}},
+      "required" => ["task_id"]
+    },
+    output: @task_payload
+  )
+
+  @doc "Stops a task."
+  @spec stop(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def stop(%{"task_id" => id} = args, caller) do
+    id = short_id(id)
+
+    with :ok <- shared(caller), do: do_stop(id, args, caller)
+  end
+
+  defp do_stop(id, args, caller) do
+    case GenAgentServer.task_stop(id, reason: args["reason"], server: Runtime.server()) do
+      {:ok, task} ->
+        changed(task, "task_stopped", "#{who(caller)} stopped task #{id}")
+        {:ok, %{"task" => to_data(task, meta(id))}}
+
+      error ->
+        error(error)
+    end
+  end
+
+  tool(:close,
+    description: "Close a task as done or dropped: its job is cancelled and its agent stopped.",
+    access: @read,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "task_id" => @task_id,
+        "outcome" => %{"type" => "string", "enum" => ~w(done dropped)},
+        "note" => %{"type" => "string"}
+      },
+      "required" => ["task_id", "outcome"]
+    },
+    output: @task_payload
+  )
+
+  @doc "Closes a task."
+  @spec close(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def close(%{"task_id" => id, "outcome" => outcome} = args, caller) do
+    id = short_id(id)
+
+    with :ok <- shared(caller), do: do_close(id, outcome, args, caller)
+  end
+
+  defp do_close(id, outcome, args, caller) do
+    case GenAgentServer.task_close(id, outcome, note: args["note"], server: Runtime.server()) do
+      {:ok, task} ->
+        changed(task, "task_closed", "#{who(caller)} closed task #{id} as #{outcome}")
+        {:ok, %{"task" => to_data(task, meta(id))}}
+
+      error ->
+        error(error)
+    end
+  end
+
+  tool(:changes,
+    description:
+      "Without cursor: the open tasks and a cursor. With it: the task events after it, in " <>
+        "order. The cursor stays valid across restarts.",
+    access: [:admin],
+    annotations: %{"readOnlyHint" => true},
+    input: %{
+      "cursor" => %{"type" => "string"},
+      "owner" => %{"type" => "string"},
+      "tag" => %{"type" => "string"},
+      "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 200}
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "cursor" => %{"type" => "string"},
+        "snapshot" => %{"type" => "object"},
+        "events" => %{"type" => "array", "items" => %{"type" => "object"}},
+        "has_more" => %{"type" => "boolean"}
+      },
+      "required" => ["cursor"]
+    }
+  )
+
+  @doc "Task changes after a cursor, or a snapshot."
+  @spec changes(map()) :: Fio.Facility.result()
+  def changes(args) do
+    opts =
+      [
+        cursor: args["cursor"],
+        owner: args["owner"],
+        tag: args["tag"],
+        limit: args["limit"],
+        server: Runtime.server()
+      ]
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+
+    case GenAgentServer.task_changes(opts) do
+      {:ok, result} -> {:ok, result}
+      error -> error(error)
+    end
+  end
+
+  # ------------------------------------------------------------- helpers
+
+  # A named scoped principal reaches only what its scope selects, and tasks
+  # have no scope rules yet (as upstream, gen_agent_server 224): only admin,
+  # the shared scoped token and runners (with a report key) use them.
+  defp shared(%{"access" => access, "principal" => p})
+       when access in ["scoped", "runner"] and is_binary(p) and p not in ["", access],
+       do: {:error, :forbidden, "named principals cannot use tasks yet"}
+
+  defp shared(_caller), do: :ok
+
+  defp owner_exists(nil), do: :ok
+
+  defp owner_exists(owner) do
+    case Fio.Owners.get(%{"name" => owner}) do
+      {:ok, %{"owner" => %{"state" => "retired"}}} ->
+        {:error, :conflict, "owner #{owner} is retired"}
+
+      {:ok, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # A random key, or one derived from the idempotency key so a repeat of
+  # the same start sends the same prompt (gen_agent_server compares it).
+  defp report_key(nil), do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+
+  defp report_key(idempotency_key) do
+    secret = Map.fetch!(Fio.MCP.state().tokens, :admin)
+
+    :crypto.mac(:hmac, :sha256, secret, "fio-task-report:" <> idempotency_key)
+    |> binary_part(0, 18)
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp hash(key), do: :crypto.hash(:sha256, key) |> Base.encode16(case: :lower)
+
+  defp worker_note(key),
+    do:
+      "\n\n[fio: report on this task with the tasks_update tool (task_update also works), " <>
+        "giving task_id and report_key \"#{key}\".]"
+
+  # Written before the start, so a worker that reports during its first
+  # turn already finds it. A repeat of an idempotent start keeps the first.
+  defp pending(key, caller) do
+    meta = %Meta{
+      report_key_hash: hash(key),
+      started_by: who(caller),
+      inserted_at: DateTime.utc_now()
+    }
+
+    # A row left by a start that never bound takes this caller; a bound one
+    # (an idempotent repeat) keeps its first.
+    Repo.insert!(meta, on_conflict: :nothing, conflict_target: :report_key_hash)
+
+    import Ecto.Query, only: [from: 2]
+
+    from(m in Meta, where: m.report_key_hash == ^meta.report_key_hash and is_nil(m.task_id))
+    |> Repo.update_all(set: [started_by: meta.started_by])
+
+    meta.report_key_hash
+  end
+
+  # Fills in the task id, unless the worker's first report already did.
+  defp bind(hash, task_id) do
+    import Ecto.Query, only: [from: 2]
+
+    from(m in Meta, where: m.report_key_hash == ^hash and is_nil(m.task_id))
+    |> Repo.update_all(set: [task_id: task_id])
+
+    Repo.get!(Meta, hash)
+  end
+
+  defp meta(task_id), do: Repo.get_by(Meta, task_id: task_id)
+
+  defp may_report(_id, _key, %{"access" => "admin"}), do: :ok
+
+  # The key is looked up by its hash, so only its holder finds the row. A
+  # row whose task id is not filled in yet belongs to a start still in
+  # progress: its worker's report binds it.
+  defp may_report(id, key, _caller) when is_binary(key) do
+    case Repo.get(Meta, hash(key)) do
+      %Meta{task_id: ^id} ->
+        :ok
+
+      %Meta{task_id: nil} = meta ->
+        if unbound_task?(id, meta) and bind(meta.report_key_hash, id).task_id == id,
+          do: :ok,
+          else: {:error, :forbidden, "report_key does not match task #{id}"}
+
+      _ ->
+        {:error, :forbidden, "report_key does not match task #{id}"}
+    end
+  end
+
+  defp may_report(_id, _key, _caller),
+    do: {:error, :forbidden, "report_key is required: it is in the task's prompt"}
+
+  # An early report may bind only the task launched with this report key:
+  # the one whose label carries the key's hash, and that no row holds yet.
+  defp unbound_task?(id, meta) do
+    with nil <- meta(id),
+         {:ok, %{"labels" => %{@report_label => hash}}} <-
+           GenAgentServer.task_get(id, server: Runtime.server()) do
+      Plug.Crypto.secure_compare(hash, meta.report_key_hash)
+    else
+      _ -> false
+    end
+  end
+
+  defp metas([]), do: %{}
+
+  defp metas(ids) do
+    import Ecto.Query, only: [from: 2]
+    from(m in Meta, where: m.task_id in ^ids) |> Repo.all() |> Map.new(&{&1.task_id, &1})
+  end
+
+  defp short_id(id) do
+    node = Fio.Node.name()
+
+    case Fio.Node.parse_id(id) do
+      {:ok, %{"node" => ^node, "kind" => "task", "local" => local}} -> local
+      _ -> id
+    end
+  end
+
+  defp owner_of("leader"), do: nil
+  defp owner_of(owner), do: owner
+
+  defp to_data(task, meta) do
+    %{
+      "id" => Fio.Node.id("task", task["id"]),
+      "task_id" => task["id"],
+      "title" => task["title"],
+      "state" => task["state"],
+      "started_by" => meta && meta.started_by,
+      "owner" => owner_of(task["owner"]),
+      "persona" => task["persona"],
+      "provider" => task["provider"],
+      "agent" => task["agent"],
+      "job" => task["job_id"],
+      "last_report" => task["last_report"],
+      "question" => task["question"],
+      "options" => task["options"] || [],
+      "outputs" => task["outputs"] || [],
+      "tags" => task["tags"] || [],
+      "priority" => task["priority"],
+      "outcome" => task["outcome"],
+      "at" => task["updated_at"]
+    }
+  end
+
+  defp row(task, meta) do
+    %{
+      "id" => Fio.Node.id("task", task["id"]),
+      "task_id" => task["id"],
+      "title" => task["title"],
+      "state" => task["state"],
+      "started_by" => meta && meta.started_by,
+      "owner" => owner_of(task["owner"]),
+      "tags" => task["tags"] || [],
+      "priority" => task["priority"],
+      "at" => task["updated_at"]
+    }
+  end
+
+  defp who(%{"principal" => p}) when is_binary(p) and p != "", do: p
+  defp who(%{"access" => access}), do: access
+  defp who(_caller), do: "unknown"
+
+  defp changed(task, kind, summary) do
+    append(task["id"], kind, summary)
+    broadcast(%{"kind" => kind, "task_id" => task["id"], "state" => task["state"]})
+  end
+
+  defp append(id, kind, summary) do
+    Fio.Activity.append(%{
+      "facility" => "tasks",
+      "kind" => kind,
+      "subject" => Fio.Node.id("task", id),
+      "summary" => String.slice(summary, 0, 500)
+    })
+  end
+
+  defp broadcast(change), do: Phoenix.PubSub.broadcast(Fio.PubSub, topic(), {:tasks, change})
+
+  defp error({:error, :tasks_disabled}),
+    do: {:error, :unavailable, "tasks are not enabled on this node"}
+
+  defp error({:error, {:unknown_task, id}}), do: {:error, :not_found, "task #{id} not found"}
+  defp error({:error, :unreachable}), do: {:error, :not_found, "task not found"}
+  defp error({:error, :task_closed}), do: {:error, :closed, "the task is closed"}
+
+  defp error({:error, :idempotency_conflict}),
+    do: {:error, :conflict, "idempotency_key was used for a different request"}
+
+  defp error({:error, {:invalid_task, message}}), do: {:error, :invalid_input, message}
+
+  defp error({:error, {:invalid_labels, reason}}),
+    do: {:error, :invalid_input, "invalid labels: #{inspect(reason)}"}
+
+  defp error({:error, {:unknown_agent, _}}),
+    do: {:error, :not_found, "the task's agent is gone"}
+
+  defp error({:error, :server_unavailable}),
+    do: {:error, :unavailable, "the agent server is unavailable"}
+
+  defp error({:error, {:task_store_failed, _}}),
+    do: {:error, :unavailable, "the task store failed"}
+
+  defp error({:error, code, message}) when is_atom(code), do: {:error, code, message}
+  defp error(_other), do: {:error, :internal, "request failed"}
+end
