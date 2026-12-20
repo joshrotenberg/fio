@@ -209,43 +209,218 @@ defmodule Fio.Tasks do
       # Recorded before the start, so a task never exists without it.
       :ok = Fio.Policy.record(pending, decision)
 
-      opts =
-        [
-          persona: persona,
-          owner: owner || "leader",
+      with {:ok, workspace} <- workspace(owner, pending) do
+        start_task(args, %{
+          owner: owner,
+          key: key,
           tags: tags,
-          priority: args["priority"] || "normal",
-          provider: decision["provider"],
-          labels: %{
-            "fio.kind" => "task",
-            "fio.parent" => owner || "leader",
-            # Marks the task launched with this report key (its hash only).
-            @report_label => pending
-          },
+          decision: decision,
           options: options,
-          idempotency_key: args["idempotency_key"],
-          server: Runtime.server()
-        ]
-        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-
-      # The report note first, so the job's prompt preview shows the task's
-      # own instructions to report.
-      prompt = worker_note(key) <> "\n\n" <> with_brief(brief, args["prompt"])
-
-      case GenAgentServer.task_start(args["title"], prompt, opts) do
-        {:ok, task} ->
-          meta = bind(pending, task["id"])
-          :ok = Fio.Policy.bind(pending, task["id"])
-          changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
-          {:ok, %{"task" => to_data(task, meta)}}
-
-        # The row stays: gen_agent_server may have kept the task even so,
-        # and the task's label, not the error, says which row is whose.
-        error ->
-          error(error)
+          brief: brief,
+          pending: pending,
+          workspace: workspace
+        })
       end
     end
   end
+
+  defp start_task(args, ctx) do
+    %{owner: owner, key: key, tags: tags, decision: decision, brief: brief, pending: pending} =
+      ctx
+
+    persona = decision["persona"]
+    workspace = ctx.workspace
+
+    options =
+      if workspace,
+        do: Map.put(ctx.options, "working_dir", workspace.path),
+        else: ctx.options
+
+    opts =
+      [
+        persona: persona,
+        owner: owner || "leader",
+        tags: tags,
+        priority: args["priority"] || "normal",
+        provider: decision["provider"],
+        labels: %{
+          "fio.kind" => "task",
+          "fio.parent" => owner || "leader",
+          # Marks the task launched with this report key (its hash only).
+          @report_label => pending
+        },
+        options: options,
+        idempotency_key: args["idempotency_key"],
+        server: Runtime.server()
+      ]
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+
+    # The report note first, so the job's prompt preview shows the task's
+    # own instructions to report.
+    prompt =
+      worker_note(key) <> workspace_note(workspace) <> "\n\n" <> with_brief(brief, args["prompt"])
+
+    case GenAgentServer.task_start(args["title"], prompt, opts) do
+      {:ok, task} ->
+        meta = bind(pending, task["id"])
+        :ok = Fio.Policy.bind(pending, task["id"])
+        changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
+        {:ok, %{"task" => to_data(task, meta)}}
+
+      # The row stays: gen_agent_server may have kept the task even so,
+      # and the task's label, not the error, says which row is whose.
+      error ->
+        error(error)
+    end
+  end
+
+  # A task for an owner with a checkout runs in its own worktree of the
+  # first checkout, made at its HEAD under <data_dir>/tasks/worktrees/<owner>,
+  # so workers never share or touch the checkout itself. An owner without
+  # checkouts runs its tasks in the shared work directory; an owner whose
+  # checkout is not a git working copy cannot start tasks. A start replayed
+  # after a crash reuses the worktree, but only if it is still a worktree of
+  # the same repository.
+  defp workspace(nil, _pending), do: {:ok, nil}
+
+  defp workspace(owner, pending) do
+    case Fio.Owners.get(%{"name" => owner}) do
+      {:ok, %{"owner" => %{"checkouts" => []}}} ->
+        {:ok, nil}
+
+      {:ok, %{"owner" => %{"name" => name, "checkouts" => [checkout | _], "subject" => subject}}} ->
+        case Fio.Policy.working_copy(checkout) do
+          {:ok, repo} ->
+            dir = Path.join([Fio.Node.data_dir(), "tasks", "worktrees", name])
+            worktree(repo, Path.join(dir, binary_part(pending, 0, 16)), subject)
+
+          nil ->
+            {:error, :unavailable,
+             "owner #{name}'s checkout #{checkout} is not a git working copy, so its tasks " <>
+               "have no worktree to run in"}
+        end
+
+      error ->
+        error
+    end
+  end
+
+  @doc false
+  # Makes or reuses the worktree of `repo` at `path`. Public for tests.
+  def worktree(repo, path, subject) do
+    workspace = %{path: path, subject: subject}
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory}} ->
+        if same_repo?(path, repo),
+          do: {:ok, workspace},
+          else: unavailable(repo, "#{path} exists and is not a worktree of it")
+
+      {:ok, _} ->
+        unavailable(repo, "#{path} exists and is not a directory")
+
+      {:error, :enoent} ->
+        with :ok <- own_top_level(repo),
+             :ok <- mkdir(repo, Path.dirname(path)),
+             {:ok, _} <- git(repo, ["worktree", "add", "--detach", path, "HEAD"]) do
+          {:ok, workspace}
+        else
+          {:error, out} when is_binary(out) -> unavailable(repo, out)
+          error -> error
+        end
+
+      {:error, reason} ->
+        unavailable(repo, "#{path}: #{:file.format_error(reason)}")
+    end
+  end
+
+  defp mkdir(repo, dir) do
+    case File.mkdir_p(dir) do
+      :ok -> :ok
+      {:error, reason} -> unavailable(repo, "#{dir}: #{:file.format_error(reason)}")
+    end
+  end
+
+  # A path counts as this repository's worktree only if git lists it as
+  # one, it is its own top level (not a subdirectory, and not a broken .git
+  # that falls back to an ancestor), and it shares the repository's common
+  # git dir. The checkout may itself be a linked worktree, whose .git is a
+  # file, so the common dir is asked of git rather than assumed.
+  defp same_repo?(path, repo) do
+    real = real(path)
+
+    with {:ok, top} <- git(path, ["rev-parse", "--path-format=absolute", "--show-toplevel"]),
+         {:ok, common} <- git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, repo_common} <-
+           git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, list} <- git(repo, ["worktree", "list", "--porcelain"]) do
+      listed = for "worktree " <> p <- String.split(list, "\n"), do: real(p)
+
+      real(String.trim(top)) == real and
+        real(String.trim(common)) == real(String.trim(repo_common)) and
+        real in listed
+    else
+      _ -> false
+    end
+  end
+
+  # The checkout must be its own top level, so a partial .git inside
+  # another repository cannot make git use the ancestor instead.
+  defp own_top_level(repo) do
+    case git(repo, ["rev-parse", "--path-format=absolute", "--show-toplevel"]) do
+      {:ok, top} ->
+        if real(String.trim(top)) == real(repo),
+          do: :ok,
+          else: unavailable(repo, "it is not the top level of its git repository")
+
+      {:error, out} ->
+        unavailable(repo, out)
+    end
+  end
+
+  defp real(path) do
+    case Fio.Policy.real_path(path) do
+      {:ok, real} -> real
+      _ -> path
+    end
+  end
+
+  defp unavailable(repo, why),
+    do: {:error, :unavailable, "could not make a task worktree of #{repo}: #{String.trim(why)}"}
+
+  # git with no hooks and none of the node's environment that could point
+  # it elsewhere (GIT_DIR, GIT_INDEX_FILE and the like) or leak a secret to
+  # a hook or helper.
+  defp git(dir, args) do
+    case System.find_executable("git") do
+      nil ->
+        {:error, "git is not installed (not on PATH)"}
+
+      git ->
+        case System.cmd(git, ["-c", "core.hooksPath=/dev/null", "-C", dir | args],
+               env: scrubbed_env(),
+               stderr_to_stdout: true
+             ) do
+          {out, 0} -> {:ok, out}
+          {out, _} -> {:error, out}
+        end
+    end
+  rescue
+    e in ErlangError -> {:error, Exception.message(e)}
+  end
+
+  @keep_env ~w(PATH HOME USER LOGNAME LANG LC_ALL TMPDIR)
+
+  defp scrubbed_env do
+    for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
+  end
+
+  defp workspace_note(nil), do: ""
+
+  defp workspace_note(%{path: path, subject: subject}),
+    do:
+      "\n[fio: your working directory #{path} is a git worktree of #{subject}, detached at " <>
+        "its checkout's HEAD. Work and commit there on a branch of your own; it is yours alone.]"
 
   defp request_hash(args) do
     args
