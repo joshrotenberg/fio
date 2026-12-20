@@ -33,7 +33,7 @@ if [ -f "$tasks_db" ]; then
   fi
   # Not -readonly: a WAL database whose -shm file is gone (the node is
   # stopped) cannot be opened read-only.
-  legacy=$(sqlite3 "$tasks_db" \
+  legacy=$(sqlite3 -init /dev/null "$tasks_db" \
     "select id || ' (' || state || ')' from tasks where state not in ('done', 'dropped') and json_extract(record, '\$.report_key_hash') is null;")
   if [ -n "$legacy" ]; then
     echo "open tasks without a report key (their workers cannot report on this version):" >&2
