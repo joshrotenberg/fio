@@ -102,7 +102,7 @@ defmodule Fio.Agents.Connection do
   # Created empty with mode 0600 under a name no other writer uses, filled,
   # then moved into place, so the token is never readable by others.
   defp write_private!(path, content) do
-    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+    tmp = "#{path}.#{Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)}.tmp"
     File.write!(tmp, "", [:exclusive])
     File.chmod!(tmp, 0o600)
     File.write!(tmp, content)

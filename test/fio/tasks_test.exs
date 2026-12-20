@@ -226,6 +226,18 @@ defmodule Fio.TasksTest do
         set: [task_id: nil]
       )
 
+    # It cannot bind a task that another row already holds.
+    other = start!()
+
+    assert %{"error" => %{"code" => "forbidden"}} =
+             payload!(
+               call_tool(
+                 "tasks_update",
+                 %{"task_id" => other["task_id"], "report_key" => key, "state" => "needs_input"},
+                 access: :runner
+               )
+             )
+
     assert %{"task" => %{"state" => "needs_input", "started_by" => "admin"}} =
              payload!(
                call_tool(
@@ -234,6 +246,20 @@ defmodule Fio.TasksTest do
                  access: :runner
                )
              )
+  end
+
+  test "a refused start leaves no record behind" do
+    count = fn -> Fio.Repo.aggregate(Fio.Tasks.Meta, :count) end
+    before = count.()
+    long = String.duplicate("t", 300)
+
+    assert {:error, :invalid_input, _} =
+             Fio.Tasks.start(
+               %{"title" => long, "prompt" => "x", "persona" => "claude-builder"},
+               %{"access" => "admin", "principal" => "admin"}
+             )
+
+    assert count.() == before
   end
 
   test "named principals cannot use tasks yet" do

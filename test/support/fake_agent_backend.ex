@@ -110,15 +110,18 @@ defmodule Fio.Test.FakeAgentBackend do
           {"task_update", %{"task_id" => task, "report_key" => key, "state" => state}}
       end
 
+    # The server entry's own URL and token: a wrong one fails here.
     text =
-      case mcp_token(session.opts) do
+      case mcp_server(session.opts) do
         nil ->
           "no fio connection"
 
-        token ->
-          headers = [{"host", Fio.MCPCase.host()}, {"authorization", "Bearer " <> token}]
+        {url, token} ->
+          %URI{host: host, port: port, path: path} = URI.parse(url)
+          headers = [{"host", "#{host}:#{port}"}, {"authorization", "Bearer " <> token}]
+          params = %{"name" => tool, "arguments" => args}
 
-          Fio.MCPCase.rpc("tools/call", %{"name" => tool, "arguments" => args}, headers: headers)
+          Fio.MCPCase.rpc("tools/call", params, headers: headers, path: path)
           |> Map.fetch!(:resp_body)
       end
 
@@ -128,12 +131,13 @@ defmodule Fio.Test.FakeAgentBackend do
     ]
   end
 
-  defp mcp_token(opts) do
+  defp mcp_server(opts) do
     with path when is_binary(path) <- opts[:mcp_config] || opts["mcp_config"],
          {:ok, body} <- File.read(path),
-         %{"mcpServers" => %{"fio" => %{"headers" => %{"Authorization" => "Bearer " <> t}}}} <-
-           JSON.decode!(body) do
-      t
+         %{"mcpServers" => %{"fio" => %{"url" => url, "headers" => headers}}} <-
+           JSON.decode!(body),
+         %{"Authorization" => "Bearer " <> token} <- headers do
+      {url, token}
     else
       _ -> nil
     end

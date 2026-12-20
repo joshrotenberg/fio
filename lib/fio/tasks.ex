@@ -178,7 +178,12 @@ defmodule Fio.Tasks do
           changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
           {:ok, %{"task" => to_data(task, meta)}}
 
+        # Nothing says the task was not recorded: keep the row for a retry.
+        {:error, :server_unavailable} = error ->
+          error(error)
+
         error ->
+          discard(pending)
           error(error)
       end
     end
@@ -543,6 +548,13 @@ defmodule Fio.Tasks do
     Repo.get!(Meta, hash)
   end
 
+  # A refused start leaves no row behind, so a later start with the same
+  # idempotency key records its own caller.
+  defp discard(hash) do
+    import Ecto.Query, only: [from: 2]
+    from(m in Meta, where: m.report_key_hash == ^hash and is_nil(m.task_id)) |> Repo.delete_all()
+  end
+
   defp meta(task_id), do: Repo.get_by(Meta, task_id: task_id)
 
   defp may_report(_id, _key, %{"access" => "admin"}), do: :ok
@@ -556,7 +568,7 @@ defmodule Fio.Tasks do
         :ok
 
       %Meta{task_id: nil} = meta ->
-        if bind(meta.report_key_hash, id).task_id == id,
+        if unbound_task?(id, meta) and bind(meta.report_key_hash, id).task_id == id,
           do: :ok,
           else: {:error, :forbidden, "report_key does not match task #{id}"}
 
@@ -567,6 +579,20 @@ defmodule Fio.Tasks do
 
   defp may_report(_id, _key, _caller),
     do: {:error, :forbidden, "report_key is required: it is in the task's prompt"}
+
+  # An early report may bind only a task that exists, started after the row
+  # was written, and that no other row holds.
+  defp unbound_task?(id, meta) do
+    with nil <- meta(id),
+         {:ok, %{"created_at" => created}} <-
+           GenAgentServer.task_get(id, server: Runtime.server()),
+         {:ok, created, _} <- DateTime.from_iso8601(created) do
+      # gen_agent_server may keep coarser times than the row.
+      DateTime.compare(created, DateTime.add(meta.inserted_at, -1, :second)) != :lt
+    else
+      _ -> false
+    end
+  end
 
   defp metas([]), do: %{}
 
