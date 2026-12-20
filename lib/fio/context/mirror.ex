@@ -193,10 +193,23 @@ defmodule Fio.Context.Mirror do
   @spec sync() :: map()
   def sync do
     case config() do
-      nil -> %{enabled: false}
-      cfg -> run(Map.put(cfg, :repo, refresh_repo(cfg)))
+      nil ->
+        %{enabled: false}
+
+      cfg ->
+        :persistent_term.put({__MODULE__, :syncing}, true)
+
+        try do
+          run(Map.put(cfg, :repo, refresh_repo(cfg)))
+        after
+          :persistent_term.put({__MODULE__, :syncing}, false)
+        end
     end
   end
+
+  @doc "Whether a sync (fetch, commit or push) is running now."
+  @spec syncing?() :: boolean()
+  def syncing?, do: :persistent_term.get({__MODULE__, :syncing}, false)
 
   defp run(cfg) do
     with :ok <- clone_ok(cfg),

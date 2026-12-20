@@ -88,6 +88,10 @@ defmodule Fio.Facility.Call do
     {:ok, result}
   end
 
+  # Reading Activity writes no event of its own, so a reader's cursor can
+  # reach the end of the log.
+  defp record(%Tool{facility: "activity"}, _caller, _code), do: :ok
+
   # A failed append is logged and never fails the tool call it describes.
   defp record(tool, caller, code) do
     summary = "#{tool.name} by #{who(caller)}: #{code || "ok"}"

@@ -460,6 +460,15 @@ defmodule Fio.Owners do
        "owner #{owner.name} has asks in flight (#{Enum.join(in_flight, ", ")}); " <>
          "wait for them or pass force"}
 
+  @doc "Owners with an ask whose job is in `running` (a set of job ids), for activity_now."
+  @spec asking(MapSet.t()) :: [map()]
+  def asking(running) do
+    from(a in Ask, order_by: [desc: a.inserted_at], limit: 200)
+    |> Repo.all()
+    |> Enum.filter(&MapSet.member?(running, &1.job_id))
+    |> Enum.map(&%{"owner" => &1.owner, "job_id" => &1.job_id, "epoch" => &1.epoch})
+  end
+
   # Asks of `epoch` or earlier whose jobs have not settled.
   defp in_flight(owner, epoch, caller) do
     from(a in Ask,
