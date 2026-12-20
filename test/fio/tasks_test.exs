@@ -175,8 +175,8 @@ defmodule Fio.TasksTest do
     on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path2]) end)
   end
 
-  test "a task for an owner without a git checkout gets no worktree" do
-    owner = uniq("nowt")
+  defp owner_with!(checkouts) do
+    owner = uniq("wt")
 
     %{"ok" => true} =
       payload!(
@@ -185,12 +185,58 @@ defmodule Fio.TasksTest do
           "kind" => "repo",
           "subject" => "joshrotenberg/fio",
           "persona" => "claude-builder",
-          "checkouts" => [System.tmp_dir!()]
+          "checkouts" => checkouts
         })
       )
 
-    task = start!(%{"owner" => owner})
+    owner
+  end
+
+  test "an owner without checkouts runs tasks in the shared directory" do
+    task = start!(%{"owner" => owner_with!([])})
     refute job(task["job"])["prompt"] =~ "git worktree"
+  end
+
+  test "an owner whose checkout is not a git working copy cannot start tasks" do
+    owner = owner_with!([System.tmp_dir!()])
+
+    assert %{"error" => %{"code" => "unavailable", "message" => message}} =
+             payload!(
+               call_tool("tasks_start", %{
+                 "title" => "t",
+                 "prompt" => "x",
+                 "persona" => "claude-builder",
+                 "owner" => owner
+               })
+             )
+
+    assert message =~ "not a git working copy"
+  end
+
+  test "the worktree is made without hooks or the node's git environment" do
+    repo = Path.join(System.tmp_dir!(), uniq("hookrepo"))
+    File.mkdir_p!(repo)
+    git!(repo, ~w(init -q -b main))
+    git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    marker = Path.join(repo, "hook-ran")
+    hook = Path.join([repo, ".git", "hooks", "post-checkout"])
+    File.write!(hook, "#!/bin/sh\nenv > #{marker}\n")
+    File.chmod!(hook, 0o755)
+    on_exit(fn -> File.rm_rf!(repo) end)
+
+    bogus = Path.join(System.tmp_dir!(), uniq("index"))
+    System.put_env("GIT_INDEX_FILE", bogus)
+    on_exit(fn -> System.delete_env("GIT_INDEX_FILE") end)
+
+    start!(%{"owner" => owner_with!([repo])})
+    System.delete_env("GIT_INDEX_FILE")
+    [path] = worktrees(repo)
+    on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path]) end)
+
+    refute File.exists?(marker)
+    refute File.exists?(bogus)
+    {status, 0} = System.cmd("git", ["-C", path, "status", "--porcelain"])
+    assert status == ""
   end
 
   test "a worker reports needs_input on its own task only, and a message resumes it" do

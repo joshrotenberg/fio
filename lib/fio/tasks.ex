@@ -274,39 +274,107 @@ defmodule Fio.Tasks do
     end
   end
 
-  # A task for an owner whose first checkout is a git working copy runs in
-  # its own worktree of that checkout, made at the checkout's HEAD under
-  # <data_dir>/tasks/worktrees, so workers never share or touch the
-  # checkout itself. A start replayed after a crash reuses the worktree.
+  # A task for an owner with a checkout runs in its own worktree of the
+  # first checkout, made at its HEAD under <data_dir>/tasks/worktrees/<owner>,
+  # so workers never share or touch the checkout itself. An owner without
+  # checkouts runs its tasks in the shared work directory; an owner whose
+  # checkout is not a git working copy cannot start tasks. A start replayed
+  # after a crash reuses the worktree, but only if it is still a worktree of
+  # the same repository.
   defp workspace(nil, _pending), do: {:ok, nil}
 
   defp workspace(owner, pending) do
-    with {:ok, %{"owner" => %{"checkouts" => [checkout | _], "subject" => subject}}} <-
-           Fio.Owners.get(%{"name" => owner}),
-         {:ok, repo} <- Fio.Policy.working_copy(checkout) do
-      path = Path.join([Fio.Node.data_dir(), "tasks", "worktrees", binary_part(pending, 0, 16)])
-      add_worktree(repo, path, subject)
-    else
-      _ -> {:ok, nil}
+    case Fio.Owners.get(%{"name" => owner}) do
+      {:ok, %{"owner" => %{"checkouts" => []}}} ->
+        {:ok, nil}
+
+      {:ok, %{"owner" => %{"name" => name, "checkouts" => [checkout | _], "subject" => subject}}} ->
+        case Fio.Policy.working_copy(checkout) do
+          {:ok, repo} ->
+            dir = Path.join([Fio.Node.data_dir(), "tasks", "worktrees", name])
+            worktree(repo, Path.join(dir, binary_part(pending, 0, 16)), subject)
+
+          nil ->
+            {:error, :unavailable,
+             "owner #{name}'s checkout #{checkout} is not a git working copy, so its tasks " <>
+               "have no worktree to run in"}
+        end
+
+      error ->
+        error
     end
   end
 
-  defp add_worktree(repo, path, subject) do
-    if File.dir?(path) do
-      {:ok, %{path: path, subject: subject}}
-    else
-      File.mkdir_p!(Path.dirname(path))
+  defp worktree(repo, path, subject) do
+    workspace = %{path: path, subject: subject}
 
-      case System.cmd("git", ["-C", repo, "worktree", "add", "--detach", path, "HEAD"],
-             stderr_to_stdout: true
-           ) do
-        {_, 0} ->
-          {:ok, %{path: path, subject: subject}}
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory}} ->
+        if same_repo?(path, repo),
+          do: {:ok, workspace},
+          else: unavailable(repo, "#{path} exists and is not a worktree of it")
 
-        {out, _} ->
-          {:error, :unavailable, "could not make a worktree of #{repo}: #{String.trim(out)}"}
-      end
+      {:ok, _} ->
+        unavailable(repo, "#{path} exists and is not a directory")
+
+      {:error, :enoent} ->
+        with :ok <- mkdir(repo, Path.dirname(path)),
+             {:ok, _} <- git(repo, ["worktree", "add", "--detach", path, "HEAD"]) do
+          {:ok, workspace}
+        else
+          {:error, out} when is_binary(out) -> unavailable(repo, out)
+          error -> error
+        end
+
+      {:error, reason} ->
+        unavailable(repo, "#{path}: #{:file.format_error(reason)}")
     end
+  end
+
+  defp mkdir(repo, dir) do
+    case File.mkdir_p(dir) do
+      :ok -> :ok
+      {:error, reason} -> unavailable(repo, "#{dir}: #{:file.format_error(reason)}")
+    end
+  end
+
+  defp same_repo?(path, repo) do
+    with {:ok, common} <- git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, real} <- Fio.Policy.working_copy(repo) do
+      Path.expand(String.trim(common)) == Path.join(real, ".git")
+    else
+      _ -> false
+    end
+  end
+
+  defp unavailable(repo, why),
+    do: {:error, :unavailable, "could not make a task worktree of #{repo}: #{String.trim(why)}"}
+
+  # git with no hooks and none of the node's environment that could point
+  # it elsewhere (GIT_DIR, GIT_INDEX_FILE and the like) or leak a secret to
+  # a hook or helper.
+  defp git(dir, args) do
+    case System.find_executable("git") do
+      nil ->
+        {:error, "git is not installed (not on PATH)"}
+
+      git ->
+        case System.cmd(git, ["-c", "core.hooksPath=/dev/null", "-C", dir | args],
+               env: scrubbed_env(),
+               stderr_to_stdout: true
+             ) do
+          {out, 0} -> {:ok, out}
+          {out, _} -> {:error, out}
+        end
+    end
+  rescue
+    e in ErlangError -> {:error, Exception.message(e)}
+  end
+
+  @keep_env ~w(PATH HOME USER LOGNAME LANG LC_ALL TMPDIR)
+
+  defp scrubbed_env do
+    for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
   end
 
   defp workspace_note(nil), do: ""
