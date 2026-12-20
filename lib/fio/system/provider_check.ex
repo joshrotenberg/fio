@@ -99,6 +99,7 @@ defmodule Fio.System.ProviderCheck do
   # a PATH without kill or ps cannot leave the tool running. The tree is
   # read once: a process the tool starts while being killed can escape.
   def kill_tree(os_pid) do
+    # The tool itself is killed even when its children cannot be listed.
     pids = descendants(os_pid) ++ [os_pid]
     kill = Enum.find(~w(/bin/kill /usr/bin/kill), &File.exists?/1)
 
@@ -118,14 +119,22 @@ defmodule Fio.System.ProviderCheck do
       nil -> []
       ps -> ps |> process_table() |> tree(pid)
     end
+  catch
+    _, _ -> []
   end
 
   defp process_table(ps) do
-    {out, 0} = Elixir.System.cmd(ps, ["-A", "-o", "pid=", "-o", "ppid="])
+    case Elixir.System.cmd(ps, ["-A", "-o", "pid=", "-o", "ppid="]) do
+      {out, 0} ->
+        for line <- String.split(out, "\n", trim: true),
+            [child, parent] <- [String.split(line)],
+            {c, ""} <- [Integer.parse(child)],
+            {p, ""} <- [Integer.parse(parent)],
+            do: {p, c}
 
-    for line <- String.split(out, "\n", trim: true),
-        [child, parent] <- [String.split(line)],
-        do: {String.to_integer(parent), String.to_integer(child)}
+      _ ->
+        []
+    end
   end
 
   defp tree(table, pid) do

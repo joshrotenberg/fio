@@ -745,7 +745,7 @@ defmodule Fio.Policy do
   end
 
   defp working_copy(dir) do
-    with {:ok, real} <- real_path(Path.absname(dir)),
+    with {:ok, real} <- real_path(Path.absname(expand_home(dir))),
          {:ok, %File.Stat{type: :directory}} <- File.lstat(real),
          true <- git_dir?(real) do
       {:ok, real}
@@ -753,6 +753,12 @@ defmodule Fio.Policy do
       _ -> nil
     end
   end
+
+  # "~" is the node user's home; everything else keeps its ".." for the
+  # resolver (Path.expand would collapse it before links resolve).
+  defp expand_home("~"), do: System.user_home!()
+  defp expand_home("~/" <> rest), do: Path.join(System.user_home!(), rest)
+  defp expand_home(dir), do: dir
 
   # A .git directory with a regular HEAD file that names a ref or a commit,
   # or a .git file that points to one (a linked worktree). Neither may be a

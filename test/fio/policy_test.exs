@@ -239,6 +239,20 @@ defmodule Fio.PolicyTest do
     assert payload!(call_tool("policy_brief", %{"owner" => owner}))["text"] =~ "worktree facts"
   end
 
+  test "a checkout saved as ~/... resolves against the home directory" do
+    repo = Path.join(System.tmp_dir!(), uniq("homerepo"))
+    git_dir!(repo)
+    File.write!(Path.join(repo, "AGENTS.md"), "home repo facts")
+    on_exit(fn -> File.rm_rf!(repo) end)
+
+    # ~/../../<repo>: from the home directory up to / and down to the repo.
+    ups = System.user_home!() |> Path.split() |> length() |> Kernel.-(1)
+    saved = "~/" <> String.duplicate("../", ups) <> String.trim_leading(repo, "/")
+
+    owner = owner!(%{"checkouts" => [saved]})
+    assert payload!(call_tool("policy_brief", %{"owner" => owner}))["text"] =~ "home repo facts"
+  end
+
   test "dot-dot in a checkout path is taken after the links before it" do
     base = Path.join(System.tmp_dir!(), uniq("dotdot"))
     repo = Path.join([base, "deep", "repo"])
