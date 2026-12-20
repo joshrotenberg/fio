@@ -86,3 +86,29 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 - After a restart, briefs are the same and `context_changes` delivers every change once, in order; an unpushed mirror entry is pushed.
 
 **Report back.** Gaps in gen_agent_server, as issues there. Places where this brief or design.md was wrong. Findings against the context repository's layout standard or the hierarchy design, as small issues or PRs there.
+
+## Brief S3: Activity in full, and Attention
+
+**Goal.** You can see what is happening and what needs you (stage two, item 3). Every facility reports what it does, and anything waiting on Josh is in one list. Screens come in item 4; this brief builds the records and tools they read.
+
+**Build**, one slice per pull request, in order:
+
+1. **Activity in full.** `activity_tail` exists. Add `activity_changes` (snapshot, then every event once, in order, after a cursor; `resync_required` for a cursor older than retention, the same contract as `context_changes`) and `activity_now` (what is running this moment: jobs, tasks, owners mid-ask, mirror pushes, from live state rather than the log). Check that every facility writes its events (Owners, Tasks, Policy, Context, the mirror, rotation, System) and fill the gaps. Events never carry secrets or keys; add a test that scans event text for key prefixes. Retention is configured, with a default.
+2. **Attention records and tools.** Ask and Gate exactly as in design.md (Attention), with `attention_list`, `attention_ask`, `attention_answer`, `attention_dismiss`, `attention_approve`, `attention_reject`. Who may raise: owners and the leader raise asks and gates; a task raises through its owner or through `needs_input`. Who may answer: admin callers only (Josh, or the leader acting on his word). Every raise and answer is in Activity. Leave room for a third kind (Suggestions, still an open design item): `kind` is open, and the list ordering is defined per kind.
+3. **Tasks and owners feed Attention.** A task in `needs_input` shows as an ask without any other step (design.md Tasks), and answering it calls `tasks_message`. A Codex commit that failed, a mirror conflict and a refused push show as items too. The derived signal per owner (design.md Attention, from custode's design 007) is computed, never stored, and returned by `owners_get` and `owners_list`.
+4. **Screens switch from fakes.** Everything at `/` and Needs you at `/needs-you` read the real Activity and Attention through `FioWeb.Sources`. No new screen work beyond the switch; item 4 does the rest.
+
+**Read first.** design.md (Activity, Attention and its Suggestions item, Tasks, Screens, Conventions). custode's design 007 for the signal. `FioWeb.Sources` and package E's notes. The context repository's hierarchy design (H9, suggestions without noise).
+
+**Do not.** Build Suggestions, routing to owners (fio issue 229) or the digest. Build Schedule or Policy actions at `tool_call`. Add screens beyond switching the two to real sources. Let a task or owner answer its own ask.
+
+**Done when.** From an ordinary session using fio's tools, on the live node:
+
+- `activity_changes` from a fresh cursor shows an owner ask, the task it starts, a Context write and a rotation, each once and in order, and `activity_now` shows the running task while it runs.
+- A task that sets `needs_input` appears in `attention_list` with its question and options; `attention_answer` resumes it.
+- An owner raises a gate; `attention_approve` and `attention_reject` each settle one, and a scoped or runner caller cannot answer.
+- `owners_list` shows a signal per owner that changes from working to needs answer and back.
+- `/` and `/needs-you` show the same items from the real sources.
+- After a restart, open items and cursors carry on.
+
+**Report back.** Gaps in gen_agent_server, as issues there. Places where this brief or design.md was wrong. Findings against the hierarchy design, as small issues or PRs in the context repository.
