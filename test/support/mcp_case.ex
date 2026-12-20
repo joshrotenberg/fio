@@ -8,6 +8,8 @@ defmodule Fio.MCPCase do
   use ExUnit.CaseTemplate
 
   import Phoenix.ConnTest
+
+  alias Fio.Agents.Feed
   import Plug.Conn
 
   @endpoint FioWeb.Endpoint
@@ -24,6 +26,18 @@ defmodule Fio.MCPCase do
   setup tags do
     if tags[:async], do: raise("use Fio.MCPCase without async: true (shared sandbox)")
     Fio.DataCase.setup_sandbox(tags)
+
+    # Runs after the test's own on_exit callbacks (agents stopped) and before
+    # the sandbox owner stops: the feed writes what those jobs changed while
+    # this test still owns the connection, not into the next test's.
+    on_exit(fn ->
+      try do
+        Feed.sync()
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
     :ok
   end
 

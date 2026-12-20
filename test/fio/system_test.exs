@@ -114,20 +114,43 @@ defmodule Fio.SystemTest do
              check(payload!(call_tool("system_doctor")), "backend:codex")
   end
 
-  test "a status command is killed when its caller is killed first" do
-    System.put_env("FIO_FAKE_PROVIDER_SLEEP", "30")
-    pid_file = Path.join(System.fetch_env!("FIO_FAKE_PROVIDER_DIR"), "claude.pid")
-    File.rm(pid_file)
+  defp gone?(os_pid) do
+    {_, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+    status != 0
+  end
 
+  defp started_tree do
+    dir = System.fetch_env!("FIO_FAKE_PROVIDER_DIR")
+    pid_file = Path.join(dir, "claude.pid")
+    child_file = Path.join(dir, "claude.child")
+    File.rm(pid_file)
+    File.rm(child_file)
+    System.put_env("FIO_FAKE_PROVIDER_CHILD", "30")
+    on_exit(fn -> System.delete_env("FIO_FAKE_PROVIDER_CHILD") end)
+    {pid_file, child_file}
+  end
+
+  defp read_pid(file) do
+    wait_until(fn -> File.exists?(file) and String.trim(File.read!(file)) != "" end)
+    file |> File.read!() |> String.trim()
+  end
+
+  test "a status command and its children are killed when the caller is killed first" do
+    {pid_file, child_file} = started_tree()
     caller = spawn(fn -> ProviderCheck.run("claude", ["auth", "status"], 60_000) end)
-    wait_until(fn -> File.exists?(pid_file) and File.read!(pid_file) != "" end)
-    os_pid = pid_file |> File.read!() |> String.trim()
+    os_pid = read_pid(pid_file)
+    child = read_pid(child_file)
     Process.exit(caller, :kill)
 
-    wait_until(fn ->
-      {_, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
-      status != 0
-    end)
+    wait_until(fn -> gone?(os_pid) and gone?(child) end)
+  end
+
+  test "a status command that hangs is killed with its children at the timeout" do
+    {pid_file, child_file} = started_tree()
+    assert {:timeout, _} = ProviderCheck.run("claude", ["auth", "status"], 500)
+    os_pid = read_pid(pid_file)
+    child = read_pid(child_file)
+    wait_until(fn -> gone?(os_pid) and gone?(child) end)
   end
 
   test "a status command that hangs is killed at the timeout" do

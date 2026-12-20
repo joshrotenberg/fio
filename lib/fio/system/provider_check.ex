@@ -18,8 +18,14 @@ defmodule Fio.System.ProviderCheck do
   @callback check() :: result()
 
   @doc false
-  # Runs `cmd args` with a timeout and kills the OS process if it runs over.
-  # `{:missing, _}` when it is not on PATH.
+  # Runs `cmd args` with a timeout and kills the tool and everything it
+  # started if it runs over, or if the caller dies first. `{:missing, _}`
+  # when it is not on PATH.
+  #
+  # A separate runner process owns the port and monitors the caller from
+  # before the tool starts, so there is no moment when the caller can die
+  # and leave the tool running. Closing a port does not stop its OS process,
+  # so the runner kills the tool's whole process tree itself.
   @spec run(String.t(), [String.t()], timeout()) ::
           {:ok, String.t(), non_neg_integer()} | {:missing, String.t()} | {:timeout, String.t()}
   def run(cmd, args, timeout \\ 10_000) do
@@ -28,76 +34,102 @@ defmodule Fio.System.ProviderCheck do
         {:missing, "#{cmd} is not installed (not on PATH)"}
 
       path ->
-        port =
-          Port.open({:spawn_executable, path}, [
-            :binary,
-            :exit_status,
-            :stderr_to_stdout,
-            :hide,
-            args: args
-          ])
+        caller = self()
+        ref = make_ref()
+        runner = spawn(fn -> runner(caller, ref, path, args, timeout) end)
+        mon = Process.monitor(runner)
 
-        {:os_pid, os_pid} = Port.info(port, :os_pid)
-        guard = guard(os_pid)
-        deadline = Elixir.System.monotonic_time(:millisecond) + timeout
+        receive do
+          {^ref, :timeout} ->
+            Process.demonitor(mon, [:flush])
+            {:timeout, "#{cmd} #{Enum.join(args, " ")} did not answer in #{div(timeout, 1000)}s"}
 
-        try do
-          case collect(port, [], deadline) do
-            {:ok, out, status} ->
-              {:ok, out, status}
+          {^ref, result} ->
+            Process.demonitor(mon, [:flush])
+            result
 
-            :timeout ->
-              kill(port, os_pid)
-
-              {:timeout,
-               "#{cmd} #{Enum.join(args, " ")} did not answer in #{div(timeout, 1000)}s"}
-          end
-        after
-          send(guard, :done)
+          {:DOWN, ^mon, :process, _pid, reason} ->
+            {:timeout, "#{cmd} check runner stopped: #{inspect(reason)}"}
         end
     end
   end
 
-  # Closing a port does not stop its OS process. If the caller is killed
-  # before the tool exits (a doctor run that timed out, a crashed screen),
-  # this process kills the tool so a hung CLI is not left running.
-  defp guard(os_pid) do
-    caller = self()
+  defp runner(caller, ref, path, args, timeout) do
+    watch = Process.monitor(caller)
 
-    spawn(fn ->
-      ref = Process.monitor(caller)
+    port =
+      Port.open({:spawn_executable, path}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        :hide,
+        args: args
+      ])
 
-      receive do
-        :done ->
-          :ok
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    deadline = Elixir.System.monotonic_time(:millisecond) + timeout
 
-        {:DOWN, ^ref, :process, _pid, _reason} ->
-          Elixir.System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
-      end
-    end)
+    case collect(port, watch, [], deadline) do
+      {:ok, out, status} ->
+        send(caller, {ref, {:ok, out, status}})
+
+      :timeout ->
+        kill_tree(os_pid)
+        send(caller, {ref, :timeout})
+
+      :caller_down ->
+        kill_tree(os_pid)
+    end
   end
 
-  defp collect(port, acc, deadline) do
+  defp collect(port, watch, acc, deadline) do
     left = max(deadline - Elixir.System.monotonic_time(:millisecond), 0)
 
     receive do
-      {^port, {:data, data}} -> collect(port, [acc, data], deadline)
+      {^port, {:data, data}} -> collect(port, watch, [acc, data], deadline)
       {^port, {:exit_status, status}} -> {:ok, IO.iodata_to_binary(acc), status}
+      {:DOWN, ^watch, :process, _pid, _reason} -> :caller_down
     after
       left -> :timeout
     end
   end
 
-  defp kill(port, os_pid) do
-    Elixir.System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
-    Port.close(port)
+  @doc false
+  # Kills `os_pid` and its descendants, children first, by absolute path so
+  # a PATH without kill or ps cannot leave the tool running. The tree is
+  # read once: a process the tool starts while being killed can escape.
+  def kill_tree(os_pid) do
+    pids = descendants(os_pid) ++ [os_pid]
+    kill = Enum.find(~w(/bin/kill /usr/bin/kill), &File.exists?/1)
+
+    if kill do
+      Elixir.System.cmd(kill, ["-KILL" | Enum.map(pids, &Integer.to_string/1)],
+        stderr_to_stdout: true
+      )
+    end
+
+    :ok
   catch
     _, _ -> :ok
-  after
-    receive do
-      {^port, _} -> :ok
-    after
-      0 -> :ok
+  end
+
+  defp descendants(pid) do
+    case Enum.find(~w(/bin/ps /usr/bin/ps), &File.exists?/1) do
+      nil -> []
+      ps -> ps |> process_table() |> tree(pid)
     end
+  end
+
+  defp process_table(ps) do
+    {out, 0} = Elixir.System.cmd(ps, ["-A", "-o", "pid=", "-o", "ppid="])
+
+    for line <- String.split(out, "\n", trim: true),
+        [child, parent] <- [String.split(line)],
+        do: {String.to_integer(parent), String.to_integer(child)}
+  end
+
+  defp tree(table, pid) do
+    children = for {^pid, child} <- table, do: child
+    Enum.flat_map(children, &(tree(table, &1) ++ [&1]))
   end
 end

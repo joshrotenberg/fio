@@ -745,29 +745,65 @@ defmodule Fio.Policy do
   end
 
   defp working_copy(dir) do
-    with {:ok, real} <- real_path(Path.expand(dir)),
-         {:ok, %File.Stat{type: :directory}} <- File.stat(real),
-         {:ok, _} <- File.lstat(Path.join(real, ".git")) do
+    with {:ok, real} <- real_path(Path.absname(dir)),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(real),
+         true <- git_dir?(real) do
       {:ok, real}
     else
       _ -> nil
     end
   end
 
-  # The path with every symlink resolved, component by component.
+  # A .git directory with a regular HEAD file that names a ref or a commit,
+  # or a .git file that points to one (a linked worktree). Neither may be a
+  # symlink.
+  defp git_dir?(dir) do
+    git = Path.join(dir, ".git")
+
+    case File.lstat(git) do
+      {:ok, %File.Stat{type: :directory}} -> head?(Path.join(git, "HEAD"))
+      {:ok, %File.Stat{type: :regular, size: size}} when size < 4096 -> gitdir_file?(git)
+      _ -> false
+    end
+  end
+
+  defp head?(path) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size < 4096 <- File.lstat(path),
+         {:ok, text} <- File.read(path) do
+      text =~ ~r/\A(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*\z/
+    else
+      _ -> false
+    end
+  end
+
+  defp gitdir_file?(path) do
+    case File.read(path) do
+      {:ok, "gitdir: " <> _} -> true
+      _ -> false
+    end
+  end
+
+  # The path with every symlink resolved, component by component. ".." is
+  # taken after the links before it are resolved, as the kernel does.
   defp real_path(path), do: resolve(Path.split(path), "/", 0)
 
   defp resolve(_parts, _at, hops) when hops > 40, do: :error
   defp resolve([], at, _hops), do: {:ok, at}
   defp resolve(["/" | rest], _at, hops), do: resolve(rest, "/", hops)
+  defp resolve(["." | rest], at, hops), do: resolve(rest, at, hops)
+  defp resolve([".." | rest], at, hops), do: resolve(rest, Path.dirname(at), hops)
 
   defp resolve([part | rest], at, hops) do
     next = Path.join(at, part)
 
     case :file.read_link_all(String.to_charlist(next)) do
       {:ok, target} ->
-        target = target |> List.to_string() |> Path.expand(at)
-        resolve(Path.split(target) ++ rest, "/", hops + 1)
+        target = List.to_string(target)
+
+        # A relative target is relative to the directory holding the link.
+        if Path.type(target) == :absolute,
+          do: resolve(Path.split(target) ++ rest, "/", hops + 1),
+          else: resolve(Path.split(target) ++ rest, at, hops + 1)
 
       {:error, _} ->
         resolve(rest, next, hops)
@@ -780,7 +816,7 @@ defmodule Fio.Policy do
   # two cannot substitute another file.
   defp read_file(path) do
     with {:ok, %File.Stat{type: :regular, size: size} = stat} when size <= @max_repo_file <-
-           File.lstat(path),
+           File.lstat(path, time: :posix),
          {:ok, text} <- read_at_most(path, stat) do
       %{path: path, text: text}
     else
@@ -792,7 +828,7 @@ defmodule Fio.Policy do
   defp read_at_most(path, stat) do
     with {:ok, fd} <- :file.open(String.to_charlist(path), [:read, :raw, :binary]) do
       try do
-        with {:ok, info} <- :file.read_file_info(fd),
+        with {:ok, info} <- :file.read_file_info(fd, [{:time, :posix}]),
              true <- same_file?(info, stat) do
           check_text(:file.read(fd, @max_repo_file + 1))
         else
@@ -804,9 +840,16 @@ defmodule Fio.Policy do
     end
   end
 
-  # In the file_info tuple, major_device is element 9 and inode element 11.
-  defp same_file?(info, %File.Stat{major_device: dev, inode: inode}),
-    do: elem(info, 2) == :regular and elem(info, 9) == dev and elem(info, 11) == inode
+  # The descriptor's file_info against the lstat: type, size, device and
+  # inode, and the modification and change times. Erlang truncates inodes
+  # to 32 bits on some systems, so the inode alone could match another file.
+  # In the file_info tuple: size 1, type 2, mtime 5, ctime 6, major 9,
+  # minor 10, inode 11.
+  defp same_file?(info, %File.Stat{} = st),
+    do:
+      elem(info, 2) == :regular and elem(info, 1) == st.size and elem(info, 5) == st.mtime and
+        elem(info, 6) == st.ctime and elem(info, 9) == st.major_device and
+        elem(info, 10) == st.minor_device and elem(info, 11) == st.inode
 
   defp check_text(:eof), do: {:ok, ""}
   defp check_text({:ok, data}) when byte_size(data) > @max_repo_file, do: :too_large
