@@ -49,3 +49,40 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 - **Caller identity.** Under one shared token, fio cannot tell owners apart when they call its tools. Until the principal question is settled (Owners slice), a task's `owner` field and the `asked_by` tag carry who asked; `started_by` for a task an owner starts from its own session may only say `scoped`, and the pull request says so.
 
 **Report back.** Each gap in gen_agent_server, as an issue there. Each place this brief or the design was wrong. Each finding against the context repository's hierarchy design.
+
+## Brief S2: Context
+
+**Goal.** Owners and tasks share what they know instead of being re-told (stage two, item 2). A session is disposable; what it learned is not. With S1 this completes M2.
+
+**Storage** (Josh, 2026-12-20: split, live in fio and durable in the context repository):
+
+- fio's database holds every entry. That is the live store, written often and fast: notes, findings, handover notes, task-scope entries.
+- Durable entries (`decision`, `plan`, `fact` at node or owner scope) are also written as Markdown files to a configured context repository, in the format of joshrotenberg/context `standards/context-repo` (front matter `title`, `status`, `updated`, `scope`). A decision starts as `proposed`; only Josh adopts. fio commits to a local clone and pushes; it never edits a binding-tier file.
+- The context repository is optional. Without one configured, Context works from the database alone, and `context_*` results say which entries are mirrored.
+- Shared files are the interface: fio and taccuino read the same Markdown, and neither depends on the other.
+
+**Build**, one slice per pull request, in order:
+
+1. **Context facility.** Record and tools exactly as in design.md (Context): `context_put`, `context_get`, `context_list`, `context_search`, `context_brief`, `context_changes`. Scopes node, owner and task, with the access rules in design.md (Agents): an owner reads and writes its own scope and reads node scope; a task reads what it was given and writes task scope; node scope is written by admin callers only. `context_changes` delivers every change once, in order, after a snapshot, and answers `resync_required` for a cursor older than retention. Search is plain text over the database to start.
+   - **Caller identity.** Owners share one scoped token and workers one runner token, so the token cannot say who is calling. Like the report key, fio gives each owner session and each task a per-session context key in its first prompt; an owner- or task-scope call must present it, and the key fixes the scope and id. Without a key a scoped or runner call is refused. Keys get the report key's protections: only a hash is stored, the key is redacted from prompts, reports, Activity and job results, and rotation issues the owner a new key. A key is not passed on: an owner hands a task only the task's own key, and a task prompt that carries an owner key is refused at `tasks_start`. When owners get their own principals, the key can go.
+   - **Both providers.** Codex sessions get the Context tools their role needs added to the allow list from PR 237 (`context_put`, `context_get`, `context_brief` for workers, plus `context_list` and `context_search` for owners), through `enabled_tools` so user config cannot widen it. Codex owners have no allow list yet (fio issue 238): fold 238 into this slice.
+2. **Briefs.** `context_brief(scope, id)` is computed, never stored: node entries, then the owner's, then the task's, newest first within a size cap, with the cut announced. A task started by an owner gets the owner's brief at `agent_start` next to the Policy brief, without the owner restating it.
+3. **Rotation on Context.** The handover note's text is written to Context (kind `note`, owner scope) and the `handovers` row keeps the delivery state (epoch, `applied_at`, carrier job, `delivered_at`) with the entry id, so an in-flight note is never lost. Agent-scope handovers (named agents without an owner) stay in `handovers` until Context has an agent scope. Migrate existing owner rows. Handover notes go only to the owner's next session, never into task briefs. The fresh session gets the Policy brief, the owner's Context brief and the note (design.md Session rotation step 3). `owners_get` keeps showing the latest note.
+4. **Mirror to the context repository.** Configuration names the clone path, the remote and which scopes mirror. By default only node scope and owners of kind `project` or `topic` mirror. A decision about one repository belongs in that repository (the context repository's own rule), so repo owners don't mirror until ADRs in the repository are designed. The configuration is per instance, so work and personal material never cross (the context repository's Privacy rule).
+   - Each mirrored entry has a mirror state (`pending`, `committed`, `pushed`, `conflict`) kept in the database, so an entry saved but never pushed is retried after a restart, and `context_get` shows the state.
+   - Files get the right front matter and section index row, a conventional commit message and no AI attribution. fio pulls with rebase before each push on a short timer. A push failure retries and shows in Activity; it never blocks `context_put`.
+   - The repository wins. A rebase conflict on a mirrored file keeps the repository's version, marks the entry `conflict` and reports it in Activity. For kinds without a status (`fact`, `plan`), a repository edit replaces the entry's text on the next pull, and fio's later edits apply on top. fio never writes to a file whose status is no longer `proposed` (for example after Josh adopted it), and drops a queued edit to such a file with a note in Activity.
+
+**Read first.** design.md (Context, Session rotation, Agents access table, Conventions). joshrotenberg/context: `standards/context-repo/README.md`, `designs/context-tool/plan.md` (fio handoff and decision 8), `designs/agent-hierarchy/README.md`. Your notes in `docs/fio2/owners/agents.md` and `docs/fio2/owners/fio.md`.
+
+**Do not.** Build Suggestions or Attention (item 3). Depend on taccuino or call it. Write `standards/` or adopt a decision. Build cross-node context. Add an embedding index.
+
+**Done when.** From an ordinary session using fio's tools:
+
+- An owner records a decision with `context_put`; a task it starts receives it in its brief without being told, and the task's finding lands in task scope. One of the tasks runs on Codex.
+- A scoped or runner call without its context key, or with another session's key, is refused.
+- `owners_rotate` writes its note to Context, and the next ask continues from it; old `handovers` rows were migrated.
+- With a context repository configured, a node- or topic-scope decision appears there as a `proposed` file with valid front matter and index row; an edit made in the repository shows in `context_get` after the next pull. Without one, the same steps pass from the database alone.
+- After a restart, briefs are the same and `context_changes` delivers every change once, in order; an unpushed mirror entry is pushed.
+
+**Report back.** Gaps in gen_agent_server, as issues there. Places where this brief or design.md was wrong. Findings against the context repository's layout standard or the hierarchy design, as small issues or PRs there.
