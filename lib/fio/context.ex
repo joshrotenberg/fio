@@ -22,7 +22,7 @@ defmodule Fio.Context do
   import Ecto.Query, only: [from: 2]
 
   alias Fio.Agents.Runtime
-  alias Fio.Context.{Brief, Change, Entry, Feed, Keys}
+  alias Fio.Context.{Brief, Change, Entry, Feed, Keys, Mirror}
   alias Fio.Repo
 
   @scopes ~w(node owner task)
@@ -41,6 +41,11 @@ defmodule Fio.Context do
       "author" => %{"type" => "string"},
       "revision" => %{"type" => "integer"},
       "handover" => %{"type" => "boolean"},
+      "mirror" => %{
+        "type" => ["object", "null"],
+        "description" =>
+          "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror."
+      },
       "at" => %{"type" => "string"}
     },
     "required" => ~w(id scope scope_id kind text author revision at)
@@ -105,7 +110,7 @@ defmodule Fio.Context do
     with {:ok, who} <- identify(caller),
          %Entry{} = e <- Repo.get(Entry, local_id(id)),
          true <- readable?(who, e) do
-      {:ok, %{"entry" => Entry.to_data(e)}}
+      {:ok, %{"entry" => hd(present([e]))}}
     else
       {:error, _, _} = error -> error
       _ -> missing(id)
@@ -131,7 +136,7 @@ defmodule Fio.Context do
   @spec list(map(), Fio.Facility.caller()) :: Fio.Facility.result()
   def list(args, caller) do
     with {:ok, who} <- identify(caller) do
-      {:ok, %{"entries" => args |> query(who) |> Repo.all() |> Enum.map(&Entry.to_data/1)}}
+      {:ok, %{"entries" => args |> query(who) |> Repo.all() |> present()}}
     end
   end
 
@@ -162,7 +167,7 @@ defmodule Fio.Context do
       entries =
         from(e in query(args, who), where: fragment("? LIKE ? ESCAPE '\\'", e.text, ^pattern))
         |> Repo.all()
-        |> Enum.map(&Entry.to_data/1)
+        |> present()
 
       {:ok, %{"entries" => entries}}
     end
@@ -378,7 +383,30 @@ defmodule Fio.Context do
       at: e.updated_at
     })
 
+    Mirror.enqueue(e)
     e
+  end
+
+  @doc false
+  # An edit made in the context repository, as the entry's next revision
+  # (author "repository"). Runs inside the mirror's transaction.
+  @spec repository_revision(Entry.t(), String.t()) :: Entry.t()
+  def repository_revision(%Entry{} = e, text) do
+    e
+    |> Ecto.Changeset.change(
+      text: text,
+      author: "repository",
+      revision: e.revision + 1,
+      updated_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+    |> changed()
+  end
+
+  # Entries as data, with their mirror state.
+  defp present(entries) do
+    rows = Mirror.rows(Enum.map(entries, & &1.id))
+    Enum.map(entries, &Map.put(Entry.to_data(&1), "mirror", Mirror.Row.to_data(rows[&1.id])))
   end
 
   defp written({:ok, e}) do
@@ -392,7 +420,7 @@ defmodule Fio.Context do
         "#{e.author} wrote #{e.kind} #{e.id} (revision #{e.revision}) in #{scope_label(e)}"
     })
 
-    {:ok, %{"entry" => Entry.to_data(e)}}
+    {:ok, %{"entry" => hd(present([e]))}}
   end
 
   defp written({:error, {code, message}}), do: {:error, code, message}

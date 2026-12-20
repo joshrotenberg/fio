@@ -4879,6 +4879,13 @@ Output:
           ],
           "type": "string"
         },
+        "mirror": {
+          "description": "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "revision": {
           "type": "integer"
         },
@@ -4975,6 +4982,13 @@ Output:
             "fact"
           ],
           "type": "string"
+        },
+        "mirror": {
+          "description": "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "revision": {
           "type": "integer"
@@ -5094,6 +5108,13 @@ Output:
               "fact"
             ],
             "type": "string"
+          },
+          "mirror": {
+            "description": "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "revision": {
             "type": "integer"
@@ -5223,6 +5244,13 @@ Output:
               "fact"
             ],
             "type": "string"
+          },
+          "mirror": {
+            "description": "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "revision": {
             "type": "integer"
@@ -5389,6 +5417,13 @@ Output:
               "fact"
             ],
             "type": "string"
+          },
+          "mirror": {
+            "description": "The entry's file in the context repository: state (pending, committed, pushed, conflict), path, file_status, error. Null when it does not mirror.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "revision": {
             "type": "integer"

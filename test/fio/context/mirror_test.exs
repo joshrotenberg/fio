@@ -1,0 +1,304 @@
+defmodule Fio.Context.MirrorTest do
+  use Fio.MCPCase
+
+  alias Fio.Context.Mirror
+
+  # A bare remote, fio's clone and a second clone standing in for Josh.
+  setup do
+    root = Path.join(System.tmp_dir!(), "fio-mirror-#{System.unique_integer([:positive])}")
+    remote = Path.join(root, "remote.git")
+    fio = Path.join(root, "fio")
+    josh = Path.join(root, "josh")
+    File.mkdir_p!(root)
+    sh!(root, ["init", "--quiet", "--bare", "-b", "main", remote])
+    sh!(root, ["clone", "--quiet", remote, josh])
+    identity!(josh)
+
+    File.mkdir_p!(Path.join(josh, "decisions"))
+    File.mkdir_p!(Path.join(josh, "notes"))
+
+    File.write!(Path.join(josh, "decisions/README.md"), """
+    ---
+    title: Decisions
+    status: note
+    updated: 2026-12-18
+    ---
+    # Decisions
+
+    | Date | Decision | Scope | Status |
+    |---|---|---|---|
+    | 2026-12-18 | [An older one](2026-12-18-older.md) | global | proposed |
+    """)
+
+    File.write!(Path.join(josh, "notes/README.md"), """
+    ---
+    title: Notes
+    status: note
+    updated: 2026-12-18
+    ---
+    # Notes
+
+    | Topic | Note | Source |
+    |---|---|---|
+    """)
+
+    sh!(josh, ["add", "-A"])
+    sh!(josh, ["commit", "--quiet", "-m", "docs: start"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+    sh!(root, ["clone", "--quiet", remote, fio])
+    identity!(fio)
+
+    Application.put_env(:fio, Mirror, path: fio)
+
+    on_exit(fn ->
+      Application.delete_env(:fio, Mirror)
+      File.rm_rf!(root)
+    end)
+
+    %{remote: remote, fio: fio, josh: josh}
+  end
+
+  defp sh!(dir, args) do
+    {out, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+    out
+  end
+
+  defp identity!(dir) do
+    sh!(dir, ["config", "user.name", "Test"])
+    sh!(dir, ["config", "user.email", "test@example.invalid"])
+    sh!(dir, ["config", "commit.gpgsign", "false"])
+  end
+
+  defp pull!(dir), do: sh!(dir, ["pull", "--quiet", "--rebase", "origin", "main"])
+
+  defp put!(args) do
+    %{"entry" => e} = payload!(call_tool("context_put", args))
+    e
+  end
+
+  defp get!(id), do: payload!(call_tool("context_get", %{"id" => id}))["entry"]
+
+  defp owner!(kind) do
+    name = "mir-#{System.unique_integer([:positive])}"
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("owners_create", %{
+          "name" => name,
+          "kind" => kind,
+          "subject" => if(kind == "repo", do: "joshrotenberg/fio", else: "a topic"),
+          "persona" => "claude-builder"
+        })
+      )
+
+    name
+  end
+
+  defp mirror_events(kind) do
+    %{"events" => events} = payload!(call_tool("activity_tail", %{"limit" => 50}))
+    Enum.filter(events, &(&1["facility"] == "context" and &1["kind"] == kind))
+  end
+
+  test "a node decision becomes a proposed file with its index row, pushed", %{josh: josh} do
+    e =
+      put!(%{
+        "scope" => "node",
+        "kind" => "decision",
+        "text" => "Use SQLite for the queue\n\nIt is enough."
+      })
+
+    assert get!(e["id"])["mirror"]["state"] == "pending"
+
+    Mirror.sync()
+    m = get!(e["id"])["mirror"]
+    assert m["state"] == "pushed"
+    assert m["path"] =~ ~r"^decisions/\d{4}-\d{2}-\d{2}-use-sqlite-for-the-queue\.md$"
+
+    pull!(josh)
+    file = File.read!(Path.join(josh, m["path"]))
+    assert file =~ ~s(title: "Use SQLite for the queue")
+    assert file =~ "status: proposed"
+    assert file =~ ~r/updated: \d{4}-\d{2}-\d{2}/
+    assert file =~ "## Decision\n\nUse SQLite for the queue\n\nIt is enough."
+    refute file =~ "scope:"
+
+    readme = File.read!(Path.join(josh, "decisions/README.md"))
+
+    assert readme =~
+             "[Use SQLite for the queue](#{Path.basename(m["path"])}) | global | proposed |"
+
+    assert readme =~ "An older one"
+
+    log = sh!(josh, ["log", "-1", "--format=%s%n%b"])
+    assert log =~ "docs(decisions): propose use sqlite for the queue"
+    refute log =~ ~r/co-authored|claude/i
+  end
+
+  test "a topic owner's fact is a note; a repo owner's and a note entry never mirror" do
+    topic = owner!("topic")
+    repo = owner!("repo")
+    admin = %{"access" => "admin", "principal" => ""}
+
+    {:ok, %{"entry" => fact}} =
+      Fio.Context.put(
+        %{"scope" => "owner", "scope_id" => topic, "kind" => "fact", "text" => "The API is v2"},
+        admin
+      )
+
+    {:ok, %{"entry" => skipped}} =
+      Fio.Context.put(
+        %{"scope" => "owner", "scope_id" => repo, "kind" => "decision", "text" => "Repo thing"},
+        admin
+      )
+
+    note = put!(%{"scope" => "node", "kind" => "note", "text" => "just a note"})
+
+    Mirror.sync()
+    m = get!(fact["id"])["mirror"]
+    assert m["state"] == "pushed"
+    assert m["path"] == "notes/#{topic}/the-api-is-v2.md"
+    assert m["file_status"] == "note"
+    assert get!(skipped["id"])["mirror"] == nil
+    assert get!(note["id"])["mirror"] == nil
+
+    content = File.read!(Path.join(Mirror.config().path, m["path"]))
+    assert content =~ "scope: project:#{topic}"
+
+    assert File.read!(Path.join(Mirror.config().path, "notes/README.md")) =~
+             "| #{topic} | [The API is v2](#{topic}/the-api-is-v2.md) |"
+  end
+
+  test "an edit made in the repository becomes the entry's next revision", %{josh: josh} do
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "Ship weekly"})
+    Mirror.sync()
+    path = get!(e["id"])["mirror"]["path"]
+
+    pull!(josh)
+    file = Path.join(josh, path)
+    File.write!(file, String.replace(File.read!(file), "Ship weekly", "Ship every two weeks"))
+    sh!(josh, ["commit", "--quiet", "-am", "docs(decisions): revise"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+
+    Mirror.sync()
+    entry = get!(e["id"])
+    assert entry["text"] == "Ship every two weeks"
+    assert entry["author"] == "repository"
+    assert entry["revision"] == 2
+
+    # fio's later edit applies on top, and is written back.
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Ship every two weeks, on Mondays"})
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "on Mondays"
+    assert get!(e["id"])["mirror"]["state"] == "pushed"
+  end
+
+  test "in a rebase conflict the repository's version is kept", %{josh: josh} do
+    e = put!(%{"scope" => "node", "kind" => "fact", "text" => "Port is 4747"})
+    Mirror.sync()
+    path = get!(e["id"])["mirror"]["path"]
+
+    pull!(josh)
+    file = Path.join(josh, path)
+
+    File.write!(
+      file,
+      String.replace(File.read!(file), "Port is 4747\n", "Port is 4747 (Josh's edit)\n")
+    )
+
+    sh!(josh, ["commit", "--quiet", "-am", "docs(notes): josh"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+
+    # fio's own edit, committed before it sees Josh's.
+    put!(%{"id" => e["id"], "kind" => "fact", "text" => "Port is 4747 (fio's edit)"})
+    cfg = Mirror.config()
+    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    Mirror.sync()
+
+    sh!(cfg.path, ["config", "remote.origin.url", Path.join(Path.dirname(cfg.path), "remote.git")])
+
+    Mirror.sync()
+
+    entry = get!(e["id"])
+    assert entry["mirror"]["state"] == "conflict"
+    assert entry["text"] =~ "Josh's edit"
+    assert mirror_events("mirror_conflict") != []
+    pull!(josh)
+    assert File.read!(file) =~ "Josh's edit"
+    refute File.read!(file) =~ "fio's edit"
+  end
+
+  test "an index row lost to a conflict is added again", %{josh: josh} do
+    cfg = Mirror.config()
+    good = Path.join(Path.dirname(cfg.path), "remote.git")
+
+    # Josh adds a row while fio, offline, adds its own.
+    readme = Path.join(josh, "decisions/README.md")
+
+    File.write!(
+      readme,
+      File.read!(readme) <> "| 2026-12-19 | [Josh's](2026-12-19-josh.md) | global | proposed |\n"
+    )
+
+    sh!(josh, ["commit", "--quiet", "-am", "docs(decisions): josh"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+
+    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "fio's own"})
+    Mirror.sync()
+    sh!(cfg.path, ["config", "remote.origin.url", good])
+    Mirror.sync()
+
+    assert get!(e["id"])["mirror"]["state"] == "pushed"
+    pull!(josh)
+    text = File.read!(readme)
+    assert text =~ "[Josh's]"
+    assert text =~ "[fio's own]"
+  end
+
+  test "an adopted file is no longer written", %{josh: josh} do
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "One owner per repo"})
+    Mirror.sync()
+    path = get!(e["id"])["mirror"]["path"]
+
+    pull!(josh)
+    file = Path.join(josh, path)
+    File.write!(file, String.replace(File.read!(file), "status: proposed", "status: adopted"))
+    sh!(josh, ["commit", "--quiet", "-am", "docs(decisions): adopt"])
+    sh!(josh, ["push", "--quiet", "origin", "main"])
+
+    Mirror.sync()
+    assert get!(e["id"])["mirror"]["file_status"] == "adopted"
+
+    put!(%{"id" => e["id"], "kind" => "decision", "text" => "Two owners per repo"})
+    Mirror.sync()
+    pull!(josh)
+    assert File.read!(file) =~ "One owner per repo"
+    assert mirror_events("mirror_dropped") != []
+  end
+
+  test "a failed push stays committed, is reported once and is pushed later", %{josh: josh} do
+    cfg = Mirror.config()
+    good = Path.join(Path.dirname(cfg.path), "remote.git")
+    sh!(cfg.path, ["config", "remote.origin.url", "/nonexistent"])
+
+    e = put!(%{"scope" => "node", "kind" => "plan", "text" => "Mirror first, then search"})
+    Mirror.sync()
+    Mirror.sync()
+    assert get!(e["id"])["mirror"]["state"] == "committed"
+    assert length(mirror_events("mirror_push_failed")) == 1
+
+    sh!(cfg.path, ["config", "remote.origin.url", good])
+    Mirror.sync()
+    assert get!(e["id"])["mirror"]["state"] == "pushed"
+    pull!(josh)
+    assert File.exists?(Path.join(josh, get!(e["id"])["mirror"]["path"]))
+  end
+
+  test "without a repository nothing mirrors" do
+    Application.delete_env(:fio, Mirror)
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "No repo here"})
+    assert get!(e["id"])["mirror"] == nil
+    assert Mirror.sync() == %{enabled: false}
+  end
+end

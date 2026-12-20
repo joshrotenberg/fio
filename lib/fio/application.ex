@@ -25,6 +25,8 @@ defmodule Fio.Application do
       # Job changes into Activity.
       Fio.Agents.Feed,
       Fio.Agents.RequestsPruner,
+      # Durable Context entries into a context repository, when one is configured.
+      Fio.Context.Mirror,
       # Start to serve requests, typically the last entry
       FioWeb.Endpoint
     ]

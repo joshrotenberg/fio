@@ -48,6 +48,11 @@ cond do
   true -> :ok
 end
 
+# A clone of a context repository to mirror durable Context entries into.
+if repo = System.get_env("FIO_CONTEXT_REPO") do
+  config :fio, Fio.Context.Mirror, path: repo
+end
+
 if origins = System.get_env("FIO_ALLOWED_ORIGINS") do
   config :fio, Fio.MCP, allowed_origins: String.split(origins, ",", trim: true)
 end

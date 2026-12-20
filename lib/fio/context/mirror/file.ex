@@ -1,0 +1,221 @@
+defmodule Fio.Context.Mirror.File do
+  @moduledoc """
+  An entry as a Markdown file in a context repository, in the layout of
+  joshrotenberg/context `standards/context-repo`, and the index rows that
+  list such files.
+  """
+
+  alias Fio.Context.Entry
+
+  @doc "The path for a new entry's file, relative to the repository root."
+  @spec new_path(Entry.t(), String.t(), (String.t() -> boolean())) :: String.t()
+  def new_path(%Entry{} = e, node_topic, taken?) do
+    slug = slug(title(e.text))
+
+    base =
+      if e.kind == "decision",
+        do: "decisions/#{Date.to_iso8601(DateTime.to_date(e.inserted_at))}-#{slug}",
+        else: "notes/#{topic(e, node_topic)}/#{slug}"
+
+    Stream.iterate(1, &(&1 + 1))
+    |> Stream.map(fn
+      1 -> base <> ".md"
+      n -> "#{base}-#{n}.md"
+    end)
+    |> Enum.find(&(not taken?.(&1)))
+  end
+
+  @doc "The section an entry's file belongs to."
+  @spec section(Entry.t()) :: String.t()
+  def section(%Entry{kind: "decision"}), do: "decisions"
+  def section(%Entry{}), do: "notes"
+
+  @doc "The status a new file gets."
+  @spec initial_status(Entry.t()) :: String.t()
+  def initial_status(%Entry{kind: "decision"}), do: "proposed"
+  def initial_status(%Entry{}), do: "note"
+
+  @doc "The title: the text's first line, without heading marks."
+  @spec title(String.t()) :: String.t()
+  def title(text) do
+    text
+    |> String.split("\n")
+    |> Enum.map(&(&1 |> String.trim() |> String.trim_leading("#") |> String.trim()))
+    |> Enum.find("Untitled", &(&1 != ""))
+    |> String.slice(0, 100)
+  end
+
+  @doc "The file for an entry, keeping `status` if the file already had one."
+  @spec render(Entry.t(), String.t()) :: String.t()
+  def render(%Entry{} = e, status) do
+    title = title(e.text)
+    scope = if e.scope == "owner", do: "scope: project:#{e.scope_id}\n", else: ""
+
+    front =
+      "---\ntitle: #{quote_yaml(title)}\nstatus: #{status}\nupdated: #{today()}\n#{scope}---\n"
+
+    body =
+      if e.kind == "decision",
+        do: "# #{title}\n\n## Decision\n\n#{String.trim(e.text)}\n",
+        else: "# #{title}\n\n#{String.trim(e.text)}\n"
+
+    front <> body
+  end
+
+  @doc "A file's front matter status and the entry text it holds."
+  @spec parse(String.t(), String.t()) :: %{status: String.t() | nil, text: String.t()}
+  def parse(content, kind) do
+    {front, body} = split_front(content)
+    %{status: front["status"], text: body_text(body, kind)}
+  end
+
+  @doc "A short hash of a text, to compare what was written with what is there."
+  @spec hash(String.t()) :: String.t()
+  def hash(text),
+    do:
+      :crypto.hash(:sha256, String.trim(text))
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 16)
+
+  @doc """
+  The section index with a row for `path` (relative to the repository), and
+  the row's title kept current. Returns the index unchanged when nothing
+  needs to change.
+  """
+  @spec index(String.t() | nil, Entry.t(), String.t(), String.t()) :: String.t()
+  def index(readme, %Entry{} = e, path, status) do
+    readme = readme || new_index(section(e))
+    link = Path.relative_to(path, section(e))
+    title = title(e.text)
+
+    if String.contains?(readme, "](#{link})"),
+      do: retitle(readme, link, title),
+      else: readme |> add_row(row(e, title, link, status)) |> touch()
+  end
+
+  @doc "Whether the index lists `path`."
+  @spec indexed?(String.t() | nil, String.t()) :: boolean()
+  def indexed?(nil, _path), do: false
+
+  def indexed?(readme, path),
+    do: String.contains?(readme, "](#{path |> Path.split() |> tl() |> Path.join()})")
+
+  # ------------------------------------------------------------ helpers
+
+  defp topic(%Entry{scope: "owner", scope_id: owner}, _), do: slug(owner)
+  defp topic(_e, node_topic), do: node_topic
+
+  defp slug(text) do
+    text
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "-")
+    |> String.trim("-")
+    |> String.slice(0, 60)
+    |> String.trim("-")
+    |> case do
+      "" -> "entry"
+      s -> s
+    end
+  end
+
+  defp quote_yaml(s), do: ~s("#{String.replace(s, ~r/(["\\])/, "\\\\\\1")}")
+
+  defp unquote_yaml(v) do
+    v = String.trim(v)
+
+    if String.starts_with?(v, "\"") and String.ends_with?(v, "\"") and byte_size(v) >= 2,
+      do: v |> binary_part(1, byte_size(v) - 2) |> String.replace(~r/\\(.)/, "\\1"),
+      else: v
+  end
+
+  defp today, do: Date.to_iso8601(Date.utc_today())
+
+  defp split_front("---\n" <> rest) do
+    case String.split(rest, "\n---\n", parts: 2) do
+      [front, body] -> {parse_front(front), body}
+      [_] -> {%{}, rest}
+    end
+  end
+
+  defp split_front(content), do: {%{}, content}
+
+  defp parse_front(front) do
+    for line <- String.split(front, "\n"),
+        [k, v] <- [String.split(line, ":", parts: 2)],
+        into: %{},
+        do: {String.trim(k), unquote_yaml(v)}
+  end
+
+  # A decision's text is its Decision section; a note's, the body after its
+  # heading.
+  defp body_text(body, "decision") do
+    case String.split(body, ~r/^## Decision[ \t]*\n/m, parts: 2) do
+      [_, rest] -> rest |> String.split(~r/^## /m, parts: 2) |> hd() |> String.trim()
+      [_] -> without_heading(body)
+    end
+  end
+
+  defp body_text(body, _kind), do: without_heading(body)
+
+  defp without_heading(body) do
+    body
+    |> String.trim_leading()
+    |> String.split("\n", parts: 2)
+    |> case do
+      ["# " <> _, rest] -> String.trim(rest)
+      _ -> String.trim(body)
+    end
+  end
+
+  defp row(%Entry{kind: "decision"} = e, title, link, status) do
+    scope = if e.scope == "owner", do: "project:#{e.scope_id}", else: "global"
+    date = Date.to_iso8601(DateTime.to_date(e.inserted_at))
+    "| #{date} | [#{cell(title)}](#{link}) | #{scope} | #{status} |"
+  end
+
+  defp row(%Entry{} = e, title, link, _status) do
+    "| #{link |> Path.split() |> hd()} | [#{cell(title)}](#{link}) | fio, entry #{e.id} |"
+  end
+
+  defp cell(s), do: s |> String.replace("|", "\\|") |> String.replace(["[", "]"], "")
+
+  # After the last line of the last table, or a new table at the end.
+  defp add_row(readme, row) do
+    lines = String.split(String.trim_trailing(readme), "\n")
+
+    case lines |> Enum.with_index() |> Enum.filter(fn {l, _} -> table?(l) end) |> List.last() do
+      nil ->
+        Enum.join(lines, "\n") <> "\n\n" <> header_for(row) <> "\n" <> row <> "\n"
+
+      {_, i} ->
+        {before, rest} = Enum.split(lines, i + 1)
+        Enum.join(before ++ [row] ++ rest, "\n") <> "\n"
+    end
+  end
+
+  defp table?(line), do: String.starts_with?(String.trim_leading(line), "|")
+
+  defp header_for(row) do
+    if length(String.split(row, " | ")) == 4,
+      do: "| Date | Decision | Scope | Status |\n|---|---|---|---|",
+      else: "| Topic | Note | Source |\n|---|---|---|"
+  end
+
+  defp retitle(readme, link, title) do
+    Regex.replace(~r/\[[^\]]*\]\(#{Regex.escape(link)}\)/, readme, "[#{cell(title)}](#{link})")
+  end
+
+  defp touch(readme),
+    do:
+      Regex.replace(~r/^updated: \d{4}-\d{2}-\d{2}$/m, readme, "updated: #{today()}",
+        global: false
+      )
+
+  defp new_index("decisions"),
+    do:
+      "---\ntitle: Decisions\nstatus: note\nupdated: #{today()}\n---\n# Decisions\n\n| Date | Decision | Scope | Status |\n|---|---|---|---|\n"
+
+  defp new_index("notes"),
+    do:
+      "---\ntitle: Notes\nstatus: note\nupdated: #{today()}\n---\n# Notes\n\n| Topic | Note | Source |\n|---|---|---|\n"
+end
