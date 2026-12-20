@@ -337,6 +337,10 @@ LiveView, daisyUI and Tailwind without a Node build step, as custode does. Each 
 
 The mockups still say “stream” where this doc says “owner”. I’ll rename them on the canvas when the design settles.
 
+- Screens read facilities through `FioWeb.Sources` (`config :fio, :screen_sources`). Everything and Needs you read the real Attention, Tasks, Owners and Activity; Conversation has no facility yet and its sample records stand in. The nav shows each owner's derived signal.
+- Needs you shows asks (an option button each, or a free-text field for an ask with no options), gates (approve, reject) and alerts (dismiss). A settle from a screen goes through the admin path, as the tools do, and is recorded as `decided_by: screen`.
+- Until M3 sign-in, the boundary is the loopback bind, the Host check and an Origin check on every screen request, the first GET included (an `Origin` must name the node itself or an allowed origin), plus LiveView's CSRF session. When `FIO_BIND` is not loopback, the screens are read-only: they draw no settle controls, and the screen source refuses a settle whatever the page sends.
+
 ## Work packages
 
 The build has two stages. In stage one, outside sessions build the skeleton and the agents facility. In stage two, fio builds the rest of itself, with your ordinary Claude or Codex session as its leader.

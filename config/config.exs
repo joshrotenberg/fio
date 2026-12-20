@@ -194,10 +194,11 @@ config :fio, Fio.System,
 # is a fake with the design's function names (lib/fio/fake); when the real
 # one lands, point its key at it and delete the fake.
 config :fio, :screen_sources,
-  attention: Fio.Fake.Attention,
-  tasks: Fio.Fake.Tasks,
+  attention: FioWeb.Sources.Attention,
+  tasks: FioWeb.Sources.Tasks,
+  # No Conversation facility yet: its sample records stand in.
   conversation: Fio.Fake.Conversation,
-  owners: Fio.Fake.Owners
+  owners: FioWeb.Sources.Owners
 
 # Configure the endpoint
 # SQLite in WAL mode with a full sync on commit, so an event or record that a

@@ -161,6 +161,16 @@ if config_env() == :prod do
     http: [ip: bind, port: port],
     secret_key_base: secret_key_base
 
+  # Beyond loopback, and until M3 sign-in, the screens show but never settle.
+  loopback? =
+    case bind do
+      {127, _, _, _} -> true
+      {0, 0, 0, 0, 0, 0, 0, 1} -> true
+      _ -> false
+    end
+
+  config :fio, :screens_read_only, not loopback?
+
   # ## SSL Support
   #
   # To get SSL working, you will need to add the `https` key

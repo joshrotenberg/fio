@@ -2,7 +2,10 @@ defmodule Fio.MCP.Gate do
   @moduledoc """
   Serves `/mcp` from the Phoenix endpoint. Mount it before `Plug.Parsers`:
   snodo reads the body itself. Every other path (the screens) gets the same
-  Host check, step 1 below, and then passes through.
+  Host check, step 1 below, and an Origin check on every request, the first
+  GET included: an `Origin` header, when present, must name this node (the
+  host and port the request reached, or the endpoint's URL) or a configured
+  allowed origin. Then it passes through.
 
   Checks, in this order (ported from gen_agent_server's
   `GenAgentServer.MCP.RequestGate`):
@@ -46,7 +49,8 @@ defmodule Fio.MCP.Gate do
 
   defp host_ok?(conn, state) do
     with {:ok, conn} <- authority(conn),
-         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts) do
+         :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts),
+         :ok <- screen_origin(conn, state.allowed_origins) do
       true
     else
       _ -> false
@@ -132,6 +136,47 @@ defmodule Fio.MCP.Gate do
 
   # Missing or repeated Host headers are ambiguous.
   def check_host(_other, _allowed), do: :forbidden
+
+  # The screens: no Origin, this node's own, or an allowed one.
+  defp screen_origin(conn, allowed) do
+    case get_req_header(conn, "origin") do
+      [] ->
+        :ok
+
+      [origin] ->
+        if own_origin?(origin, conn), do: :ok, else: check_origin([origin], allowed)
+
+      _repeated ->
+        :forbidden
+    end
+  end
+
+  defp own_origin?(origin, conn) do
+    origin = Fio.MCP.normalize_origin(origin)
+    [host] = get_req_header(conn, "host")
+
+    case URI.parse(origin) do
+      %URI{scheme: scheme, host: h, port: port, path: nil}
+      when scheme in ["http", "https"] and is_binary(h) and h != "" ->
+        same_authority?(host, h, port) or origin == String.downcase(FioWeb.Endpoint.url())
+
+      _ ->
+        false
+    end
+  end
+
+  # The Host header names the origin's host and port (a Host without a port
+  # means the scheme's default, which URI.parse fills in for the origin).
+  defp same_authority?(host_header, origin_host, origin_port) do
+    case parse_authority(String.trim(host_header)) do
+      {:ok, name, port} ->
+        same_host?(strip_brackets(name), origin_host) and
+          (port == origin_port or (is_nil(port) and origin_port in [80, 443]))
+
+      :error ->
+        false
+    end
+  end
 
   @doc false
   def check_origin([], _allowed), do: :ok
