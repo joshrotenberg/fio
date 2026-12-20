@@ -171,10 +171,29 @@ defmodule Fio.SystemTest do
              payload!(call_tool("system_doctor", %{}, access: :runner))
   end
 
+  defmodule PassingCheck do
+    def check, do: {:pass, "logged in"}
+  end
+
+  defmodule FailingCheck do
+    def check, do: {:fail, "logged out"}
+  end
+
+  # The screen tests stub the checks, so the async load does not wait on
+  # provider commands (which run past render_async's timeout on a loaded
+  # runner). The checks themselves are tested above.
+  defp stub_checks!(claude, codex) do
+    original = Application.get_env(:fio, Fio.System)
+
+    Application.put_env(:fio, Fio.System,
+      provider_checks: %{"claude" => claude, "codex" => codex}
+    )
+
+    on_exit(fn -> Application.put_env(:fio, Fio.System, original) end)
+  end
+
   test "the activity page shows a failing check in an alert" do
-    logged_in!()
-    Fio.FakeProviders.reply("codex", "")
-    System.put_env("FIO_FAKE_PROVIDER_EXIT", "1")
+    stub_checks!(PassingCheck, FailingCheck)
 
     conn = build_conn()
     {:ok, view, _html} = live(conn, "/activity")
@@ -184,9 +203,11 @@ defmodule Fio.SystemTest do
   end
 
   test "the activity page shows no alert when everything passes" do
-    logged_in!()
+    stub_checks!(PassingCheck, PassingCheck)
     {:ok, view, _html} = live(build_conn(), "/activity")
     render_async(view)
+    # The check ran and passed, so the missing alert is not an unfinished load.
+    assert {_, {:ok, %{"status" => "pass"}}} = :persistent_term.get({Fio.System, :doctor})
     refute has_element?(view, "#doctor-failing")
   end
 end
