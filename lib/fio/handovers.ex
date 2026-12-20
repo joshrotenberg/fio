@@ -1,9 +1,12 @@
 defmodule Fio.Handovers do
   @moduledoc """
-  The interim store of handover notes written at a session rotation
-  (design.md, Session rotation), until Context lands. A note is written by
-  the outgoing session's caller, applied when the session is reset, and
-  delivered when the new session's first prompt carries it.
+  Handover notes written at a session rotation (design.md, Session
+  rotation). A note is written by the outgoing session's caller, applied
+  when the session is reset, and delivered when the new session's first
+  prompt carries it. An owner's note is a Context entry (kind note, owner
+  scope, marked as a handover); this table keeps its delivery state and the
+  entry id. A named agent's note stays here until Context has an agent
+  scope.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -18,15 +21,38 @@ defmodule Fio.Handovers do
 
   @doc "Records a note for `scope` (`owner` or `agent`) and `subject`."
   @spec write(String.t(), String.t(), integer() | nil, String.t(), String.t()) :: Handover.t()
-  def write(scope, subject, epoch, note, written_by) do
+  def write("owner", subject, epoch, note, written_by) do
+    Repo.transaction(fn ->
+      entry = Fio.Context.write_handover(subject, note, written_by)
+      insert("owner", subject, epoch, "", written_by, entry.id)
+    end)
+    |> then(fn {:ok, h} -> h end)
+  end
+
+  def write(scope, subject, epoch, note, written_by),
+    do: insert(scope, subject, epoch, note, written_by, nil)
+
+  defp insert(scope, subject, epoch, note, written_by, entry_id) do
     Repo.insert!(%Handover{
       scope: scope,
       subject: subject,
       epoch: epoch,
       note: note,
       written_by: written_by,
+      entry_id: entry_id,
       inserted_at: DateTime.utc_now()
     })
+  end
+
+  @doc "A note's text: its Context entry's for an owner, else its own."
+  @spec text(Handover.t()) :: String.t()
+  def text(%Handover{entry_id: nil, note: note}), do: note
+
+  def text(%Handover{entry_id: id, note: note}) do
+    case Repo.get(Fio.Context.Entry, id) do
+      %{text: text} -> text
+      nil -> note
+    end
   end
 
   @doc "The newest note for a subject, or nil."
@@ -118,7 +144,7 @@ defmodule Fio.Handovers do
         brief != "" && brief,
         handover &&
           "## Handover note (from the previous session, #{handover.written_by})\n\n" <>
-            String.trim(handover.note)
+            String.trim(text(handover))
       ]
       |> Enum.filter(& &1)
 

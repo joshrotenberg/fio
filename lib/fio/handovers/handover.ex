@@ -14,6 +14,8 @@ defmodule Fio.Handovers.Handover do
     field :applied_at, :utc_datetime_usec
     field :carried_by_job, :string
     field :delivered_at, :utc_datetime_usec
+    # Owner notes: the Context entry holding the text (note is then "").
+    field :entry_id, :string
   end
 
   def to_data(nil), do: nil
@@ -23,7 +25,8 @@ defmodule Fio.Handovers.Handover do
       "scope" => h.scope,
       "subject" => h.subject,
       "epoch" => h.epoch,
-      "note" => h.note,
+      "note" => Fio.Handovers.text(h),
+      "entry_id" => h.entry_id && Fio.Node.id("context", h.entry_id),
       "written_by" => h.written_by,
       "at" => iso(h.inserted_at),
       "applied_at" => iso(h.applied_at),

@@ -12,6 +12,9 @@ defmodule Fio.Context.Entry do
     field :kind, :string
     field :text, :string
     field :author, :string
+    # An owner's handover note: shown to the owner's next session only,
+    # never in briefs.
+    field :handover, :boolean, default: false
     field :revision, :integer, default: 1
     field :inserted_at, :utc_datetime_usec
     field :updated_at, :utc_datetime_usec
@@ -27,6 +30,7 @@ defmodule Fio.Context.Entry do
       "text" => e.text,
       "author" => e.author,
       "revision" => e.revision,
+      "handover" => e.handover,
       "at" => DateTime.to_iso8601(e.updated_at)
     }
   end
