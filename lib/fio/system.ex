@@ -84,6 +84,7 @@ defmodule Fio.System do
         else: results
 
     status = if Enum.any?(results, &(&1["status"] == "fail")), do: "fail", else: "pass"
+    transitions(results)
     {:ok, %{"status" => status, "backends" => backends, "checks" => results}}
   end
 
@@ -106,6 +107,35 @@ defmodule Fio.System do
         result
     end
   end
+
+  # A check that starts failing, or recovers, is an Activity event. Unchanged
+  # results are not, so a screen re-running the doctor adds no noise.
+  defp transitions(results) do
+    last = :persistent_term.get({__MODULE__, :last_status}, %{})
+
+    for %{"name" => name, "status" => status} = check <- results,
+        event = transition(last[name], status) do
+      Fio.Activity.append(%{
+        "facility" => "system",
+        "kind" => event,
+        "subject" => name,
+        "summary" =>
+          if(event == "check_failing",
+            do: "check #{name} is failing: #{check["message"]}",
+            else: "check #{name} passes again"
+          )
+      })
+    end
+
+    :persistent_term.put(
+      {__MODULE__, :last_status},
+      Map.merge(last, Map.new(results, &{&1["name"], &1["status"]}))
+    )
+  end
+
+  defp transition(prev, "fail") when prev != "fail", do: "check_failing"
+  defp transition("fail", "pass"), do: "check_recovered"
+  defp transition(_prev, _status), do: nil
 
   defp backend_check(name, nil),
     do: %{

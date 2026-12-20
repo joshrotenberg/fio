@@ -460,6 +460,15 @@ defmodule Fio.Owners do
        "owner #{owner.name} has asks in flight (#{Enum.join(in_flight, ", ")}); " <>
          "wait for them or pass force"}
 
+  @doc "Owners with an ask whose job is in `running` (a set of job ids), for activity_now."
+  @spec asking(MapSet.t()) :: [map()]
+  def asking(running) do
+    from(a in Ask, order_by: [desc: a.inserted_at], limit: 200)
+    |> Repo.all()
+    |> Enum.filter(&MapSet.member?(running, &1.job_id))
+    |> Enum.map(&%{"owner" => &1.owner, "job_id" => &1.job_id, "epoch" => &1.epoch})
+  end
+
   # Asks of `epoch` or earlier whose jobs have not settled.
   defp in_flight(owner, epoch, caller) do
     from(a in Ask,
@@ -549,7 +558,7 @@ defmodule Fio.Owners do
       "facility" => "owners",
       "kind" => "owner_rotated",
       "subject" => Fio.Node.id("owner", owner.name),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
   end
 
@@ -979,7 +988,9 @@ defmodule Fio.Owners do
   # asked.
   defp ask_summary(name, ask) do
     {asked_by, rest} = Enum.split_with(ask.tags, &String.starts_with?(&1, "asked_by:"))
-    tags = Enum.map(asked_by ++ rest, &String.slice(&1, 0, 80))
+    # Redacted before the cut, so a credentialed URL cannot lose its "@"
+    # and keep the credential.
+    tags = Enum.map(asked_by ++ rest, &(&1 |> Fio.Activity.redact() |> String.slice(0, 80)))
     tags = if tags == [], do: "", else: " (" <> Enum.join(tags, ", ") <> ")"
     clip("#{ask.started_by} asked owner #{name}: job #{ask.job_id}#{tags}")
   end

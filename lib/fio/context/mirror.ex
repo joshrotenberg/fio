@@ -193,10 +193,23 @@ defmodule Fio.Context.Mirror do
   @spec sync() :: map()
   def sync do
     case config() do
-      nil -> %{enabled: false}
-      cfg -> run(Map.put(cfg, :repo, refresh_repo(cfg)))
+      nil ->
+        %{enabled: false}
+
+      cfg ->
+        :persistent_term.put({__MODULE__, :syncing}, true)
+
+        try do
+          run(Map.put(cfg, :repo, refresh_repo(cfg)))
+        after
+          :persistent_term.put({__MODULE__, :syncing}, false)
+        end
     end
   end
+
+  @doc "Whether a sync (fetch, commit or push) is running now."
+  @spec syncing?() :: boolean()
+  def syncing?, do: :persistent_term.get({__MODULE__, :syncing}, false)
 
   defp run(cfg) do
     with :ok <- clone_ok(cfg),
@@ -925,8 +938,11 @@ defmodule Fio.Context.Mirror do
   defp push(cfg, :ok) do
     result =
       case git(cfg, ["rev-list", "--count", "#{upstream(cfg)}..HEAD"]) do
-        {:ok, count} -> if String.trim(count) == "0", do: :ok, else: do_push(cfg)
-        {:error, out} -> {:error, String.trim(out)}
+        {:ok, count} ->
+          if String.trim(count) == "0", do: :ok, else: pushed(cfg, String.trim(count))
+
+        {:error, out} ->
+          {:error, String.trim(out)}
       end
 
     case result do
@@ -940,6 +956,13 @@ defmodule Fio.Context.Mirror do
       {:error, message} ->
         failed(cfg, message)
         {:error, message}
+    end
+  end
+
+  defp pushed(cfg, count) do
+    with :ok <- do_push(cfg) do
+      activity("mirror_pushed", nil, "pushed #{count} commit(s) to #{cfg.repo} #{cfg.branch}")
+      :ok
     end
   end
 
@@ -961,7 +984,7 @@ defmodule Fio.Context.Mirror do
   # Reported once per failure streak.
   defp failed(cfg, message) do
     from(r in Row, where: r.repo == ^cfg.repo and r.state in ["pending", "committed"])
-    |> Repo.update_all(set: [error: String.slice(message, 0, 500)])
+    |> Repo.update_all(set: [error: message |> Fio.Activity.redact() |> String.slice(0, 500)])
 
     unless :persistent_term.get({__MODULE__, :failing, cfg.path}, false) do
       :persistent_term.put({__MODULE__, :failing, cfg.path}, true)
@@ -1064,7 +1087,7 @@ defmodule Fio.Context.Mirror do
       "facility" => "context",
       "kind" => kind,
       "subject" => entry_id && Fio.Node.id("context", entry_id),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
   end
 

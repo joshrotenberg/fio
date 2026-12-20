@@ -1087,7 +1087,7 @@ defmodule Fio.Tasks do
       "facility" => "tasks",
       "kind" => kind,
       "subject" => Fio.Node.id("task", id),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
   end
 

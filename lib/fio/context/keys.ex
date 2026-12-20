@@ -108,10 +108,14 @@ defmodule Fio.Context.Keys do
     end
   end
 
+  @doc "The pattern of a context key, unanchored: it matches inside other text."
+  @spec pattern() :: Regex.t()
+  def pattern, do: ~r/fck_[A-Za-z0-9_-]{32}/
+
   @doc "True when `text` contains a live owner key."
   @spec owner_key_in?(String.t()) :: boolean()
   def owner_key_in?(text) when is_binary(text) do
-    ~r/fck_[A-Za-z0-9_-]{32}/
+    pattern()
     |> Regex.scan(text)
     |> Enum.any?(fn [key] -> match?({"owner", _}, resolve(hash(key))) end)
   end
@@ -119,7 +123,7 @@ defmodule Fio.Context.Keys do
   @doc "True when `text` contains any live context key."
   @spec key_in?(String.t()) :: boolean()
   def key_in?(text) when is_binary(text) do
-    ~r/fck_[A-Za-z0-9_-]{32}/
+    pattern()
     |> Regex.scan(text)
     |> Enum.any?(fn [key] -> resolve(hash(key)) != nil end)
   end

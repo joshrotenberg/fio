@@ -140,11 +140,36 @@ defmodule Fio.Handovers do
   end
 
   @doc "Marks a note as delivered."
-  def delivered(%Handover{id: id}) do
-    from(h in Handover, where: h.id == ^id)
-    |> Repo.update_all(set: [delivered_at: DateTime.utc_now()])
+  def delivered(%Handover{id: id} = h) do
+    # The mark and its event commit together; the event is announced after.
+    result =
+      Repo.transaction(fn ->
+        {n, _} =
+          from(h in Handover, where: h.id == ^id and is_nil(h.delivered_at))
+          |> Repo.update_all(set: [delivered_at: DateTime.utc_now()])
+
+        if n == 1, do: delivered_event(h)
+      end)
+
+    case result do
+      {:ok, event} when is_map(event) -> Fio.Activity.publish(event)
+      _ -> :ok
+    end
 
     :ok
+  end
+
+  defp delivered_event(h) do
+    case Fio.Activity.record(%{
+           "facility" => if(h.scope == "owner", do: "owners", else: "agents"),
+           "kind" => "handover_delivered",
+           "subject" => "#{h.scope}/#{h.subject}",
+           "summary" =>
+             "the handover note for #{h.scope} #{h.subject} (epoch #{h.epoch}) reached its fresh session"
+         }) do
+      {:ok, event} -> event
+      {:error, _, message} -> Repo.rollback(message)
+    end
   end
 
   @doc "The opening a fresh session's first prompt gets: brief, then the note."

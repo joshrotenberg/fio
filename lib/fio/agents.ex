@@ -782,7 +782,7 @@ defmodule Fio.Agents do
       "facility" => "agents",
       "kind" => "agent_rotated",
       "subject" => name,
-      "summary" => String.slice("#{who(caller)} rotated agent #{name}'s session", 0, 500)
+      "summary" => "#{who(caller)} rotated agent #{name}'s session"
     })
   end
 

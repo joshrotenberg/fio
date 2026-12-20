@@ -11,6 +11,7 @@ defmodule Fio.SystemTest do
   setup do
     Fio.FakeProviders.reset()
     :persistent_term.erase({Fio.System, :doctor})
+    :persistent_term.erase({Fio.System, :last_status})
 
     on_exit(fn ->
       System.delete_env("FIO_FAKE_PROVIDER_EXIT")
@@ -192,6 +193,25 @@ defmodule Fio.SystemTest do
     on_exit(fn -> Application.put_env(:fio, Fio.System, original) end)
   end
 
+  test "a check that starts failing or recovers is an Activity event, once" do
+    stub_checks!(PassingCheck, FailingCheck)
+
+    system_events = fn ->
+      Enum.filter(Fio.Repo.all(Fio.Activity.Event), &(&1.facility == "system"))
+    end
+
+    Fio.System.doctor()
+    Fio.System.doctor()
+    assert [%{kind: "check_failing", subject: "backend:codex"}] = system_events.()
+
+    stub_checks!(PassingCheck, PassingCheck)
+    Fio.System.doctor()
+    Fio.System.doctor()
+
+    assert [%{kind: "check_failing"}, %{kind: "check_recovered", subject: "backend:codex"}] =
+             system_events.()
+  end
+
   test "the activity page shows a failing check in an alert" do
     stub_checks!(PassingCheck, FailingCheck)
 
@@ -207,7 +227,7 @@ defmodule Fio.SystemTest do
     {:ok, view, _html} = live(build_conn(), "/activity")
     render_async(view)
     # The check ran and passed, so the missing alert is not an unfinished load.
-    assert {:ok, %{"status" => "pass"}} = Fio.System.cached()
+    assert {_, {:ok, %{"status" => "pass"}}} = :persistent_term.get({Fio.System, :doctor})
     refute has_element?(view, "#doctor-failing")
   end
 end
