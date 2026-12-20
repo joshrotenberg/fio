@@ -9,9 +9,19 @@ defmodule Fio.Repo.Migrations.HandoversOnContext do
       add :handover, :boolean, null: false, default: false
     end
 
+    # Change rows carry the flag too, so the feed can hide a note from the
+    # owner's tasks as the entries' reads do.
+    alter table(:context_changes) do
+      add :handover, :boolean, null: false, default: false
+    end
+
     alter table(:handovers) do
       add :entry_id, :string
     end
+
+    # Moved rows are changes as of now, so a prune right after the upgrade
+    # does not invalidate a cursor taken before it.
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
 
     execute("""
     INSERT INTO context_entries
@@ -22,9 +32,10 @@ defmodule Fio.Repo.Migrations.HandoversOnContext do
     """)
 
     execute("""
-    INSERT INTO context_changes (entry_id, revision, scope, scope_id, parent, kind, text, author, at)
+    INSERT INTO context_changes
+      (entry_id, revision, scope, scope_id, parent, kind, text, author, at, handover)
     SELECT 'ctx_h' || printf('%07d', id), 1, 'owner', subject, NULL, 'note', note, written_by,
-           inserted_at
+           '#{now}', 1
     FROM handovers WHERE scope = 'owner' AND entry_id IS NULL ORDER BY id
     """)
 
@@ -40,7 +51,15 @@ defmodule Fio.Repo.Migrations.HandoversOnContext do
     WHERE entry_id IS NOT NULL
     """)
 
+    execute(
+      "DELETE FROM context_changes WHERE entry_id IN (SELECT id FROM context_entries WHERE handover = 1)"
+    )
+
     execute("DELETE FROM context_entries WHERE handover = 1")
+
+    alter table(:context_changes) do
+      remove :handover
+    end
 
     alter table(:handovers) do
       remove :entry_id

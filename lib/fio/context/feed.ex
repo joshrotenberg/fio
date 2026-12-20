@@ -94,6 +94,7 @@ defmodule Fio.Context.Feed do
       kind: c.kind,
       text: c.text,
       author: c.author,
+      handover: c.handover,
       revision: c.revision,
       updated_at: c.at
     }

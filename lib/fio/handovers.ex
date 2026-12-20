@@ -55,6 +55,17 @@ defmodule Fio.Handovers do
     end
   end
 
+  @doc "Who wrote a note last: its Context entry's author for an owner."
+  @spec author(Handover.t()) :: String.t()
+  def author(%Handover{entry_id: nil, written_by: by}), do: by
+
+  def author(%Handover{entry_id: id, written_by: by}) do
+    case Repo.get(Fio.Context.Entry, id) do
+      %{author: author} -> author
+      nil -> by
+    end
+  end
+
   @doc "The newest note for a subject, or nil."
   def latest(scope, subject) do
     from(h in Handover,
@@ -143,7 +154,7 @@ defmodule Fio.Handovers do
       [
         brief != "" && brief,
         handover &&
-          "## Handover note (from the previous session, #{handover.written_by})\n\n" <>
+          "## Handover note (from the previous session, #{author(handover)})\n\n" <>
             String.trim(text(handover))
       ]
       |> Enum.filter(& &1)

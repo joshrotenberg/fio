@@ -374,6 +374,28 @@ defmodule Fio.RotationTest do
     refute brief =~ "finish the queue"
   end
 
+  test "a revised note is delivered under its latest author" do
+    name = create!()
+    ask!(name, "one")
+    %{"handover" => handover} = rotate(name, %{"note" => "first draft"})
+    key = Keys.issue("owner", name)
+
+    %{"entry" => %{"author" => author}} =
+      payload!(
+        call_tool(
+          "context_put",
+          %{"id" => handover["entry_id"], "kind" => "note", "text" => "revised note"},
+          access: :scoped,
+          context_key: key
+        )
+      )
+
+    refute author == "admin"
+    opening = text(ask!(name, "two"))
+    assert opening =~ "Handover note (from the previous session, #{author})"
+    assert opening =~ "revised note"
+  end
+
   test "a named agent's note stays in handovers" do
     h = Fio.Handovers.write("agent", "some-agent", nil, "agent note", "admin")
     assert h.entry_id == nil

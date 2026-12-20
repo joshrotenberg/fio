@@ -291,6 +291,8 @@ defmodule Fio.Context do
   defp readable?({"owner", o}, %Entry{scope: "owner", scope_id: o}), do: true
   defp readable?({"owner", o}, %Entry{scope: "task", parent: o}), do: true
   defp readable?({"task", t, _}, %Entry{scope: "task", scope_id: t}), do: true
+  # A handover note is for the owner's next session, never its tasks.
+  defp readable?({"task", _, _}, %Entry{handover: true}), do: false
   defp readable?({"task", _, o}, %Entry{scope: "owner", scope_id: o}), do: true
 
   defp readable?(_who, _e), do: false
@@ -372,6 +374,7 @@ defmodule Fio.Context do
       kind: e.kind,
       text: e.text,
       author: e.author,
+      handover: e.handover,
       at: e.updated_at
     })
 
@@ -434,7 +437,7 @@ defmodule Fio.Context do
     from(e in q,
       where:
         e.scope == "node" or (e.scope == "task" and e.scope_id == ^t) or
-          (e.scope == "owner" and e.scope_id == ^owner)
+          (e.scope == "owner" and e.scope_id == ^owner and e.handover == false)
     )
   end
 
