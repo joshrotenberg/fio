@@ -237,7 +237,7 @@ defmodule Fio.Policy do
     input: %{
       "type" => "object",
       "properties" => %{
-        "hook" => %{"type" => "string", "enum" => ~w(agent_start task_start)},
+        "hook" => %{"type" => "string", "enum" => ~w(agent_start task_start session_rotate)},
         "task_id" => %{"type" => "string"},
         "owner" => %{"type" => "string"},
         "tags" => %{"type" => "array", "items" => %{"type" => "string"}}
@@ -284,6 +284,14 @@ defmodule Fio.Policy do
          "decision" => decision
        }}
     end
+  end
+
+  def check(%{"hook" => "session_rotate"} = args, _caller) do
+    {:ok,
+     %{
+       "hook" => "session_rotate",
+       "rules" => Enum.map(rules("session_rotate", args["owner"]), &Rule.to_data/1)
+     }}
   end
 
   def check(%{"hook" => "agent_start"} = args, _caller) do
@@ -342,6 +350,20 @@ defmodule Fio.Policy do
   end
 
   # ----------------------------------------------------- hooks (Elixir API)
+
+  @doc """
+  The `session_rotate` hook: the instruction rules a rotated session opens
+  with, after the brief, as text ("" when there are none).
+  """
+  @spec rotation_text(String.t() | nil) :: String.t()
+  def rotation_text(owner) do
+    rules("session_rotate", owner)
+    |> Enum.filter(&(&1.kind == "instruction" and String.trim(&1.text || "") != ""))
+    |> Enum.map_join("\n\n", fn r ->
+      label = if r.scope == "node", do: "node", else: "owner override, #{r.source}"
+      "## On rotation (#{label})\n\n" <> String.trim(r.text)
+    end)
+  end
 
   @doc """
   The `task_start` hook: the persona, and its provider, for a task with

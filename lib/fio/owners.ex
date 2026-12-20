@@ -36,6 +36,7 @@ defmodule Fio.Owners do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Fio.Handovers.Handover
   alias Fio.Owners.{Ask, Owner}
   alias Fio.Repo
 
@@ -65,9 +66,13 @@ defmodule Fio.Owners do
       "persona" => %{"type" => "string"},
       "agent" => %{"type" => "string"},
       "state" => %{"type" => "string", "enum" => ~w(active paused retired)},
+      "epoch" => %{
+        "type" => "integer",
+        "description" => "Raised by one at each owners_rotate (design.md, Session rotation)."
+      },
       "node" => %{"type" => "string"}
     },
-    "required" => ~w(id name kind subject checkouts persona agent state node)
+    "required" => ~w(id name kind subject checkouts persona agent state epoch node)
   }
   @owner_payload %{
     "type" => "object",
@@ -78,12 +83,29 @@ defmodule Fio.Owners do
     "type" => "object",
     "properties" => %{
       "job_id" => %{"type" => "string"},
+      "epoch" => %{"type" => "integer"},
+      "stale" => %{
+        "type" => "boolean",
+        "description" =>
+          "Sent before the owner's current epoch: its answer is from an old session."
+      },
       "owner" => %{"type" => "string"},
       "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
       "started_by" => %{"type" => "string"},
       "at" => %{"type" => "string"}
     },
-    "required" => ~w(job_id owner tags started_by at)
+    "required" => ~w(job_id epoch stale owner tags started_by at)
+  }
+  @handover %{
+    "type" => ["object", "null"],
+    "properties" => %{
+      "epoch" => %{"type" => ["integer", "null"]},
+      "note" => %{"type" => ["string", "null"], "description" => "Admins only."},
+      "written_by" => %{"type" => "string"},
+      "at" => %{"type" => "string"},
+      "applied_at" => %{"type" => ["string", "null"]},
+      "delivered_at" => %{"type" => ["string", "null"]}
+    }
   }
 
   @doc "The PubSub topic owner changes are broadcast on."
@@ -154,7 +176,7 @@ defmodule Fio.Owners do
   end
 
   tool(:get,
-    description: "One owner, with its recent asks (newest first).",
+    description: "One owner, with its recent asks (newest first) and its latest handover note.",
     access: @read,
     annotations: %{"readOnlyHint" => true},
     input: %{
@@ -166,22 +188,28 @@ defmodule Fio.Owners do
       "type" => "object",
       "properties" => %{
         "owner" => @owner,
-        "asks" => %{"type" => "array", "items" => @ask}
+        "asks" => %{"type" => "array", "items" => @ask},
+        "handover" => @handover
       },
-      "required" => ["owner", "asks"]
+      "required" => ["owner", "asks", "handover"]
     }
   )
 
   @doc "One owner and its recent asks."
   @spec get(map()) :: Fio.Facility.result()
-  def get(%{"name" => name}) do
+  def get(args, caller \\ @admin_caller)
+
+  def get(%{"name" => name}, caller) do
     with {:ok, owner} <- fetch(name) do
       asks =
         from(a in Ask, where: a.owner == ^owner.name, order_by: [desc: a.inserted_at], limit: 10)
         |> Repo.all()
-        |> Enum.map(&Ask.to_data/1)
+        |> Enum.map(&Ask.to_data(&1, owner.epoch))
 
-      {:ok, %{"owner" => Owner.to_data(owner), "asks" => asks}}
+      handover =
+        Fio.Handovers.latest("owner", owner.name) |> Handover.to_data() |> redact(caller)
+
+      {:ok, %{"owner" => Owner.to_data(owner), "asks" => asks, "handover" => handover}}
     end
   end
 
@@ -305,6 +333,188 @@ defmodule Fio.Owners do
     end
   end
 
+  tool(:rotate,
+    description:
+      "Rotate an owner's session: write a handover note, raise its epoch, and give the next " <>
+        "ask a fresh session that opens with the Policy brief and the note. Refused while an " <>
+        "ask of the current epoch is in flight unless force; a forced rotate cancels nothing, " <>
+        "and those asks finish under the old session and read as stale.",
+    access: @read,
+    input: %{
+      "type" => "object",
+      "properties" => %{
+        "name" => @name,
+        "note" => %{
+          "type" => "string",
+          "minLength" => 1,
+          "maxLength" => 20_000,
+          "description" => "What is in flight, open questions, next steps."
+        },
+        "force" => %{"type" => "boolean"}
+      },
+      "required" => ["name", "note"]
+    },
+    output: %{
+      "type" => "object",
+      "properties" => %{
+        "owner" => @owner,
+        "handover" => @handover,
+        "in_flight" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" => "Jobs of the old epoch still running; the session resets after them."
+        }
+      },
+      "required" => ["owner", "handover", "in_flight"]
+    }
+  )
+
+  @doc "Rotates an owner's session."
+  @spec rotate(map(), Fio.Facility.caller()) :: Fio.Facility.result()
+  def rotate(%{"name" => name, "note" => note} = args, caller) do
+    with :ok <- shared_or_admin(caller),
+         {:ok, owner} <- fetch(name) do
+      locked(owner.name, fn -> do_rotate(owner.name, note, args["force"] == true, caller) end)
+    end
+  end
+
+  defp do_rotate(name, note, force?, caller) do
+    with {:ok, owner} <- fetch(name),
+         :ok <- not_retired(owner),
+         in_flight = in_flight(owner, owner.epoch, caller),
+         :ok <- rotatable(owner, in_flight, force?),
+         :ok <- held_if_running(owner),
+         {:ok, owner} <- bump(owner, note, in_flight, caller) do
+      _ = apply_rotation(owner, caller)
+      handover = Fio.Handovers.latest("owner", owner.name)
+
+      {:ok,
+       %{
+         "owner" => Owner.to_data(owner),
+         "handover" => Handover.to_data(handover),
+         "in_flight" => in_flight
+       }}
+    end
+  end
+
+  # The epoch, the note (which marks the reset as pending) and the Activity
+  # record land together or not at all.
+  # The event and the broadcast go out only after the commit.
+  defp bump(owner, note, in_flight, caller) do
+    result =
+      Repo.transaction(fn ->
+        owner = owner |> Ecto.Changeset.change(epoch: owner.epoch + 1) |> Repo.update!()
+        Fio.Handovers.write("owner", owner.name, owner.epoch, note, who(caller))
+        {:ok, event} = rotated(owner, in_flight, caller)
+        {owner, event}
+      end)
+
+    with {:ok, {owner, event}} <- result do
+      Fio.Activity.publish(event)
+      broadcast(%{"kind" => "owner_rotated", "owner" => owner.name, "epoch" => owner.epoch})
+      {:ok, owner}
+    end
+  end
+
+  # An agent of the owner's name that this owner did not start is never reset.
+  defp held_if_running(owner) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller) do
+      {:ok, %{"agent" => agent}} -> held(owner, agent)
+      _ -> :ok
+    end
+  end
+
+  # Owners share the scoped token; a named scoped principal has no owner
+  # scope yet (design.md, Owners: deferred), so it may not rotate anyone.
+  defp shared_or_admin(%{"access" => access, "principal" => p})
+       when access in ["scoped", "runner"] and is_binary(p) and p not in ["", access],
+       do: {:error, :forbidden, "named principals cannot rotate owners yet"}
+
+  defp shared_or_admin(_caller), do: :ok
+
+  # The note opens the owner's next session; only admins read it back.
+  defp redact(nil, _caller), do: nil
+  defp redact(handover, %{"access" => "admin"}), do: handover
+  defp redact(handover, _caller), do: Map.put(handover, "note", nil)
+
+  defp rotatable(_owner, [], _force?), do: :ok
+  defp rotatable(_owner, _in_flight, true), do: :ok
+
+  defp rotatable(owner, in_flight, false),
+    do:
+      {:error, :conflict,
+       "owner #{owner.name} has asks in flight (#{Enum.join(in_flight, ", ")}); " <>
+         "wait for them or pass force"}
+
+  # Asks of `epoch` or earlier whose jobs have not settled.
+  defp in_flight(owner, epoch, caller) do
+    from(a in Ask,
+      where: a.owner == ^owner.name and a.epoch <= ^epoch,
+      order_by: [desc: a.inserted_at],
+      limit: 50,
+      select: a.job_id
+    )
+    |> Repo.all()
+    |> Enum.filter(&running?(&1, caller))
+  end
+
+  # Internal reads and the reset run as admin: a scoped owner may ask for its
+  # own rotation, and that must not depend on what its token can read.
+  defp running?(job_id, _caller) do
+    case Fio.Agents.job_get(%{"job_id" => job_id}, @admin_caller) do
+      {:ok, %{"job" => %{"status" => status}}} -> status in ~w(queued running)
+      _ -> false
+    end
+  end
+
+  # The session resets once no ask of an older epoch is in flight. Until
+  # then a new ask is refused, so it never runs in the old session.
+  defp apply_rotation(owner, caller) do
+    case Fio.Handovers.pending("owner", owner.name) do
+      nil ->
+        :ok
+
+      _handover ->
+        case in_flight(owner, owner.epoch - 1, caller) do
+          [] ->
+            reset_session(owner, caller)
+
+          jobs ->
+            {:error, :conflict,
+             "owner #{owner.name} is rotating: asks from the old session are still running " <>
+               "(#{Enum.join(jobs, ", ")})"}
+        end
+    end
+  end
+
+  defp reset_session(owner, _caller) do
+    case Fio.Agents.agent_update(
+           %{"agent" => owner.agent, "reset_session" => true},
+           @admin_caller
+         ) do
+      {:ok, _} -> Fio.Handovers.applied("owner", owner.name)
+      # Not running: its next start is a fresh session anyway.
+      {:error, :not_found, _} -> Fio.Handovers.applied("owner", owner.name)
+      error -> error
+    end
+  end
+
+  defp rotated(owner, in_flight, caller) do
+    summary =
+      "#{who(caller)} rotated owner #{owner.name} to epoch #{owner.epoch}" <>
+        if(in_flight == [],
+          do: "",
+          else: " (#{length(in_flight)} asks finish under the old session)"
+        )
+
+    Fio.Activity.record(%{
+      "facility" => "owners",
+      "kind" => "owner_rotated",
+      "subject" => Fio.Node.id("owner", owner.name),
+      "summary" => String.slice(summary, 0, 500)
+    })
+  end
+
   tool(:ask,
     description:
       "Send a prompt to an owner and get its job back. The owner's agent starts on first use. " <>
@@ -354,7 +564,15 @@ defmodule Fio.Owners do
          {:ok, owner, ask, job} <-
            locked(owner.name, fn -> start_ask(owner.name, prompt, tags, args, caller) end) do
       job = wait(job, args["wait_seconds"] || 0, caller)
-      {:ok, %{"owner" => Owner.to_data(owner), "ask" => Ask.to_data(ask), "job" => job}}
+      # The epoch now, so an answer from before a rotation reads as stale.
+      {:ok, current} = fetch(owner.name)
+
+      {:ok,
+       %{
+         "owner" => Owner.to_data(current),
+         "ask" => Ask.to_data(ask, current.epoch),
+         "job" => job
+       }}
     end
   end
 
@@ -395,9 +613,11 @@ defmodule Fio.Owners do
   defp new_ask(owner, prompt0, tags, request, caller) do
     prompt = prompt0
 
-    with {:ok, started} <- ensure_agent(owner, caller),
-         {:ok, prompt} <- opening(started, owner, prompt),
+    with :ok <- apply_rotation(owner, caller),
+         {:ok, started} <- ensure_agent(owner, caller),
+         {:ok, prompt, handover} <- opening(started, owner, prompt),
          {:ok, %{"job" => job}} <- submit(owner, prompt, request, caller),
+         :ok <- if(handover, do: Fio.Handovers.carried(handover, job["id"]), else: :ok),
          {:ok, ask, new?} <-
            record_ask(owner, job["id"], tags, request, prompt_hash(prompt0), caller) do
       if new?, do: asked(owner, ask)
@@ -407,21 +627,35 @@ defmodule Fio.Owners do
 
   # A session with no conversation yet opens with Policy's brief
   # (agent_start): a new agent, one whose first prompt was refused, or one a
-  # persona change or reset left without a session.
-  defp opening(:running, owner, prompt) do
-    case Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller) do
-      {:ok, %{"agent" => %{"has_session" => false}}} -> opening(:started, owner, prompt)
-      _ -> {:ok, prompt}
+  # persona change or reset left without a session. One that a rotation
+  # started also gets the rules at session_rotate and the handover note.
+  defp opening(started, owner, prompt) do
+    handover = Fio.Handovers.to_carry("owner", owner.name)
+
+    if started == :running and is_nil(handover) and has_session?(owner),
+      do: {:ok, prompt, nil},
+      else: opened(owner, handover, prompt)
+  end
+
+  # The note counts as delivered once the job carrying it completes
+  # (Fio.Handovers.to_carry/2).
+  defp opened(owner, handover, prompt) do
+    with {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner.name}) do
+      brief = if handover, do: join(brief, Fio.Policy.rotation_text(owner.name)), else: brief
+      {:ok, Fio.Handovers.opening(brief, handover, "The ask", prompt), handover}
     end
   end
 
-  defp opening(:started, owner, prompt) do
-    case Fio.Policy.brief(%{"owner" => owner.name}) do
-      {:ok, %{"text" => ""}} -> {:ok, prompt}
-      {:ok, %{"text" => brief}} -> {:ok, brief <> "\n\n## The ask\n\n" <> prompt}
-      error -> error
-    end
+  defp has_session?(owner) do
+    not match?(
+      {:ok, %{"agent" => %{"has_session" => false}}},
+      Fio.Agents.agent_get(%{"agent" => owner.agent}, @admin_caller)
+    )
   end
+
+  defp join("", b), do: b
+  defp join(a, ""), do: a
+  defp join(a, b), do: a <> "\n\n" <> b
 
   defp asked(owner, ask) do
     Fio.Activity.append(%{
@@ -663,6 +897,7 @@ defmodule Fio.Owners do
     ask = %Ask{
       request_hash: request_hash,
       job_id: job_id,
+      epoch: owner.epoch,
       owner: owner.name,
       tags: tags,
       request_key: request,

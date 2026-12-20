@@ -81,6 +81,19 @@ defmodule Fio.Activity do
   """
   @spec append(map()) :: {:ok, map()} | {:error, :invalid_input, String.t()}
   def append(attrs) when is_map(attrs) do
+    with {:ok, data} <- record(attrs) do
+      publish(data)
+      {:ok, data}
+    end
+  end
+
+  @doc """
+  Inserts an event without announcing it, for a caller inside a transaction:
+  it calls `publish/1` once the transaction commits, so nothing announces an
+  event that a rollback removes.
+  """
+  @spec record(map()) :: Fio.Facility.result()
+  def record(attrs) when is_map(attrs) do
     attrs = Map.new(attrs, fn {k, v} -> {to_string(k), v} end)
 
     changeset =
@@ -91,14 +104,16 @@ defmodule Fio.Activity do
 
     case Repo.insert(changeset) do
       {:ok, event} ->
-        data = Event.to_data(event)
-        Phoenix.PubSub.broadcast(Fio.PubSub, topic(), {:activity, data})
-        {:ok, data}
+        {:ok, Event.to_data(event)}
 
       {:error, changeset} ->
         {:error, :invalid_input, describe(changeset)}
     end
   end
+
+  @doc "Announces an event `record/1` inserted."
+  @spec publish(map()) :: :ok
+  def publish(data), do: Phoenix.PubSub.broadcast(Fio.PubSub, topic(), {:activity, data})
 
   @doc "The tool `activity_tail`: the latest events, oldest first."
   @spec tail(map()) :: Fio.Facility.result()

@@ -219,6 +219,20 @@ Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-1
 
 Tool: `agents_rotate` (or `owners_rotate` once Owners exists). Rotation is recorded in Activity.
 
+**Ownership epoch** (leader, 2026-12-20). Each owner has an integer `epoch`, starting at 1. Each ask is stamped with the epoch it was sent in. `owners_rotate` raises the epoch by one, and Activity records each bump.
+- An answer that settles from an older epoch is kept and shown with `stale: true`. It is never dropped.
+- `owners_rotate` refuses with `conflict` while an ask of the current epoch is in flight, unless `force: true`.
+- A forced rotate cancels nothing. Following step 4, in-flight jobs finish under the old session and settle as stale, or are marked lost if the old session ends first, as after a restart.
+- There is no fencing token on writes yet: owners call fio's tools with the shared scoped token, so a token could not tell an old session from a new one anyway. It is deferred to the per-owner principal (Owners: deferred).
+
+**How S1 builds it:**
+- A named agent has one session at a time in gen_agent_server. So the session is reset (`reset_session`) when the old epoch's asks have all settled: right away if none are in flight, otherwise at the next ask after they settle. An ask that arrives while old-epoch jobs still run is refused with `conflict` and names them.
+- The handover note is kept in `handovers` (scope `owner` or `agent`, subject, epoch, note, written_by, applied_at, delivered_at), the interim store until Context lands. `owners_get` shows the latest note.
+- The new session's first prompt opens with the Policy brief, the instruction rules at `session_rotate`, and the note. The note counts as delivered once the job that carried it completes. If that job fails, is cancelled or is lost, the next prompt carries the note again. `owners_get` shows the note to admins only.
+- Only admins and the shared scoped token may rotate an owner. A named scoped principal has no owner scope yet. An agent of the owner's name that the owner did not start is never reset, and the epoch bump, the note and the Activity record are written in one transaction.
+- The trigger is manual: a person or the leader through `owners_rotate` (admin), or the owner's agent asking (scoped; owners cannot be told apart yet, so Activity records the caller as `scoped`).
+- `agents_rotate` does the same for a named agent that no owner holds and that is not a task's worker. It has no epoch, refuses while the agent is busy, and its note opens that agent's next submitted prompt.
+
 ### Conversation
 
 - Records: Thread `{id, with: leader | owner}`, Message `{id, thread, from, text, at, refs}`.
