@@ -404,7 +404,7 @@ defmodule Fio.Attention do
       "facility" => "attention",
       "kind" => kind,
       "subject" => Fio.Node.id("attention", item.id),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
 
     Phoenix.PubSub.broadcast(
