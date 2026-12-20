@@ -36,6 +36,8 @@ defmodule Fio.Tasks do
 
   alias Fio.Agents.Runtime
   alias Fio.Repo
+  alias Fio.Tasks.Commit
+  alias Fio.Tasks.Git
   alias Fio.Tasks.Meta
 
   @start_label "fio.start"
@@ -258,7 +260,7 @@ defmodule Fio.Tasks do
     # The report note first, so the job's prompt preview shows the task's
     # own instructions to report.
     prompt =
-      workspace_note(workspace) <> with_brief(brief, args["prompt"])
+      workspace_note(workspace, persona) <> with_brief(brief, args["prompt"])
 
     case GenAgentServer.task_start(args["title"], prompt, opts) do
       {:ok, task} ->
@@ -291,8 +293,7 @@ defmodule Fio.Tasks do
       {:ok, %{"owner" => %{"name" => name, "checkouts" => [checkout | _], "subject" => subject}}} ->
         case Fio.Policy.working_copy(checkout) do
           {:ok, repo} ->
-            dir = Path.join([Fio.Node.data_dir(), "tasks", "worktrees", name])
-            worktree(repo, Path.join(dir, binary_part(pending, 0, 16)), subject)
+            worktree(repo, worktree_path(name, pending), subject)
 
           nil ->
             {:error, :unavailable,
@@ -304,6 +305,16 @@ defmodule Fio.Tasks do
         error
     end
   end
+
+  defp worktree_path(owner, start_hash),
+    do:
+      Path.join([
+        Fio.Node.data_dir(),
+        "tasks",
+        "worktrees",
+        owner,
+        binary_part(start_hash, 0, 16)
+      ])
 
   @doc false
   # Makes or reuses the worktree of `repo` at `path`. Public for tests.
@@ -322,7 +333,7 @@ defmodule Fio.Tasks do
       {:error, :enoent} ->
         with :ok <- own_top_level(repo),
              :ok <- mkdir(repo, Path.dirname(path)),
-             {:ok, _} <- git(repo, ["worktree", "add", "--detach", path, "HEAD"]) do
+             {:ok, _} <- Git.run(repo, ["worktree", "add", "--detach", path, "HEAD"]) do
           {:ok, workspace}
         else
           {:error, out} when is_binary(out) -> unavailable(repo, out)
@@ -349,11 +360,12 @@ defmodule Fio.Tasks do
   defp same_repo?(path, repo) do
     real = real(path)
 
-    with {:ok, top} <- git(path, ["rev-parse", "--path-format=absolute", "--show-toplevel"]),
-         {:ok, common} <- git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    with {:ok, top} <- Git.run(path, ["rev-parse", "--path-format=absolute", "--show-toplevel"]),
+         {:ok, common} <-
+           Git.run(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
          {:ok, repo_common} <-
-           git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-         {:ok, list} <- git(repo, ["worktree", "list", "--porcelain"]) do
+           Git.run(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, list} <- Git.run(repo, ["worktree", "list", "--porcelain"]) do
       listed = for "worktree " <> p <- String.split(list, "\n"), do: real(p)
 
       real(String.trim(top)) == real and
@@ -367,7 +379,7 @@ defmodule Fio.Tasks do
   # The checkout must be its own top level, so a partial .git inside
   # another repository cannot make git use the ancestor instead.
   defp own_top_level(repo) do
-    case git(repo, ["rev-parse", "--path-format=absolute", "--show-toplevel"]) do
+    case Git.run(repo, ["rev-parse", "--path-format=absolute", "--show-toplevel"]) do
       {:ok, top} ->
         if real(String.trim(top)) == real(repo),
           do: :ok,
@@ -388,36 +400,111 @@ defmodule Fio.Tasks do
   defp unavailable(repo, why),
     do: {:error, :unavailable, "could not make a task worktree of #{repo}: #{String.trim(why)}"}
 
-  # git with no hooks and none of the node's environment that could point
-  # it elsewhere (GIT_DIR, GIT_INDEX_FILE and the like) or leak a secret to
-  # a hook or helper.
-  defp git(dir, args) do
-    case System.find_executable("git") do
-      nil ->
-        {:error, "git is not installed (not on PATH)"}
-
-      git ->
-        case System.cmd(git, ["-c", "core.hooksPath=/dev/null", "-C", dir | args],
-               env: scrubbed_env(),
-               stderr_to_stdout: true
-             ) do
-          {out, 0} -> {:ok, out}
-          {out, _} -> {:error, out}
-        end
+  # A worker whose persona cannot commit (Codex keeps .git read-only under
+  # workspace_write) gets its worktree committed by fio when its report asks
+  # for ready_for_review. Which personas: `config :fio, Fio.Tasks,
+  # commit_for:`. The worktree to commit, or nil.
+  defp commit_target("ready_for_review", id) do
+    with {:ok, %{"persona" => persona, "owner" => owner} = task} <-
+           GenAgentServer.task_get(id, server: Runtime.server()),
+         true <- persona in commit_personas(),
+         true <- is_binary(owner) and owner != "leader",
+         %Meta{} = meta <- bound_meta(task),
+         path = worktree_path(owner, meta.start_key_hash),
+         true <- File.dir?(path) do
+      path
+    else
+      _ -> nil
     end
-  rescue
-    e in ErlangError -> {:error, Exception.message(e)}
   end
 
-  @keep_env ~w(PATH HOME USER LOGNAME LANG LC_ALL TMPDIR)
+  defp commit_target(_requested, _id), do: nil
 
-  defp scrubbed_env do
-    for {name, _} <- System.get_env(), name not in @keep_env, do: {name, nil}
+  # The report's other fields go first, which also checks the worker's key;
+  # then fio commits; ready_for_review is published only once the commit is
+  # in. A failed commit puts the task back to working (or needs_input) with
+  # the reason, and the report call gets the error.
+  defp commit_then_report(id, opts, path) do
+    first = Keyword.delete(opts, :state)
+
+    first =
+      if Keyword.has_key?(first, :report),
+        do: first,
+        else: Keyword.put(first, :report, "fio is committing the worker's changes")
+
+    with {:ok, task} <- task_update(id, first),
+         :ok <- committed(task, Commit.commit(path, task)),
+         {:ok, task} <- task_update(id, opts) do
+      reported(task)
+    end
   end
 
-  defp workspace_note(nil), do: ""
+  defp task_update(id, opts) do
+    case GenAgentServer.task_update(id, opts) do
+      {:ok, task} -> {:ok, task}
+      error -> error(error)
+    end
+  end
 
-  defp workspace_note(%{path: path, subject: subject}),
+  defp committed(task, {:ok, :nothing}) do
+    append(
+      task["id"],
+      "task_commit_skipped",
+      "task #{task["id"]} reported with no changes to commit"
+    )
+
+    :ok
+  end
+
+  defp committed(task, {:ok, %{branch: branch, sha: sha}}) do
+    changed(
+      task,
+      "task_committed",
+      "fio committed task #{task["id"]}'s changes as #{sha} on #{branch}"
+    )
+
+    :ok
+  end
+
+  defp committed(task, {:error, why}) do
+    id = task["id"]
+    append(id, "task_commit_failed", "fio could not commit task #{id}: #{why}")
+    report = "fio could not commit the changes: #{why}"
+
+    # Back to working while the worker's turn runs (it is reporting from it);
+    # needs_input once that turn has ended, so the task waits for an answer.
+    back =
+      with {:error, _} <- reopen(id, state: "working", report: report) do
+        reopen(id,
+          state: "needs_input",
+          report: report,
+          question: "fio could not commit the worker's changes: #{why}. Fix and report again?"
+        )
+      end
+
+    with {:ok, task} <- back,
+         do: changed(task, "task_reported", "task #{id} is back to #{task["state"]}")
+
+    {:error, :unavailable, "the report was not taken: #{report}"}
+  end
+
+  defp reopen(id, opts),
+    do: GenAgentServer.task_update(id, Keyword.put(opts, :server, Runtime.server()))
+
+  defp commit_personas, do: Application.get_env(:fio, Fio.Tasks, [])[:commit_for] || []
+
+  defp workspace_note(nil, _persona), do: ""
+
+  defp workspace_note(%{path: path, subject: subject}, persona) do
+    if persona in commit_personas(),
+      do:
+        "[fio: your working directory #{path} is a git worktree of #{subject}. Your sandbox " <>
+          "cannot write to git, so do not run git commands that change it: edit files only, and " <>
+          "fio commits your changes on a branch when you report ready_for_review.]\n\n",
+      else: workspace_note(path, subject)
+  end
+
+  defp workspace_note(path, subject) when is_binary(path),
     do:
       "[fio: your working directory #{path} is a git worktree of #{subject}, detached at " <>
         "its checkout's HEAD. Work and commit there on a branch of your own; it is yours alone.]\n\n"
@@ -554,15 +641,16 @@ defmodule Fio.Tasks do
         ]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
-      case GenAgentServer.task_update(id, opts) do
-        {:ok, task} ->
-          changed(task, "task_reported", "task #{id} reported #{task["state"]}")
-          {:ok, %{"task" => to_data(task, bound_meta(task))}}
-
-        error ->
-          error(error)
-      end
+      report(id, opts, commit_target(args["state"], id))
     end
+  end
+
+  defp report(id, opts, nil), do: with({:ok, task} <- task_update(id, opts), do: reported(task))
+  defp report(id, opts, path), do: commit_then_report(id, opts, path)
+
+  defp reported(task) do
+    changed(task, "task_reported", "task #{task["id"]} reported #{task["state"]}")
+    {:ok, %{"task" => to_data(task, bound_meta(task))}}
   end
 
   @doc false

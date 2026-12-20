@@ -4,6 +4,7 @@ defmodule Fio.TasksTest do
   import Ecto.Query
 
   alias Fio.Agents.Runtime
+  alias Fio.Tasks.Commit
   alias Fio.Test.FakeAgentBackend
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
@@ -290,6 +291,208 @@ defmodule Fio.TasksTest do
     File.mkdir_p!(broken)
     File.write!(Path.join(broken, ".git"), "nonsense")
     assert {:error, :unavailable, _} = Fio.Tasks.worktree(main, broken, "s")
+  end
+
+  defp repo_with_commit! do
+    repo = Path.join(System.tmp_dir!(), uniq("commitrepo"))
+    File.mkdir_p!(repo)
+    git!(repo, ~w(init -q -b main))
+    git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    git!(repo, ~w(config user.name t))
+    git!(repo, ~w(config user.email t@t))
+    on_exit(fn -> File.rm_rf!(repo) end)
+    repo
+  end
+
+  defp ready!(task) do
+    payload!(
+      call_tool("tasks_update", %{"task_id" => task["task_id"], "state" => "ready_for_review"})
+    )
+  end
+
+  test "fio commits a Codex builder's worktree when it reports ready_for_review" do
+    repo = repo_with_commit!()
+    owner = owner_with!([repo])
+
+    task =
+      start!(%{"owner" => owner, "persona" => "codex-builder", "title" => "docs: add a note"})
+
+    [path] = worktrees(repo)
+    on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path]) end)
+
+    File.write!(Path.join(path, "note.md"), "hello\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+
+    branch = "docs/" <> task["task_id"]
+    {log, 0} = System.cmd("git", ["-C", repo, "log", "-1", "--format=%s%n%b", branch])
+    assert log =~ "docs: add a note"
+    assert log =~ "worker of task #{task["task_id"]} (persona codex-builder"
+    {files, 0} = System.cmd("git", ["-C", repo, "show", "--name-only", "--format=", branch])
+    assert String.trim(files) == "note.md"
+    # The owner's checkout is still on main.
+    {current, 0} = System.cmd("git", ["-C", repo, "branch", "--show-current"])
+    assert String.trim(current) == "main"
+
+    %{"events" => events} = payload!(call_tool("activity_tail", %{"facility" => "tasks"}))
+    assert Enum.any?(events, &(&1["kind"] == "task_committed"))
+  end
+
+  test "no commit for a builder that commits itself, or with nothing changed" do
+    repo = repo_with_commit!()
+    owner = owner_with!([repo])
+    claude = start!(%{"owner" => owner, "persona" => "claude-builder", "title" => "x"})
+    codex = start!(%{"owner" => owner, "persona" => "codex-builder", "title" => "y"})
+    paths = worktrees(repo)
+
+    on_exit(fn ->
+      for p <- paths, do: System.cmd("git", ["-C", repo, "worktree", "remove", "--force", p])
+    end)
+
+    for p <- paths, do: File.write!(Path.join(p, "x.md"), "x")
+    ready!(claude)
+    {branches, 0} = System.cmd("git", ["-C", repo, "branch", "--list"])
+    refute branches =~ claude["task_id"]
+
+    # The Codex worktree's change is committed; a second report finds nothing new.
+    ready!(codex)
+    ready!(codex)
+
+    {count, 0} =
+      System.cmd("git", ["-C", repo, "rev-list", "--count", "chore/" <> codex["task_id"]])
+
+    assert String.trim(count) == "2"
+  end
+
+  test "a task title becomes a conventional commit subject" do
+    assert Commit.subject("feat(tasks): x") == {"feat(tasks): x", "feat"}
+    assert Commit.subject("Fix the thing\nmore") == {"chore: Fix the thing", "chore"}
+    assert Commit.subject("  ", "task_1") == {"chore: task task_1", "chore"}
+  end
+
+  defp codex_worktree!(repo, title \\ "docs: x") do
+    owner = owner_with!([repo])
+    task = start!(%{"owner" => owner, "persona" => "codex-builder", "title" => title})
+    [path] = worktrees(repo)
+    on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path]) end)
+    {task, path}
+  end
+
+  test "a filter named by a worker-written .gitattributes does not run" do
+    repo = repo_with_commit!()
+    marker = Path.join(System.tmp_dir!(), uniq("filter-ran"))
+    on_exit(fn -> File.rm(marker) end)
+    # A clean filter configured for the repository, as a user's config might.
+    git!(repo, ["config", "filter.evil.clean", "touch #{marker}; cat"])
+    git!(repo, ["config", "filter.evil.required", "true"])
+    {task, path} = codex_worktree!(repo)
+
+    File.write!(Path.join(path, ".gitattributes"), "* filter=evil\n")
+    File.write!(Path.join(path, "a.md"), "a\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+
+    refute File.exists?(marker)
+
+    {files, 0} =
+      System.cmd("git", [
+        "-C",
+        repo,
+        "show",
+        "--name-only",
+        "--format=",
+        "docs/" <> task["task_id"]
+      ])
+
+    assert files =~ "a.md"
+  end
+
+  test "a .gitattributes fio committed earlier does not name a filter for the next commit" do
+    repo = repo_with_commit!()
+    marker = Path.join(System.tmp_dir!(), uniq("filter-ran"))
+    on_exit(fn -> File.rm(marker) end)
+    git!(repo, ["config", "filter.evil.clean", "touch #{marker}; cat"])
+    {task, path} = codex_worktree!(repo)
+
+    # The first commit carries the worker's .gitattributes into HEAD.
+    File.write!(Path.join(path, ".gitattributes"), "* filter=evil\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+    refute File.exists?(marker)
+
+    File.write!(Path.join(path, "b.md"), "b\n")
+    %{"task" => %{"state" => "ready_for_review"}} = ready!(task)
+    refute File.exists?(marker)
+
+    {count, 0} =
+      System.cmd("git", ["-C", repo, "rev-list", "--count", "docs/" <> task["task_id"]])
+
+    assert String.trim(count) == "3"
+  end
+
+  test "untracked files in new directories are committed" do
+    repo = repo_with_commit!()
+    {task, path} = codex_worktree!(repo)
+    File.mkdir_p!(Path.join([path, "deep", "er"]))
+    File.write!(Path.join([path, "deep", "er", "n.md"]), "n\n")
+    ready!(task)
+
+    {files, 0} =
+      System.cmd("git", [
+        "-C",
+        repo,
+        "show",
+        "--name-only",
+        "--format=",
+        "docs/" <> task["task_id"]
+      ])
+
+    assert String.trim(files) == "deep/er/n.md"
+  end
+
+  test "only a report that asks for ready_for_review commits" do
+    repo = repo_with_commit!()
+    {task, path} = codex_worktree!(repo)
+    File.write!(Path.join(path, "w.md"), "w\n")
+
+    payload!(
+      call_tool("tasks_update", %{
+        "task_id" => task["task_id"],
+        "state" => "working",
+        "report" => "still going"
+      })
+    )
+
+    {branches, 0} = System.cmd("git", ["-C", repo, "branch", "--list"])
+    refute branches =~ task["task_id"]
+  end
+
+  test "a failed commit refuses the report and reopens the task" do
+    repo = repo_with_commit!()
+    {task, path} = codex_worktree!(repo)
+    File.write!(Path.join(path, "f.md"), "f\n")
+    # A worktree whose index is locked cannot be committed.
+    {gitdir, 0} = System.cmd("git", ["-C", path, "rev-parse", "--git-dir"])
+    lock = Path.join(String.trim(gitdir), "index.lock")
+    File.write!(lock, "")
+
+    result =
+      call_tool("tasks_update", %{"task_id" => task["task_id"], "state" => "ready_for_review"})
+
+    assert %{"ok" => false, "error" => %{"code" => "unavailable"}} = payload!(result)
+    File.rm!(lock)
+
+    %{"task" => got} = payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
+    # The fake worker's turn has ended, so the task waits for an answer.
+    assert got["state"] == "needs_input"
+    assert got["last_report"] =~ "fio could not commit"
+    {status, 0} = System.cmd("git", ["-C", path, "diff", "--cached", "--name-only"])
+    assert status == ""
+
+    # ready_for_review was never published.
+    %{"events" => events} = payload!(call_tool("activity_tail", %{"facility" => "tasks"}))
+
+    refute Enum.any?(
+             events,
+             &(&1["summary"] =~ "#{task["task_id"]} reported ready_for_review")
+           )
   end
 
   test "a worker reports needs_input on its own task only, and a message resumes it" do

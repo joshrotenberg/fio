@@ -29,6 +29,11 @@ config :fio,
 # backend's own (see options_reference in gen_agent_server). fio names no
 # provider: personas whose backend is not installed are skipped, and
 # `enabled_backends: ["codex"]` limits a node to the backends listed.
+# Task personas whose worker cannot commit (Codex keeps .git read-only under
+# workspace_write): fio commits the task worktree when the worker reports
+# ready_for_review. See Fio.Tasks.
+config :fio, Fio.Tasks, commit_for: ["codex-builder"]
+
 config :fio, Fio.Agents,
   base: %{"backend" => "claude"},
   max_concurrent: 4,
