@@ -984,7 +984,7 @@ defmodule Fio.Context.Mirror do
   # Reported once per failure streak.
   defp failed(cfg, message) do
     from(r in Row, where: r.repo == ^cfg.repo and r.state in ["pending", "committed"])
-    |> Repo.update_all(set: [error: String.slice(message, 0, 500)])
+    |> Repo.update_all(set: [error: message |> Fio.Activity.redact() |> String.slice(0, 500)])
 
     unless :persistent_term.get({__MODULE__, :failing, cfg.path}, false) do
       :persistent_term.put({__MODULE__, :failing, cfg.path}, true)
@@ -1087,7 +1087,7 @@ defmodule Fio.Context.Mirror do
       "facility" => "context",
       "kind" => kind,
       "subject" => entry_id && Fio.Node.id("context", entry_id),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
   end
 

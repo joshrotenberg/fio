@@ -24,7 +24,10 @@ defmodule Fio.Activity.Event do
     |> validate_length(:summary, max: 500)
   end
 
-  @doc "The event as plain data, in the design's record shape."
+  @doc """
+  The event as plain data, in the design's record shape. Text is redacted
+  again on read, so rows stored before redaction existed never leak.
+  """
   def to_data(%__MODULE__{} = e) do
     %{
       "seq" => e.seq,
@@ -32,9 +35,9 @@ defmodule Fio.Activity.Event do
       "node" => e.node,
       "facility" => e.facility,
       "kind" => e.kind,
-      "subject" => e.subject,
-      "summary" => e.summary,
-      "ref" => e.ref
+      "subject" => Fio.Activity.redact(e.subject),
+      "summary" => Fio.Activity.redact(e.summary),
+      "ref" => Fio.Activity.redact(e.ref)
     }
   end
 end

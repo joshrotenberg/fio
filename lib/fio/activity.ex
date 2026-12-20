@@ -34,7 +34,7 @@ defmodule Fio.Activity do
   import Ecto.Query, only: [from: 2]
 
   alias Fio.Activity.Event
-  alias Fio.Context.Mirror
+  alias Fio.Context.{Keys, Mirror}
   alias Fio.Repo
 
   @max_tail 200
@@ -157,7 +157,7 @@ defmodule Fio.Activity do
     attrs =
       Map.new(attrs, fn {k, v} ->
         k = to_string(k)
-        {k, if(k in ~w(summary subject ref), do: redact(v), else: v)}
+        {k, if(k in ~w(summary subject ref), do: v |> redact() |> clip(), else: v)}
       end)
 
     maybe_prune()
@@ -200,23 +200,32 @@ defmodule Fio.Activity do
   @doc "The tool `activity_changes`: a snapshot and cursor, or every event after a cursor."
   @spec changes(map()) :: Fio.Facility.result()
   def changes(%{"cursor" => cursor} = args) do
-    with {:ok, after_seq} <- parse_cursor(cursor),
-         :ok <- fresh(after_seq) do
-      limit = min(args["limit"] || 100, @max_page)
+    limit = page_limit(args)
 
-      events =
-        from(e in Event, where: e.seq > ^after_seq, order_by: e.seq, limit: ^limit)
-        |> Repo.all()
+    # The watermark and the page are read in one transaction (one SQLite
+    # snapshot), so a prune between the two cannot skip events.
+    Repo.transaction(fn ->
+      with {:ok, after_seq} <- parse_cursor(cursor),
+           :ok <- in_range(after_seq),
+           :ok <- fresh(after_seq) do
+        events =
+          from(e in Event, where: e.seq > ^after_seq, order_by: e.seq, limit: ^limit)
+          |> Repo.all()
 
-      last = events |> List.last() |> then(&(&1 && &1.seq)) || after_seq
-
-      {:ok,
-       %{"cursor" => Integer.to_string(last), "events" => Enum.map(events, &Event.to_data/1)}}
+        last = events |> List.last() |> then(&(&1 && &1.seq)) || after_seq
+        %{"cursor" => Integer.to_string(last), "events" => Enum.map(events, &Event.to_data/1)}
+      else
+        error -> Repo.rollback(error)
+      end
+    end)
+    |> case do
+      {:ok, page} -> {:ok, page}
+      {:error, error} -> error
     end
   end
 
   def changes(args) do
-    limit = min(args["limit"] || 100, @max_page)
+    limit = page_limit(args)
 
     events =
       from(e in Event, order_by: [desc: e.seq], limit: ^limit)
@@ -328,6 +337,23 @@ defmodule Fio.Activity do
     end
   end
 
+  defp page_limit(args) do
+    case args["limit"] do
+      n when is_integer(n) -> n |> max(1) |> min(@max_page)
+      n when is_float(n) -> n |> trunc() |> max(1) |> min(@max_page)
+      _ -> 100
+    end
+  end
+
+  # A cursor past the newest event was never handed out.
+  defp in_range(after_seq) do
+    newest = Repo.one(from(e in Event, select: max(e.seq))) || 0
+
+    if after_seq <= max(newest, pruned_through()),
+      do: :ok,
+      else: {:error, :invalid_input, "cursor #{after_seq} is past the newest event"}
+  end
+
   defp parse_cursor(cursor) do
     case Integer.parse(to_string(cursor)) do
       {n, ""} when n >= 0 -> {:ok, n}
@@ -345,11 +371,17 @@ defmodule Fio.Activity do
   def redact(text) when is_binary(text) do
     text
     |> then(&Regex.replace(~r{([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@}, &1, "\\1[redacted]@"))
-    |> then(&Regex.replace(~r/\bfck_[A-Za-z0-9_-]+/, &1, "[redacted]"))
+    |> then(&Regex.replace(Keys.pattern(), &1, "[redacted]"))
+    |> then(&Regex.replace(~r/fck_[A-Za-z0-9_-]{8,}/, &1, "[redacted]"))
     |> then(&Regex.replace(~r/\b(Bearer)\s+[A-Za-z0-9._~+\/=-]+/i, &1, "\\1 [redacted]"))
   end
 
   def redact(other), do: other
+
+  # Clipped only after redaction, so a cut cannot split a secret out of the
+  # pattern that finds it.
+  defp clip(text) when is_binary(text), do: String.slice(text, 0, 500)
+  defp clip(other), do: other
 
   defp describe(changeset) do
     changeset

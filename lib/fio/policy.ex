@@ -926,7 +926,7 @@ defmodule Fio.Policy do
       "facility" => "policy",
       "kind" => kind,
       "subject" => rule.id,
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
 
     Phoenix.PubSub.broadcast(Fio.PubSub, "policy", {:policy, %{"kind" => kind, "id" => rule.id}})

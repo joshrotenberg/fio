@@ -558,7 +558,7 @@ defmodule Fio.Owners do
       "facility" => "owners",
       "kind" => "owner_rotated",
       "subject" => Fio.Node.id("owner", owner.name),
-      "summary" => String.slice(summary, 0, 500)
+      "summary" => summary
     })
   end
 

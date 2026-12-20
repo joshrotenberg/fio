@@ -119,6 +119,14 @@ defmodule Fio.ActivityTest do
                payload!(call_tool("activity_changes", %{"cursor" => Integer.to_string(old)}))
     end
 
+    test "a cursor past the newest event is invalid_input" do
+      %{"cursor" => c} = payload!(call_tool("activity_changes", %{}))
+      ahead = Integer.to_string(String.to_integer(c) + 1000)
+
+      assert %{"error" => %{"code" => "invalid_input"}} =
+               payload!(call_tool("activity_changes", %{"cursor" => ahead}))
+    end
+
     test "is admin only" do
       assert %{"error" => %{"code" => "forbidden"}} =
                payload!(call_tool("activity_changes", %{}, access: :scoped))
@@ -134,6 +142,35 @@ defmodule Fio.ActivityTest do
   end
 
   describe "redaction" do
+    test "a key inside other text, and a secret near the clip point, are redacted" do
+      key = "fck_" <> String.duplicate("B", 32)
+      {:ok, e} = Activity.append(%{facility: "redact", kind: "note", summary: "x#{key} _#{key}"})
+      refute e["summary"] =~ key
+
+      long = String.duplicate("a", 480) <> " https://josh:s3cret@example.com/repo.git"
+      {:ok, e} = Activity.append(%{facility: "redact", kind: "note", summary: long})
+      refute e["summary"] =~ "s3cret"
+      assert String.length(e["summary"]) <= 500
+    end
+
+    test "rows stored before redaction are redacted on read" do
+      raw =
+        Fio.Repo.insert!(%Event{
+          at: DateTime.utc_now(),
+          node: "test-node",
+          facility: "old",
+          kind: "note",
+          summary: "fetch https://josh:s3cret@example.com/x.git failed"
+        })
+
+      %{"events" => events} = payload!(call_tool("activity_tail", %{"facility" => "old"}))
+      assert [%{"summary" => summary}] = events
+      refute summary =~ "s3cret"
+
+      %{"snapshot" => snap} = payload!(call_tool("activity_changes", %{}))
+      refute Enum.find(snap, &(&1["seq"] == raw.seq))["summary"] =~ "s3cret"
+    end
+
     test "credentials in URLs and key-like tokens never reach the log" do
       key = "fck_" <> String.duplicate("A", 32)
 
