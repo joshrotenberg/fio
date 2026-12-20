@@ -38,17 +38,43 @@ defmodule Fio.System.ProviderCheck do
           ])
 
         {:os_pid, os_pid} = Port.info(port, :os_pid)
+        guard = guard(os_pid)
         deadline = Elixir.System.monotonic_time(:millisecond) + timeout
 
-        case collect(port, [], deadline) do
-          {:ok, out, status} ->
-            {:ok, out, status}
+        try do
+          case collect(port, [], deadline) do
+            {:ok, out, status} ->
+              {:ok, out, status}
 
-          :timeout ->
-            kill(port, os_pid)
-            {:timeout, "#{cmd} #{Enum.join(args, " ")} did not answer in #{div(timeout, 1000)}s"}
+            :timeout ->
+              kill(port, os_pid)
+
+              {:timeout,
+               "#{cmd} #{Enum.join(args, " ")} did not answer in #{div(timeout, 1000)}s"}
+          end
+        after
+          send(guard, :done)
         end
     end
+  end
+
+  # Closing a port does not stop its OS process. If the caller is killed
+  # before the tool exits (a doctor run that timed out, a crashed screen),
+  # this process kills the tool so a hung CLI is not left running.
+  defp guard(os_pid) do
+    caller = self()
+
+    spawn(fn ->
+      ref = Process.monitor(caller)
+
+      receive do
+        :done ->
+          :ok
+
+        {:DOWN, ^ref, :process, _pid, _reason} ->
+          Elixir.System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end
+    end)
   end
 
   defp collect(port, acc, deadline) do

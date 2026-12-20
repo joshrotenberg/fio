@@ -165,7 +165,7 @@ defmodule Fio.PolicyTest do
 
   test "a symlinked or oversized AGENTS.md is not read" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    File.mkdir_p!(Path.join(dir, ".git"))
     secret = Path.join(dir, "secret.txt")
     File.write!(secret, "do not leak")
     File.ln_s!(secret, Path.join(dir, "AGENTS.md"))
@@ -179,6 +179,30 @@ defmodule Fio.PolicyTest do
     refute text =~ "do not leak"
     refute text =~ "xxxx"
     assert [%{"layer" => "node"}] = layers
+  end
+
+  test "a checkout counts as its real path, and only if it is a git working copy" do
+    base = Path.join(System.tmp_dir!(), uniq("links"))
+    plain = Path.join(base, "plain")
+    repo = Path.join(base, "repo")
+    File.mkdir_p!(plain)
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.write!(Path.join(plain, "AGENTS.md"), "not a checkout")
+    File.write!(Path.join(repo, "AGENTS.md"), "the real repository")
+    File.ln_s!(plain, Path.join(base, "to-plain"))
+    File.ln_s!(repo, Path.join(base, "to-repo"))
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    brief = fn dir ->
+      owner = owner!(%{"checkouts" => [Path.join(base, dir)]})
+      payload!(call_tool("policy_brief", %{"owner" => owner}))
+    end
+
+    refute brief.("to-plain")["text"] =~ "not a checkout"
+    %{"text" => text, "layers" => [%{"source" => source} | _]} = brief.("to-repo")
+    assert text =~ "the real repository"
+    # The source names the resolved path, not the link.
+    refute source =~ "to-repo"
   end
 
   defp owner!(extra \\ %{}) do
@@ -312,7 +336,7 @@ defmodule Fio.PolicyTest do
 
   test "the brief layers the node's rules over the repository's AGENTS.md" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    File.mkdir_p!(Path.join(dir, ".git"))
     File.write!(Path.join(dir, "AGENTS.md"), "This is the fio repository.")
     on_exit(fn -> File.rm_rf!(dir) end)
     owner = uniq("own")
@@ -345,7 +369,7 @@ defmodule Fio.PolicyTest do
 
   test "a task's prompt and an owner's first ask open with the brief" do
     dir = Path.join(System.tmp_dir!(), uniq("checkout"))
-    File.mkdir_p!(dir)
+    File.mkdir_p!(Path.join(dir, ".git"))
     File.write!(Path.join(dir, "CLAUDE.md"), "Facts from CLAUDE.md.")
     on_exit(fn -> File.rm_rf!(dir) end)
     owner = uniq("own")

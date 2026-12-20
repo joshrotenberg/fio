@@ -114,6 +114,22 @@ defmodule Fio.SystemTest do
              check(payload!(call_tool("system_doctor")), "backend:codex")
   end
 
+  test "a status command is killed when its caller is killed first" do
+    System.put_env("FIO_FAKE_PROVIDER_SLEEP", "30")
+    pid_file = Path.join(System.fetch_env!("FIO_FAKE_PROVIDER_DIR"), "claude.pid")
+    File.rm(pid_file)
+
+    caller = spawn(fn -> ProviderCheck.run("claude", ["auth", "status"], 60_000) end)
+    wait_until(fn -> File.exists?(pid_file) and File.read!(pid_file) != "" end)
+    os_pid = pid_file |> File.read!() |> String.trim()
+    Process.exit(caller, :kill)
+
+    wait_until(fn ->
+      {_, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+      status != 0
+    end)
+  end
+
   test "a status command that hangs is killed at the timeout" do
     System.put_env("FIO_FAKE_PROVIDER_SLEEP", "30")
 
