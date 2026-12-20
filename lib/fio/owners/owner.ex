@@ -25,6 +25,7 @@ defmodule Fio.Owners.Owner do
     %__MODULE__{}
     |> cast(attrs, [:name, :kind, :subject, :checkouts, :persona])
     |> validate_required([:name, :kind, :subject, :persona])
+    |> validate_length(:name, max: 42)
     |> validate_format(:name, @name_format,
       message: "must be lower case letters, digits and inner dashes"
     )

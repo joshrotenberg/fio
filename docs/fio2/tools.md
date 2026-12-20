@@ -37,7 +37,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`owners_pause`](#owners_pause) | admin | Pause an owner: asks are refused until owners_resume. Its agent keeps its session. |
 | [`owners_resume`](#owners_resume) | admin | Resume a paused owner. |
 | [`owners_retire`](#owners_retire) | admin | Retire an owner: its agent is stopped and asks are refused. The record and its asks are kept. |
-| [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept. |
+| [`owners_update`](#owners_update) | admin | Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes. |
 | [`system_doctor`](#system_doctor) | admin, scoped | Health check. status is fail when any check fails. One check per agent backend this node has (backend:<name>): its command line tool is installed and logged in. A backend without a check is unknown. backends lists what agents can run on. |
 
 ## Facility `nodes`
@@ -1407,7 +1407,7 @@ Input:
       "type": "string"
     },
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     },
     "persona": {
@@ -1516,7 +1516,7 @@ Input:
 {
   "properties": {
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     }
   },
@@ -1745,7 +1745,7 @@ Output:
 
 ### owners_update
 
-Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept.
+Change an owner's kind, subject, checkouts or persona. A persona change restarts a running agent with it; the conversation is kept unless the backend changes.
 
 - Access: admin
 - Calls: `Fio.Owners.update/2`
@@ -1771,7 +1771,7 @@ Input:
       "type": "string"
     },
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     },
     "persona": {
@@ -1874,7 +1874,7 @@ Input:
 {
   "properties": {
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     }
   },
@@ -1971,7 +1971,7 @@ Input:
 {
   "properties": {
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     }
   },
@@ -2068,7 +2068,7 @@ Input:
 {
   "properties": {
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     }
   },
@@ -2169,7 +2169,7 @@ Input:
       "type": "string"
     },
     "name": {
-      "description": "Owner name: a-z, 0-9 and inner dashes.",
+      "description": "Owner name, or its id: a-z, 0-9 and inner dashes, at most 42 characters.",
       "type": "string"
     },
     "prompt": {

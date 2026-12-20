@@ -93,6 +93,7 @@ defmodule Fio.OwnersTest do
   test "create refuses a bad kind, name or persona" do
     for args <- [
           %{"name" => "Bad Name"},
+          %{"name" => String.duplicate("a", 43)},
           %{"kind" => "team"},
           %{"persona" => "no-such-persona"}
         ] do
@@ -144,12 +145,81 @@ defmodule Fio.OwnersTest do
     assert event =~ tag
   end
 
-  test "a repeat with the same idempotency key returns the first job" do
+  test "a repeat with the same idempotency key returns the first job, announced once" do
     %{"name" => name} = create!()
     key = uniq("key")
 
     %{"job" => %{"id" => id}} = ask!(name, %{"idempotency_key" => key})
     %{"job" => %{"id" => ^id}} = ask!(name, %{"idempotency_key" => key})
+
+    assert 1 ==
+             Fio.Repo.aggregate(
+               from(e in Event, where: e.kind == "owner_asked" and e.ref == ^id),
+               :count
+             )
+
+    %{"job" => %{"id" => other}} = ask!(name, %{"idempotency_key" => key, "tags" => ["t"]})
+    assert other != id
+  end
+
+  test "an agent of the same name that the owner did not start is never adopted" do
+    clash = uniq("clash")
+    agent = "owner-" <> clash
+
+    {:ok, _} =
+      GenAgentServer.start_agent(agent, persona: "claude-builder", server: Runtime.server())
+
+    on_exit(fn -> GenAgentServer.stop_agent(agent, server: Runtime.server()) end)
+
+    assert %{"error" => %{"code" => "conflict"}} =
+             payload!(
+               call_tool("owners_create", %{
+                 "name" => clash,
+                 "kind" => "topic",
+                 "subject" => "cars",
+                 "persona" => "claude-builder"
+               })
+             )
+
+    # One started after the owner was created is refused too, and retire
+    # leaves it alone.
+    %{"name" => name, "agent" => late} = create!()
+
+    {:ok, _} =
+      GenAgentServer.start_agent(late, persona: "claude-builder", server: Runtime.server())
+
+    assert %{"error" => %{"code" => "conflict"}} = ask!(name)
+
+    %{"owner" => %{"state" => "retired"}} =
+      payload!(call_tool("owners_retire", %{"name" => name}))
+
+    assert agent_running?(late)
+  end
+
+  test "tools accept the owner id as well as the name" do
+    %{"id" => id, "name" => name} = create!()
+    assert %{"owner" => %{"name" => ^name}} = payload!(call_tool("owners_get", %{"name" => id}))
+    assert %{"ok" => true} = ask!(id)
+  end
+
+  test "long tags still leave an Activity event" do
+    %{"name" => name} = create!()
+    tags = [String.duplicate("a", 256), String.duplicate("b", 256)]
+    %{"ok" => true, "job" => %{"id" => job}} = ask!(name, %{"tags" => tags})
+
+    summary =
+      Fio.Repo.one!(
+        from(e in Event, where: e.kind == "owner_asked" and e.ref == ^job, select: e.summary)
+      )
+
+    assert String.length(summary) <= 500
+  end
+
+  test "update checks the persona even before the agent has started" do
+    %{"name" => name} = create!()
+
+    assert %{"error" => %{"code" => "invalid_input"}} =
+             payload!(call_tool("owners_update", %{"name" => name, "persona" => "nope"}))
   end
 
   test "pause refuses asks; resume allows them again" do
@@ -212,6 +282,8 @@ defmodule Fio.OwnersTest do
     %{"ok" => true, "job" => %{"id" => id}} = ask!(name)
     {:ok, job} = GenAgentServer.get_job(id, server: Runtime.server())
     assert job["agent"] == agent
+    # The fake backend counts the earlier turns of the conversation it resumed.
+    assert job["result"]["text"] =~ "history=1"
   end
 
   test "unknown owners are not_found" do
