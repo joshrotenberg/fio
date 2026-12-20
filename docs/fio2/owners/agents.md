@@ -24,7 +24,7 @@
 | S1.4: Session rotation with ownership epoch | `feat/session-rotation` | #228, merged |
 | Brief read and hung provider check fixes | `fix/brief-read-and-doctor` | #230, merged |
 | Owner tasks in their own worktree | `feat/task-worktrees` | #234, merged |
-| S1.5: fio's own owner and the S1 done-check | `docs/fio-owner` | see [fio.md](fio.md); step 3 waits on the Codex builder decision |
+| S1.5: fio's own owner and the S1 done-check | `docs/fio-owner` | see [fio.md](fio.md) |
 
 ## Decisions
 
@@ -102,7 +102,7 @@ Codex jobs report no model and no cost (`model: null`, `cost_usd: null`); token 
 
 ## Next session needs to know
 
-- S1 is done except done-check step 3. Codex under `workspace_write` cannot commit, so whether builds alternate providers is Josh's call. Until he decides, builds stay on Claude and Codex does reviews (leader, 2026-12-20).
+- S1 done-check passed (text tasks alternate providers). Codex under `workspace_write` cannot commit, so whether build tasks alternate onto Codex is Josh's call. Until he decides, builds stay on Claude and Codex does reviews (leader, 2026-12-20).
 - Codex tasks cannot call fio's MCP tools under `approval_policy: never`. A Codex review settles from its final reply instead.
 - Open leftovers: issues 227, 231, 232, 233 and 235. Adopt gas 227 (configurable report tool name) and fix the asked_by 80-character cap (223).
 
