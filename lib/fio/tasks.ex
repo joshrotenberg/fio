@@ -38,6 +38,7 @@ defmodule Fio.Tasks do
   alias Fio.Repo
   alias Fio.Tasks.Meta
 
+  @report_label "fio.report"
   @start [:admin, :scoped]
   @read [:admin, :scoped]
   @report [:admin, :scoped, :runner]
@@ -163,7 +164,12 @@ defmodule Fio.Tasks do
           tags: args["tags"] || [],
           priority: args["priority"] || "normal",
           provider: provider,
-          labels: %{"fio.kind" => "task", "fio.parent" => owner || "leader"},
+          labels: %{
+            "fio.kind" => "task",
+            "fio.parent" => owner || "leader",
+            # Marks the task launched with this report key (its hash only).
+            @report_label => pending
+          },
           options: options,
           idempotency_key: args["idempotency_key"],
           server: Runtime.server()
@@ -178,12 +184,9 @@ defmodule Fio.Tasks do
           changed(task, "task_started", "#{meta.started_by} started task #{task["id"]}")
           {:ok, %{"task" => to_data(task, meta)}}
 
-        # Nothing says the task was not recorded: keep the row for a retry.
-        {:error, :server_unavailable} = error ->
-          error(error)
-
+        # The row stays: gen_agent_server may have kept the task even so,
+        # and the task's label, not the error, says which row is whose.
         error ->
-          discard(pending)
           error(error)
       end
     end
@@ -534,7 +537,15 @@ defmodule Fio.Tasks do
       inserted_at: DateTime.utc_now()
     }
 
+    # A row left by a start that never bound takes this caller; a bound one
+    # (an idempotent repeat) keeps its first.
     Repo.insert!(meta, on_conflict: :nothing, conflict_target: :report_key_hash)
+
+    import Ecto.Query, only: [from: 2]
+
+    from(m in Meta, where: m.report_key_hash == ^meta.report_key_hash and is_nil(m.task_id))
+    |> Repo.update_all(set: [started_by: meta.started_by])
+
     meta.report_key_hash
   end
 
@@ -546,13 +557,6 @@ defmodule Fio.Tasks do
     |> Repo.update_all(set: [task_id: task_id])
 
     Repo.get!(Meta, hash)
-  end
-
-  # A refused start leaves no row behind, so a later start with the same
-  # idempotency key records its own caller.
-  defp discard(hash) do
-    import Ecto.Query, only: [from: 2]
-    from(m in Meta, where: m.report_key_hash == ^hash and is_nil(m.task_id)) |> Repo.delete_all()
   end
 
   defp meta(task_id), do: Repo.get_by(Meta, task_id: task_id)
@@ -580,15 +584,13 @@ defmodule Fio.Tasks do
   defp may_report(_id, _key, _caller),
     do: {:error, :forbidden, "report_key is required: it is in the task's prompt"}
 
-  # An early report may bind only a task that exists, started after the row
-  # was written, and that no other row holds.
+  # An early report may bind only the task launched with this report key:
+  # the one whose label carries the key's hash, and that no row holds yet.
   defp unbound_task?(id, meta) do
     with nil <- meta(id),
-         {:ok, %{"created_at" => created}} <-
-           GenAgentServer.task_get(id, server: Runtime.server()),
-         {:ok, created, _} <- DateTime.from_iso8601(created) do
-      # gen_agent_server may keep coarser times than the row.
-      DateTime.compare(created, DateTime.add(meta.inserted_at, -1, :second)) != :lt
+         {:ok, %{"labels" => %{@report_label => hash}}} <-
+           GenAgentServer.task_get(id, server: Runtime.server()) do
+      Plug.Crypto.secure_compare(hash, meta.report_key_hash)
     else
       _ -> false
     end

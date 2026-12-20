@@ -117,7 +117,8 @@ defmodule Fio.Test.FakeAgentBackend do
           "no fio connection"
 
         {url, token} ->
-          %URI{host: host, port: port, path: path} = URI.parse(url)
+          %URI{scheme: "http", host: host, port: port, path: path} = URI.parse(url)
+          host = if String.contains?(host, ":"), do: "[#{host}]", else: host
           headers = [{"host", "#{host}:#{port}"}, {"authorization", "Bearer " <> token}]
           params = %{"name" => tool, "arguments" => args}
 

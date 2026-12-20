@@ -57,7 +57,11 @@ defmodule Fio.TasksTest do
     assert task["owner"] == nil
     assert task["provider"] == "claude"
     assert task["id"] == Fio.Node.id("task", task["task_id"])
-    assert job(task["job"])["labels"] == %{"fio.kind" => "task", "fio.parent" => "leader"}
+
+    assert %{"fio.kind" => "task", "fio.parent" => "leader", "fio.report" => hash} =
+             job(task["job"])["labels"]
+
+    assert byte_size(hash) == 64
 
     # Connected to this node's MCP endpoint with the runner token.
     {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
@@ -226,8 +230,14 @@ defmodule Fio.TasksTest do
         set: [task_id: nil]
       )
 
-    # It cannot bind a task that another row already holds.
+    # Nor a task launched with another key, even one no row holds.
     other = start!()
+
+    {1, _} =
+      Fio.Repo.update_all(
+        from(m in Fio.Tasks.Meta, where: m.task_id == ^other["task_id"]),
+        set: [task_id: nil]
+      )
 
     assert %{"error" => %{"code" => "forbidden"}} =
              payload!(
@@ -248,18 +258,19 @@ defmodule Fio.TasksTest do
              )
   end
 
-  test "a refused start leaves no record behind" do
-    count = fn -> Fio.Repo.aggregate(Fio.Tasks.Meta, :count) end
-    before = count.()
+  test "a start that never bound gives its row to the next caller" do
     long = String.duplicate("t", 300)
+    key = uniq("key")
+    args = %{"title" => long, "prompt" => "x", "persona" => "claude-builder"}
 
     assert {:error, :invalid_input, _} =
-             Fio.Tasks.start(
-               %{"title" => long, "prompt" => "x", "persona" => "claude-builder"},
-               %{"access" => "admin", "principal" => "admin"}
-             )
+             Fio.Tasks.start(Map.put(args, "idempotency_key", key), %{
+               "access" => "admin",
+               "principal" => ""
+             })
 
-    assert count.() == before
+    task = start!(%{"idempotency_key" => key}, access: :scoped)
+    assert task["started_by"] == "scoped"
   end
 
   test "named principals cannot use tasks yet" do
