@@ -761,12 +761,17 @@ defmodule Fio.Policy do
   # named AGENTS.md.
   defp repo_file(checkouts) do
     for dir <- checkouts, file <- ~w(AGENTS.md CLAUDE.md), reduce: nil do
-      nil -> with {:ok, real} <- working_copy(dir), do: read_file(Path.join(real, file))
+      nil -> with {:ok, real} <- do_working_copy(dir), do: read_file(Path.join(real, file))
       found -> found
     end
   end
 
-  defp working_copy(dir) do
+  @doc false
+  # The real path of a checkout that is a git working copy, or nil. Tasks
+  # use it to place a task's worktree.
+  def working_copy(dir), do: do_working_copy(dir)
+
+  defp do_working_copy(dir) do
     with {:ok, real} <- real_path(Path.absname(expand_home(dir))),
          {:ok, %File.Stat{type: :directory}} <- File.lstat(real),
          true <- git_dir?(real) do

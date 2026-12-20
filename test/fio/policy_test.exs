@@ -205,9 +205,13 @@ defmodule Fio.PolicyTest do
     refute source =~ "to-repo"
   end
 
+  # A real repository with one commit, since a task for an owner makes a
+  # worktree of it.
   defp git_dir!(dir) do
-    File.mkdir_p!(Path.join(dir, ".git"))
-    File.write!(Path.join([dir, ".git", "HEAD"]), "ref: refs/heads/main\n")
+    File.mkdir_p!(dir)
+    git = fn args -> {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true) end
+    git.(~w(init -q -b main))
+    git.(~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
   end
 
   test "a checkout whose .git is empty, a stray file or a symlink does not count" do

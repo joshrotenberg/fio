@@ -124,6 +124,75 @@ defmodule Fio.TasksTest do
              )
   end
 
+  # The worktrees of repo, other than repo itself.
+  defp worktrees(repo) do
+    {out, 0} = System.cmd("git", ["-C", repo, "worktree", "list", "--porcelain"])
+
+    for "worktree " <> path <- String.split(out, "\n"),
+        Path.basename(path) != Path.basename(repo),
+        do: path
+  end
+
+  defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+
+  test "an owner's task runs in its own worktree of the owner's checkout" do
+    repo = Path.join(System.tmp_dir!(), uniq("ownerrepo"))
+    File.mkdir_p!(repo)
+    git!(repo, ~w(init -q -b main))
+    File.write!(Path.join(repo, "README.md"), "hi")
+    git!(repo, ~w(add README.md))
+    git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+    on_exit(fn -> File.rm_rf!(repo) end)
+
+    owner = uniq("wt")
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("owners_create", %{
+          "name" => owner,
+          "kind" => "repo",
+          "subject" => "joshrotenberg/fio",
+          "persona" => "claude-builder",
+          "checkouts" => [repo]
+        })
+      )
+
+    task = start!(%{"owner" => owner})
+    # The prompt preview is cut short, so only its start is checked.
+    assert job(task["job"])["prompt"] =~ "[fio: your working directory"
+    [path] = worktrees(repo)
+    on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path]) end)
+
+    assert String.contains?(path, "/tasks/worktrees/")
+    assert File.read!(Path.join(path, "README.md")) == "hi"
+    # The checkout itself is untouched: still on main, nothing new.
+    {branch, 0} = System.cmd("git", ["-C", repo, "branch", "--show-current"])
+    assert String.trim(branch) == "main"
+
+    # A second task gets a worktree of its own.
+    start!(%{"owner" => owner, "title" => "another"})
+    [path2] = worktrees(repo) -- [path]
+    on_exit(fn -> System.cmd("git", ["-C", repo, "worktree", "remove", "--force", path2]) end)
+  end
+
+  test "a task for an owner without a git checkout gets no worktree" do
+    owner = uniq("nowt")
+
+    %{"ok" => true} =
+      payload!(
+        call_tool("owners_create", %{
+          "name" => owner,
+          "kind" => "repo",
+          "subject" => "joshrotenberg/fio",
+          "persona" => "claude-builder",
+          "checkouts" => [System.tmp_dir!()]
+        })
+      )
+
+    task = start!(%{"owner" => owner})
+    refute job(task["job"])["prompt"] =~ "git worktree"
+  end
+
   test "a worker reports needs_input on its own task only, and a message resumes it" do
     # The worker reports by itself, through its own launch connection.
     task = start!(%{"prompt" => "fio-report:needs_input"})
