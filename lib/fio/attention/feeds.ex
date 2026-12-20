@@ -34,10 +34,16 @@ defmodule Fio.Attention.Feeds do
     end)
   end
 
-  @doc "A message reached a task: its open question, if any, was answered."
-  def task_messaged(id, text, by) do
+  @doc """
+  A message reached a task while it waited on `question`: the item for that
+  question, if open, was answered. A task not waiting answers nothing.
+  """
+  def task_messaged(_id, nil, _text, _by), do: :ok
+
+  def task_messaged(id, question, text, by) do
     guard(fn ->
       Attention.resolve("task", id, "answered by #{by}",
+        expected: question,
         state: "answered",
         answer: String.slice(text, 0, 4096),
         by: by

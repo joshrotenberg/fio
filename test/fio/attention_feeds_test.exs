@@ -280,4 +280,14 @@ defmodule Fio.AttentionFeedsTest do
     :ok = Reconciler.run()
     assert task_items(task) == []
   end
+
+  test "a message settles only the item for the question the task waited on" do
+    task = start!(owner!())
+    ask!(task, "Current?")
+    # The open item is for another question than the task waits on.
+    Repo.update_all(Item, set: [expected: "Older?"])
+
+    p("tasks_message", %{"task_id" => task["task_id"], "text" => "an answer"})
+    assert [%{"state" => "open"}] = task_items(task)
+  end
 end

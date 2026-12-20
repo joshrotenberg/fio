@@ -484,6 +484,13 @@ defmodule Fio.TasksTest do
     # The fake worker's turn has ended, so the task waits for an answer.
     assert got["state"] == "needs_input"
     assert got["last_report"] =~ "fio could not commit"
+
+    # One Attention item: the task's question, no separate alert.
+    items =
+      payload!(call_tool("attention_list", %{}))["items"]
+      |> Enum.filter(&(&1["subject"] == task["task_id"]))
+
+    assert [%{"source" => "task", "question" => "fio could not commit" <> _}] = items
     {status, 0} = System.cmd("git", ["-C", path, "diff", "--cached", "--name-only"])
     assert status == ""
 

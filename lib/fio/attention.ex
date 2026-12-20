@@ -23,7 +23,7 @@ defmodule Fio.Attention do
   use Fio.Facility,
     name: "attention",
     description: "What is waiting on you: questions to answer and actions to approve.",
-    errors: [:not_found, :conflict]
+    errors: [:not_found, :conflict, :closed, :unavailable]
 
   import Ecto.Query, only: [from: 2]
 
@@ -597,24 +597,25 @@ defmodule Fio.Attention do
   # by fio, or `answered` when the answer came by another route.
   @spec resolve(String.t(), String.t(), String.t(), keyword()) :: :ok
   def resolve(source, subject, why, opts \\ []) do
-    case open_auto(source, subject) do
-      nil ->
-        :ok
+    item = open_auto(source, subject)
 
-      item ->
-        changes = %{
-          state: opts[:state] || "resolved",
-          answer: opts[:answer],
-          reason: why,
-          decided_by: opts[:by] || "fio",
-          settled_at: DateTime.utc_now()
-        }
+    # Given `:expected`, only the item for that question: a newer one stays.
+    stale? = item && Keyword.has_key?(opts, :expected) && opts[:expected] != item.expected
 
-        Repo.transaction(fn -> settle_now(item.id, item, changes) end)
-        |> announced()
+    if item && !stale? do
+      changes = %{
+        state: opts[:state] || "resolved",
+        answer: opts[:answer],
+        reason: why,
+        decided_by: opts[:by] || "fio",
+        settled_at: DateTime.utc_now()
+      }
 
-        :ok
+      Repo.transaction(fn -> settle_now(item.id, item, changes) end)
+      |> announced()
     end
+
+    :ok
   end
 
   @doc false

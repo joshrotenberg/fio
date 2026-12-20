@@ -5785,7 +5785,7 @@ Output:
 
 What is waiting on you: questions to answer and actions to approve.
 
-Error codes: `not_found`, `conflict`, `invalid_input`, `forbidden`, `internal`
+Error codes: `not_found`, `conflict`, `closed`, `unavailable`, `invalid_input`, `forbidden`, `internal`
 
 ### attention_list
 

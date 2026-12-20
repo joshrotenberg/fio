@@ -540,6 +540,8 @@ defmodule Fio.Tasks do
 
   defp committed(task, {:error, why}) do
     id = task["id"]
+    # git's text can carry a remote URL with credentials.
+    why = Fio.Activity.redact(why)
     append(id, "task_commit_failed", "fio could not commit task #{id}: #{why}")
     report = "fio could not commit the changes: #{why}"
 
@@ -795,7 +797,7 @@ defmodule Fio.Tasks do
          {:ok, task} <- fetch_task(id),
          :ok <- task_owner_caller(task, caller),
          :ok <- expected(task, args["expected_question"]) do
-      do_message(id, text, caller)
+      do_message(id, text, caller, waiting_on(task))
     end
   end
 
@@ -840,7 +842,10 @@ defmodule Fio.Tasks do
       {:error, :conflict,
        "task #{task["id"]} no longer waits on that question (it is #{task["state"]})"}
 
-  defp do_message(id, text, caller) do
+  defp waiting_on(%{"state" => "needs_input", "question" => q}), do: q
+  defp waiting_on(_task), do: nil
+
+  defp do_message(id, text, caller, question) do
     case GenAgentServer.task_message(id, text, from: who(caller), server: Runtime.server()) do
       {:ok, result} ->
         broadcast(%{"kind" => "task_messaged", "task_id" => id})
@@ -851,7 +856,7 @@ defmodule Fio.Tasks do
           "#{who(caller)} sent task #{id} a message (#{result["route"]})"
         )
 
-        Feeds.task_messaged(id, text, caller["decided_by"] || who(caller))
+        Feeds.task_messaged(id, question, text, caller["decided_by"] || who(caller))
 
         {:ok,
          %{"task_id" => id, "route" => to_string(result["route"]), "job_id" => result["job_id"]}}
