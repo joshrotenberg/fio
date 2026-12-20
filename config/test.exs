@@ -41,6 +41,7 @@ config :fio,
     Fio.Owners,
     Fio.Tasks,
     Fio.Tasks.Report,
+    Fio.Policy,
     Fio.System,
     Fio.Test.Sample
   ],

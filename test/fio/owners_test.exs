@@ -40,14 +40,6 @@ defmodule Fio.OwnersTest do
     )
   end
 
-  defp wait_until(fun, tries \\ 100) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(50) && wait_until(fun, tries - 1)
-    end
-  end
-
   defp agent_running?(agent) do
     match?({:ok, _}, GenAgentServer.get_agent(agent, server: Runtime.server()))
   catch
@@ -160,6 +152,17 @@ defmodule Fio.OwnersTest do
 
     %{"job" => %{"id" => other}} = ask!(name, %{"idempotency_key" => key, "tags" => ["t"]})
     assert other != id
+  end
+
+  test "a reused ask key with a different prompt is refused" do
+    %{"name" => name} = create!()
+    key = uniq("key")
+    %{"job" => %{"id" => id}} = ask!(name, %{"idempotency_key" => key})
+
+    assert %{"error" => %{"code" => "conflict", "message" => message}} =
+             ask!(name, %{"idempotency_key" => key, "prompt" => "another"})
+
+    assert message =~ id
   end
 
   test "an agent of the same name that the owner did not start is never adopted" do

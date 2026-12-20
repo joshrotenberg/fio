@@ -6,6 +6,7 @@ defmodule Fio.Tasks.Meta do
   schema "tasks_meta" do
     field :task_id, :string
     field :started_by, :string
+    field :request_hash, :string
     field :inserted_at, :utc_datetime_usec
   end
 end

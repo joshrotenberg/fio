@@ -135,7 +135,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - A task that sets `needs_input` shows up in Attention without any other step.
 - `id` is `<node>/task/<task id>`, where the task id is gen\_agent\_server's (`task_<hex>`); every tool takes either. Each task keeps one named agent, `task-<hex>`, labelled `fio.kind` = `task` and `fio.parent` = its owner (or `leader`), so it can stop on `needs_input` and resume on `tasks_message`, also across a restart. `owner` is an owner's name, checked when the task starts; `started_by` is the caller (`admin`, `scoped` or a principal name: under the shared scoped token an owner's own session shows as `scoped`).
 - **Worker report.** fio adds a report key to the task's prompt. `tasks_update` (and its alias `task_update`, the name gen\_agent\_server's prompt gives the worker) needs that key from scoped and runner callers, so a worker holding the shared runner token reports on its own task and no other. Admins report without it. The key's hash is also the task's label `fio.report`, so a report that arrives before the start returns binds only to the task launched with that key.
-- `persona` is required until Policy chooses one at `task_start`. `provider` is that persona's backend at the start.
+- `persona` is optional: without one, Policy's `provider` rule chooses it at `task_start` (see Minimal Policy), and `policy_check` explains the choice. `provider` is that persona's backend at the start. A repeat of an idempotent start that already succeeded returns the first task without asking Policy again.
 - **MCP connection** (owners and workers). An owner's agent is connected to this node's MCP endpoint with the scoped token, a task's worker with the runner token. How a backend is given an MCP server is configuration (`config :fio, Fio.Agents, connect:`), not facility code. The shipped entries put the token in a 0600 file or in secret options, never in an option an admin reads back.
 
 ### Context
@@ -192,6 +192,21 @@ The one home for standing rules (Josh, 2026-12-18). No other facility, persona o
 
 - With one backend, provider rules fall back to the same provider in a fresh session.
 - Tools: `policy_list` (everything in force and where it came from), `policy_get`, `policy_set`, `policy_disable`, `policy_check` (what applies to a given hook and subject), `policy_brief` (the instructions a session in a scope would get).
+
+#### Minimal Policy (stage two, S1)
+
+What S1 builds, and what waits for the full Policy:
+
+- **Scopes and hooks.** Node and owner scopes only (task-kind waits). Hooks: `agent_start` and `task_start`; `session_rotate` is declared so a rule can name it, and acts once rotation exists. `job_settled` and `tool_call` wait.
+- **Rule ids** are `<node>/rule/<name>`. `policy_set` creates a rule or replaces it (its `revision` goes up). A rule outside the node scope is an override and needs a `source` that says who set it and why. `policy_list` marks overrides.
+- **Built-in rules**, created on first use with `source: built-in`, editable like any other:
+  - `instructions` (node, instruction, `agent_start`): the node's working rules, from `config :fio, Fio.Policy, instructions:`.
+  - `provider` (node, mechanical, `task_start`): effect `{ordinary: alternate, review: other_than_reviewed}`.
+- **Instructions at `agent_start`.** The brief is the repository's AGENTS.md (else CLAUDE.md) from the owner's first checkout that has one, read and never written (a regular file only, not a symlink, at most 64 KiB of UTF-8), as project facts, followed by the node rule and any owner override as working rules that win where they conflict. Facility code cannot set a session's system prompt without naming a backend option, so the brief opens the session's first prompt instead: a task's prompt, and an owner's first ask after its agent starts. Conflict detection between the repository file and node rules waits for the full Policy.
+- **Persona and provider at `task_start`.** A task started without a persona gets one from Policy: `config :fio, Fio.Policy, personas: %{"build" => [...], "review" => [...]}` lists the personas for each role, and the rule picks the one whose backend it wants among the usable backends: enabled here, and not failing `system_doctor`'s check (CLI installed and signed in; a backend with no check counts as usable). The decision names any backend it left out and why. `alternate` takes the backend the last ordinary task did not use; `other_than_reviewed` takes a backend other than the one that ran the task named by the `review_of:<task id>` tag. With one backend, both fall back to it, and the review runs in a fresh session (every task has its own agent). An explicit persona is kept, and the decision says so. Each decision is recorded with the task, and `policy_check` explains it.
+- **Owner overrides** of the provider rule use the same effect keys, with `persona:<name>` as a value to pin a persona. Rules are chosen per role: an owner rule that sets the role, else a node rule that sets it, else the node rule with the role's default.
+- **Decisions** are recorded before the task starts and tied to it once it exists. Starts are serialized so alternation reads the latest decision. A reused idempotency key with a different request is refused with `conflict`.
+- **Repeated asks.** An owner ask made with an idempotency key records that key, and a repeat returns the first ask and job without sending the prompt again, since a repeat that started a new session would carry a different brief.
 
 ### Session rotation
 

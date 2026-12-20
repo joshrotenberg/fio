@@ -70,6 +70,15 @@ defmodule Fio.MCPCase do
     end
   end
 
+  @doc "Waits up to five seconds for `fun` to return true."
+  def wait_until(fun, tries \\ 100) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> ExUnit.Assertions.flunk("condition never held")
+      true -> Process.sleep(50) && wait_until(fun, tries - 1)
+    end
+  end
+
   @doc "Calls a tool and returns the decoded JSON-RPC response body."
   def call_tool(name, args \\ %{}, opts \\ []) do
     conn = rpc("tools/call", %{"name" => name, "arguments" => args}, opts)

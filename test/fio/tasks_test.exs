@@ -7,14 +7,6 @@ defmodule Fio.TasksTest do
 
   defp uniq(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
-  defp wait_until(fun, tries \\ 100) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(50) && wait_until(fun, tries - 1)
-    end
-  end
-
   defp start!(args \\ %{}, opts \\ []) do
     %{"ok" => true, "task" => task} =
       payload!(
@@ -271,6 +263,19 @@ defmodule Fio.TasksTest do
 
     task = start!(%{"idempotency_key" => key}, access: :scoped)
     assert task["started_by"] == "scoped"
+  end
+
+  test "a worker on either connection shape reports by itself" do
+    for persona <- ~w(claude-builder codex-builder) do
+      task = start!(%{"prompt" => "fio-report:needs_input", "persona" => persona})
+
+      wait_until(fn ->
+        match?(
+          %{"task" => %{"state" => "needs_input"}},
+          payload!(call_tool("tasks_get", %{"task_id" => task["task_id"]}))
+        )
+      end)
+    end
   end
 
   test "named principals cannot use tasks yet" do

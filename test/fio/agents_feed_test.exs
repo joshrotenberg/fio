@@ -44,14 +44,6 @@ defmodule Fio.AgentsFeedTest do
     wait_until(fn -> Process.whereis(Feed) not in [nil, old] end)
   end
 
-  defp wait_until(fun, tries \\ 100) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(50) && wait_until(fun, tries - 1)
-    end
-  end
-
   test "a job's changes show in Activity as they happen" do
     name = start!(uniq("feed"))
 
