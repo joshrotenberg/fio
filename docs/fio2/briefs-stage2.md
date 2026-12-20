@@ -34,11 +34,18 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 **Done when.** From an ordinary session using fio's tools:
 
 - `owners_ask` on fio's own owner runs a small change as a task.
-- An owner-to-owner ask works: a second owner (kind `topic` is fine) asks for a change in fio, the leader relays it with `owners_ask`, and the task shows the leader as `started_by` and the second owner in its `asked_by` tag.
+- An owner-to-owner ask works: a second owner of kind `repo` (genagent/gen_agent_server) asks for a change in fio, the leader relays it with `owners_ask`, and the task shows the leader as `started_by` and the second owner in its `asked_by` tag.
 - Two ordinary tasks in a row land on different providers when both are available, and `policy_check` explains each choice.
 - The review task (tagged `review_of`) runs on the other provider, or on the same provider in a fresh session if only one is available, and `policy_check` explains why.
 - `owners_rotate` hands over with a note, and the next `owners_ask` continues from it.
 - After a restart, the owner resumes.
-- A task's worker sets `needs_input` itself, `tasks_list` shows it, and `tasks_message` resumes the same agent.
+- A task's worker sets `needs_input` itself, `tasks_list` shows it, and `tasks_message` resumes the same agent, also when fio restarted in between.
+
+**Gaps the owner settles in the slice, not in this brief.** Each is known; the slice that meets it either closes it (a gen_agent_server change through the C owner, or a design.md change) or records it as deferred with the reason in its pull request:
+
+- **Labels on task jobs.** design.md wants `fio.kind` and `fio.parent` on every job, but v0.7.1 `task_start` takes no labels and submits the first job at once. Close this upstream before the Tasks slice merges.
+- **Reporting tool name.** The worker must reach `task_update` (see Tasks). An issue alone does not pass the done-when check.
+- **Worker scope.** Upstream `task_update` lets any runner-reachable worker report on any reachable task. Limit a worker to its own task, upstream or in fio.
+- **Caller identity.** Under one shared token, fio cannot tell owners apart when they call its tools. Until the principal question is settled (Owners slice), a task's `owner` field and the `asked_by` tag carry who asked; `started_by` for a task an owner starts from its own session may only say `scoped`, and the pull request says so.
 
 **Report back.** Each gap in gen_agent_server, as an issue there. Each place this brief or the design was wrong. Each finding against the context repository's hierarchy design.

@@ -192,7 +192,7 @@ The one home for standing rules (Josh, 2026-12-18). No other facility, persona o
 Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-18). It is the same handover as the leader flip: the session is disposable, the context is not.
 
 1. A trigger fires: a Policy rule at `session_rotate` (context use, tokens, age or turns over a threshold), the agent asking for it, or a person or the leader calling it.
-2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps.
+2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps. (Until Context exists, stage two item 1 uses a small interim store in the same scope, moved into Context when it lands.)
 3. fio starts a fresh session for the same named agent, with the Policy brief, the Context brief and that note.
 4. The old session ends. Running jobs finish under it or are marked lost, as for a restart.
 
