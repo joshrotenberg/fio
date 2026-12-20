@@ -18,6 +18,7 @@
 | B3: `system_doctor`, provider login on the smoke page | `fio2/b-doctor` | #184, merged |
 | B4: job changes in Activity, restart and lost jobs | `fio2/b-activity` | #191, merged |
 | Done-check | `fio2/b-done-check` | passed 2026-12-18, see below |
+| S1.1: Owners facility | `feat/owners-facility` | #222, in review |
 
 ## Decisions
 
@@ -51,6 +52,8 @@
 | 2026-12-18 | Job kind and parent come from the job's labels (a snapshot at submit), shown only where `job_labels_visible?` allows; run agents' kind and parent are fixed at the run; fio writes no `agents_meta` rows for runs | gen_agent_server job labels (203) |
 | 2026-12-18 | `Fio.Agents.RequestsPruner` deletes stored idempotency keys older than `requests: [ttl_ms:]` (24 h from the start they name, as the table has no settle time) every `prune_every_ms` (1 h); claims in flight follow the stale-claim rule | Leader's choice after the C swaps |
 | 2026-12-18 | Runner job visibility follows gen_agent_server (`:reachable`): the shared scoped token keeps every job it started, even after the agent closes to runners; jobs of earlier launches of a recreated agent are hidden | Replaces fio's own filter, which kept only ephemeral runs |
+| 2026-12-20 | Per-owner scoped principal deferred (design.md, Owners): all owners share the scoped token; caller identity comes from the leader's call via `asked_by` tags | No per-agent secret path in gen_agent_server to hand a token to an owner's agent |
+| 2026-12-20 | An owner's agent is `owner-<name>`, started through `Fio.Agents` on the first `owners_ask`; asks are recorded in `owners_asks` with tags and caller | Owners stays thin over Agents; gen_agent_server resumes the agent after a restart |
 | 2026-12-18 | Tests run agents on `Fio.Test.FakeAgentBackend`, registered as both `claude` and `codex` in test config | Personas load unchanged; no provider is reachable |
 
 ## Workarounds for package C
