@@ -49,3 +49,34 @@ The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still 
 - **Caller identity.** Under one shared token, fio cannot tell owners apart when they call its tools. Until the principal question is settled (Owners slice), a task's `owner` field and the `asked_by` tag carry who asked; `started_by` for a task an owner starts from its own session may only say `scoped`, and the pull request says so.
 
 **Report back.** Each gap in gen_agent_server, as an issue there. Each place this brief or the design was wrong. Each finding against the context repository's hierarchy design.
+
+## Brief S2: Context
+
+**Goal.** Owners and tasks share what they know instead of being re-told (stage two, item 2). A session is disposable; what it learned is not. With S1 this completes M2.
+
+**Storage** (pending Josh's choice; this brief assumes the split):
+
+- fio's database holds every entry. That is the live store, written often and fast: notes, findings, handover notes, task-scope entries.
+- Durable entries (`decision`, `plan`, `fact` at node or owner scope) are also written as Markdown files to a configured context repository, in the format of joshrotenberg/context `standards/context-repo` (front matter `title`, `status`, `updated`, `scope`). A decision starts as `proposed`; only Josh adopts. fio commits to a local clone and pushes; it never edits a binding-tier file.
+- The context repository is optional. Without one configured, Context works from the database alone, and `context_*` results say which entries are mirrored.
+- Shared files are the interface: fio and taccuino read the same Markdown, and neither depends on the other.
+
+**Build**, one slice per pull request, in order:
+
+1. **Context facility.** Record and tools exactly as in design.md (Context): `context_put`, `context_get`, `context_list`, `context_search`, `context_brief`, `context_changes`. Scopes node, owner and task, with the access rules in design.md (Agents): an owner reads and writes its own scope and reads node scope; a task reads what it was given and writes task scope. `context_changes` follows the snapshot-then-cursor convention. Search is plain text over the database to start.
+2. **Briefs.** `context_brief(scope, id)` is computed, never stored: node entries, then the owner's, then the task's, newest first within a size cap, with the cut announced. A task started by an owner gets the owner's brief at `agent_start` next to the Policy brief, without the owner restating it.
+3. **Rotation on Context.** Handover notes move from the interim `handovers` store into Context (kind `note`, owner or agent scope, tagged with the epoch). Migrate existing rows; `owners_get` keeps showing the latest note. design.md Session rotation drops the interim wording.
+4. **Mirror to the context repository.** Configuration names the clone path and remote. Durable entries are written as files with the right front matter and section index row, committed with a conventional message, pushed on a short timer with pull-rebase first. A push failure retries and shows in Activity; it never blocks `context_put`. A file changed in the repository by someone else updates the database entry on the next pull (the repository wins for mirrored entries).
+
+**Read first.** design.md (Context, Session rotation, Agents access table, Conventions). joshrotenberg/context: `standards/context-repo/README.md`, `designs/context-tool/plan.md` (fio handoff and decision 8), `designs/agent-hierarchy/README.md`. Your notes in `docs/fio2/owners/agents.md` and `docs/fio2/owners/fio.md`.
+
+**Do not.** Build Suggestions or Attention (item 3). Depend on taccuino or call it. Write `standards/` or adopt a decision. Build cross-node context. Add an embedding index.
+
+**Done when.** From an ordinary session using fio's tools:
+
+- fio's owner records a decision with `context_put`; a task it starts receives it in its brief without being told, and the task's finding lands in task scope.
+- `owners_rotate` writes its note to Context, and the next ask continues from it; old `handovers` rows were migrated.
+- With a context repository configured, the decision appears there as a `proposed` file with valid front matter and index row; an edit made in the repository shows in `context_get` after the next pull. Without one, the same steps pass from the database alone.
+- After a restart, briefs and cursors carry on.
+
+**Report back.** Gaps in gen_agent_server, as issues there. Places where this brief or design.md was wrong. Findings against the context repository's layout standard or the hierarchy design, as small issues or PRs there.
