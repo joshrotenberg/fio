@@ -818,7 +818,8 @@ defmodule Fio.Policy do
 
   # The path with every symlink resolved, component by component. ".." is
   # taken after the links before it are resolved, as the kernel does.
-  defp real_path(path), do: resolve(Path.split(path), "/", 0)
+  @doc false
+  def real_path(path), do: resolve(Path.split(Path.absname(path)), "/", 0)
 
   defp resolve(_parts, _at, hops) when hops > 40, do: :error
   defp resolve([], at, _hops), do: {:ok, at}

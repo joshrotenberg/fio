@@ -305,7 +305,9 @@ defmodule Fio.Tasks do
     end
   end
 
-  defp worktree(repo, path, subject) do
+  @doc false
+  # Makes or reuses the worktree of `repo` at `path`. Public for tests.
+  def worktree(repo, path, subject) do
     workspace = %{path: path, subject: subject}
 
     case File.lstat(path) do
@@ -338,12 +340,33 @@ defmodule Fio.Tasks do
     end
   end
 
+  # A path counts as this repository's worktree only if git lists it as
+  # one, it is its own top level (not a subdirectory, and not a broken .git
+  # that falls back to an ancestor), and it shares the repository's common
+  # git dir. The checkout may itself be a linked worktree, whose .git is a
+  # file, so the common dir is asked of git rather than assumed.
   defp same_repo?(path, repo) do
-    with {:ok, common} <- git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-         {:ok, real} <- Fio.Policy.working_copy(repo) do
-      Path.expand(String.trim(common)) == Path.join(real, ".git")
+    real = real(path)
+
+    with {:ok, top} <- git(path, ["rev-parse", "--path-format=absolute", "--show-toplevel"]),
+         {:ok, common} <- git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, repo_common} <-
+           git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         {:ok, list} <- git(repo, ["worktree", "list", "--porcelain"]) do
+      listed = for "worktree " <> p <- String.split(list, "\n"), do: real(p)
+
+      real(String.trim(top)) == real and
+        real(String.trim(common)) == real(String.trim(repo_common)) and
+        real in listed
     else
       _ -> false
+    end
+  end
+
+  defp real(path) do
+    case Fio.Policy.real_path(path) do
+      {:ok, real} -> real
+      _ -> path
     end
   end
 

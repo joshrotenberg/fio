@@ -239,6 +239,34 @@ defmodule Fio.TasksTest do
     assert status == ""
   end
 
+  test "a worktree is reused only when git lists it, also for a linked-worktree checkout" do
+    base = Path.join(System.tmp_dir!(), uniq("reuse"))
+    main = Path.join(base, "main")
+    File.mkdir_p!(main)
+    git!(main, ~w(init -q -b main))
+    git!(main, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    # The owner's checkout is itself a linked worktree, as fio-owner is.
+    checkout = Path.join(base, "checkout")
+    git!(main, ["worktree", "add", "-q", "--detach", checkout, "HEAD"])
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    path = Path.join([base, "tasks", "one"])
+    assert {:ok, %{path: ^path}} = Fio.Tasks.worktree(checkout, path, "s")
+    # A replay reuses it.
+    assert {:ok, %{path: ^path}} = Fio.Tasks.worktree(checkout, path, "s")
+
+    # A plain directory inside a checkout is not a worktree of it.
+    sub = Path.join(checkout, "sub")
+    File.mkdir_p!(sub)
+    assert {:error, :unavailable, _} = Fio.Tasks.worktree(checkout, sub, "s")
+
+    # Nor is a directory whose .git is broken, inside the repository.
+    broken = Path.join(main, "broken")
+    File.mkdir_p!(broken)
+    File.write!(Path.join(broken, ".git"), "nonsense")
+    assert {:error, :unavailable, _} = Fio.Tasks.worktree(main, broken, "s")
+  end
+
   test "a worker reports needs_input on its own task only, and a message resumes it" do
     # The worker reports by itself, through its own launch connection.
     task = start!(%{"prompt" => "fio-report:needs_input"})
