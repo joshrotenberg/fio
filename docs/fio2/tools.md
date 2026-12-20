@@ -30,6 +30,12 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_run`](#agents_run) | admin, scoped | Run a one-off task: a throwaway agent from a persona gets the prompt and is disposed of when it finishes. Waits up to wait_seconds (default 120, at most 600), then returns the job; follow it with job_wait. The agent is recorded as kind task. Scoped callers must name a persona and may not override sensitive options. |
 | [`agents_submit`](#agents_submit) | admin, scoped | Send a prompt to a named agent. Waits up to wait_seconds (default 0, at most 600) and returns the job, finished or not; follow it with job_wait. |
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
+| [`context_brief`](#context_brief) | admin, scoped, runner | The pack an agent is handed when it starts work in a scope: node entries, then the owner's, then the task's, newest first within a size cap; a cut is announced. |
+| [`context_changes`](#context_changes) | admin, scoped, runner | Without cursor: the entries the caller may read and a cursor. With it: the changes after it, in order, each once. A cursor older than retention is resync_required. |
+| [`context_get`](#context_get) | admin, scoped, runner | One entry by id, if the caller may read its scope. |
+| [`context_list`](#context_list) | admin, scoped, runner | Entries the caller may read, newest first, by scope and kind. |
+| [`context_put`](#context_put) | admin, scoped, runner | Write an entry: without id a new one, with id a new revision of it (checked against revision when given). Owners write their own scope, tasks theirs, admins any. Text is at most 16 KiB. |
+| [`context_search`](#context_search) | admin, scoped, runner | Entries the caller may read whose text contains query (plain text), newest first. |
 | [`nodes_self`](#nodes_self) | admin, scoped, runner | This node: its name (the first segment of every record id here), fio version, the facilities it serves, and the access level of the token you called with. |
 | [`owners_ask`](#owners_ask) | admin | Send a prompt to an owner and get its job back. The owner's agent starts on first use. tags are recorded with the ask, such as asked_by:<owner id> when relaying an ask from another owner. |
 | [`owners_create`](#owners_create) | admin | Register an owner: a long-running agent for one subject (a repository, a set of repositories or a topic). Its agent starts on the first owners_ask. |
@@ -4779,6 +4785,634 @@ Output:
     "ok",
     "text",
     "layers"
+  ],
+  "type": "object"
+}
+```
+
+## Facility `context`
+
+Shared context: plans, decisions, findings, notes and facts by scope.
+
+Error codes: `not_found`, `conflict`, `resync_required`, `unavailable`, `invalid_input`, `forbidden`, `internal`
+
+### context_put
+
+Write an entry: without id a new one, with id a new revision of it (checked against revision when given). Owners write their own scope, tasks theirs, admins any. Text is at most 16 KiB.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.put/2`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "plan",
+        "decision",
+        "finding",
+        "note",
+        "fact"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "scope": {
+      "enum": [
+        "node",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "scope_id": {
+      "description": "Owner name or task id. Owners and tasks default to their own.",
+      "type": "string"
+    },
+    "text": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "entry": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "plan",
+            "decision",
+            "finding",
+            "note",
+            "fact"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "scope": {
+          "enum": [
+            "node",
+            "owner",
+            "task"
+          ],
+          "type": "string"
+        },
+        "scope_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "scope_id",
+        "kind",
+        "text",
+        "author",
+        "revision",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### context_get
+
+One entry by id, if the caller may read its scope.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.get/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "entry": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "plan",
+            "decision",
+            "finding",
+            "note",
+            "fact"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "scope": {
+          "enum": [
+            "node",
+            "owner",
+            "task"
+          ],
+          "type": "string"
+        },
+        "scope_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "scope_id",
+        "kind",
+        "text",
+        "author",
+        "revision",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### context_list
+
+Entries the caller may read, newest first, by scope and kind.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.list/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "kind": {
+      "enum": [
+        "plan",
+        "decision",
+        "finding",
+        "note",
+        "fact"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "scope": {
+      "enum": [
+        "node",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "scope_id": {
+      "description": "Owner name or task id. Owners and tasks default to their own.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "entries": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "plan",
+              "decision",
+              "finding",
+              "note",
+              "fact"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "node",
+              "owner",
+              "task"
+            ],
+            "type": "string"
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "scope_id",
+          "kind",
+          "text",
+          "author",
+          "revision",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### context_search
+
+Entries the caller may read whose text contains query (plain text), newest first.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.search/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "kind": {
+      "enum": [
+        "plan",
+        "decision",
+        "finding",
+        "note",
+        "fact"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "query": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "node",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "scope_id": {
+      "description": "Owner name or task id. Owners and tasks default to their own.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "entries": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "plan",
+              "decision",
+              "finding",
+              "note",
+              "fact"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "node",
+              "owner",
+              "task"
+            ],
+            "type": "string"
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "scope_id",
+          "kind",
+          "text",
+          "author",
+          "revision",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### context_brief
+
+The pack an agent is handed when it starts work in a scope: node entries, then the owner's, then the task's, newest first within a size cap; a cut is announced.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.brief/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "scope": {
+      "enum": [
+        "node",
+        "owner",
+        "task"
+      ],
+      "type": "string"
+    },
+    "scope_id": {
+      "description": "Owner name or task id. Owners and tasks default to their own.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "cut": {
+      "type": "integer"
+    },
+    "entries": {
+      "type": "integer"
+    },
+    "ok": {
+      "const": true
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "type": "object"
+}
+```
+
+### context_changes
+
+Without cursor: the entries the caller may read and a cursor. With it: the changes after it, in order, each once. A cursor older than retention is resync_required.
+
+- Access: admin, scoped, runner
+- Calls: `Fio.Context.changes/2`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "changes": {
+      "type": "array"
+    },
+    "cursor": {
+      "type": "string"
+    },
+    "ok": {
+      "const": true
+    },
+    "snapshot": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "plan",
+              "decision",
+              "finding",
+              "note",
+              "fact"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "node",
+              "owner",
+              "task"
+            ],
+            "type": "string"
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "scope_id",
+          "kind",
+          "text",
+          "author",
+          "revision",
+          "at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok"
   ],
   "type": "object"
 }

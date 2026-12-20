@@ -61,6 +61,12 @@ defmodule Fio.MCPCase do
         {"authorization", "Bearer " <> token(Keyword.get(opts, :access, :admin))}
       ])
 
+    headers =
+      case opts[:context_key] do
+        nil -> headers
+        key -> headers ++ [{"x-fio-context-key", key}]
+      end
+
     body = %{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params}
 
     # Set req_headers directly: Plug refuses put_req_header("host", ...), and

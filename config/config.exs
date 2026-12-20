@@ -19,6 +19,7 @@ config :fio,
     Fio.Tasks,
     Fio.Tasks.Report,
     Fio.Policy,
+    Fio.Context,
     Fio.System
   ],
   generators: [timestamp_type: :utc_datetime]
@@ -34,6 +35,22 @@ config :fio,
 # ready_for_review. See Fio.Tasks.
 config :fio, Fio.Tasks, commit_for: ["codex-builder"]
 
+# The fio tools a Codex session may call, and the overrides that expose
+# only them and let them run unasked: an unattended turn cannot answer an
+# approval prompt. enabled_tools is the boundary, so no approval setting in
+# a user's config.toml can reach a tool that is not listed.
+codex_worker_tools = ~w(tasks_update task_update context_put context_get context_brief)
+
+codex_owner_tools =
+  ~w(nodes_self owners_get owners_rotate tasks_start tasks_get tasks_list tasks_message
+     tasks_stop tasks_close agents_job_get agents_job_wait policy_brief policy_check
+     context_put context_get context_list context_search context_brief)
+
+codex_tools = fn tools ->
+  [~s(mcp_servers.fio.enabled_tools=#{JSON.encode!(tools)})] ++
+    Enum.map(tools, &~s(mcp_servers.fio.tools.#{&1}.approval_mode="approve"))
+end
+
 config :fio, Fio.Agents,
   base: %{"backend" => "claude"},
   max_concurrent: 4,
@@ -47,6 +64,7 @@ config :fio, Fio.Agents,
   # an admin reads back.
   connect: %{
     "claude" => %{
+      # {mcp_config} also carries the session's context key, when it has one.
       "options" => %{"mcp_config" => "{mcp_config}"},
       # Unattended turns cannot answer a permission prompt: allow fio's tools.
       "append" => %{"allowed_tools" => ["mcp__fio"]}
@@ -59,19 +77,23 @@ config :fio, Fio.Agents,
           ~s(mcp_servers.fio.bearer_token_env_var="FIO_MCP_TOKEN")
         ]
       },
+      # The session's context key, sent as a header from a secret env var.
+      "context" => %{
+        "options" => %{"env" => %{"FIO_CONTEXT_KEY" => "{context_key}"}},
+        "append" => %{
+          "config_overrides" => [
+            ~s(mcp_servers.fio.env_http_headers={"x-fio-context-key"="FIO_CONTEXT_KEY"})
+          ]
+        }
+      },
+      # An owner sees only the tools it works with, and they run unasked
+      # (fio issue 238). Nothing else is exposed, whatever config.toml says.
+      "scoped" => %{"append" => %{"config_overrides" => codex_tools.(codex_owner_tools)}},
       # A task's worker sees only its report tool and the alias, and they
       # run unasked (an unattended turn cannot answer an approval prompt).
       # enabled_tools is the boundary: no approval setting in a user's
       # config.toml can reach a tool that is not listed.
-      "runner" => %{
-        "append" => %{
-          "config_overrides" => [
-            ~s(mcp_servers.fio.enabled_tools=["tasks_update","task_update"]),
-            ~s(mcp_servers.fio.tools.tasks_update.approval_mode="approve"),
-            ~s(mcp_servers.fio.tools.task_update.approval_mode="approve")
-          ]
-        }
-      }
+      "runner" => %{"append" => %{"config_overrides" => codex_tools.(codex_worker_tools)}}
     }
   },
   personas: %{

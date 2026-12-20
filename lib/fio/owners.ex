@@ -36,6 +36,7 @@ defmodule Fio.Owners do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Fio.Context.Keys
   alias Fio.Handovers.Handover
   alias Fio.Owners.{Ask, Owner}
   alias Fio.Repo
@@ -487,9 +488,21 @@ defmodule Fio.Owners do
     end
   end
 
+  # The fresh session gets a new context key; the old one stops working.
   defp reset_session(owner, _caller) do
+    key = Keys.issue("owner", owner.name)
+
+    update =
+      case Fio.Agents.connection_options(owner.persona, :scoped, key) do
+        {:ok, options} ->
+          %{"options" => options, "replace_options" => true}
+
+        _ ->
+          %{}
+      end
+
     case Fio.Agents.agent_update(
-           %{"agent" => owner.agent, "reset_session" => true},
+           Map.merge(update, %{"agent" => owner.agent, "reset_session" => true}),
            @admin_caller
          ) do
       {:ok, _} -> Fio.Handovers.applied("owner", owner.name)
@@ -770,7 +783,9 @@ defmodule Fio.Owners do
           "parent" => "leader"
         }
 
-        with {:ok, options} <- Fio.Agents.connection_options(owner.persona, :scoped),
+        key = Keys.issue("owner", owner.name)
+
+        with {:ok, options} <- Fio.Agents.connection_options(owner.persona, :scoped, key),
              {:ok, _} <- Fio.Agents.agent_start(Map.put(start, "options", options), caller) do
           {:ok, :started}
         end
@@ -831,7 +846,9 @@ defmodule Fio.Owners do
 
   defp set_persona(owner, persona, caller) do
     # The connection is rebuilt for the new persona, whose backend may differ.
-    with {:ok, options} <- Fio.Agents.connection_options(persona, :scoped) do
+    key = Keys.issue("owner", owner.name)
+
+    with {:ok, options} <- Fio.Agents.connection_options(persona, :scoped, key) do
       update = %{
         "agent" => owner.agent,
         "persona" => persona,

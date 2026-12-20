@@ -35,6 +35,7 @@ defmodule Fio.Tasks do
     errors: [:not_found, :conflict, :closed, :invalid_options, :unavailable]
 
   alias Fio.Agents.Runtime
+  alias Fio.Context.Keys
   alias Fio.Repo
   alias Fio.Tasks.Commit
   alias Fio.Tasks.Git
@@ -203,11 +204,15 @@ defmodule Fio.Tasks do
     tags = args["tags"] || []
     hook = %{"persona" => args["persona"], "owner" => owner, "tags" => tags}
 
-    with {:ok, decision} <- Fio.Policy.decide_task(hook),
+    with :ok <- no_owner_key(args["prompt"]),
+         {:ok, decision} <- Fio.Policy.decide_task(hook),
          persona = decision["persona"],
-         {:ok, options} <- Fio.Agents.connection_options(persona, :runner),
-         {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner}) do
-      pending = pending(key, request, caller)
+         {:ok, %{"text" => brief}} <- Fio.Policy.brief(%{"owner" => owner}),
+         pending = pending(key, request, caller),
+         # The task's own context key, bound to this start until the task
+         # id is known (Fio.Context.Keys resolves either).
+         context_key = Keys.issue("task", "start:" <> pending),
+         {:ok, options} <- Fio.Agents.connection_options(persona, :runner, context_key) do
       # Recorded before the start, so a task never exists without it.
       :ok = Fio.Policy.record(pending, decision)
 
@@ -274,6 +279,14 @@ defmodule Fio.Tasks do
       error ->
         error(error)
     end
+  end
+
+  # An owner hands a task only the task's own key, which fio issues.
+  defp no_owner_key(prompt) do
+    if Keys.owner_key_in?(prompt),
+      do:
+        {:error, :invalid_input, "the prompt carries an owner's context key; a task gets its own"},
+      else: :ok
   end
 
   # A task for an owner with a checkout runs in its own worktree of the

@@ -660,14 +660,20 @@ defmodule Fio.TasksTest do
     end
   end
 
-  test "the connection file is readable by the node user only" do
-    task = start!()
-    {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
-    path = agent["options"]["mcp_config"]
-    File.chmod!(path, 0o644)
-    _ = start!()
-    assert %File.Stat{mode: mode} = File.stat!(path)
-    assert Bitwise.band(mode, 0o777) == 0o600
+  test "each task's connection file is its own, readable by the node user only" do
+    files =
+      for _ <- 1..2 do
+        task = start!()
+        {:ok, agent} = GenAgentServer.get_agent(task["agent"], server: Runtime.server())
+        path = agent["options"]["mcp_config"]
+        assert %File.Stat{mode: mode} = File.stat!(path)
+        assert Bitwise.band(mode, 0o777) == 0o600
+        server = JSON.decode!(File.read!(path))["mcpServers"]["fio"]
+        assert "fck_" <> _ = server["headers"]["x-fio-context-key"]
+        path
+      end
+
+    assert Enum.uniq(files) == files
   end
 
   test "unknown tasks are not_found" do

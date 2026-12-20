@@ -18,10 +18,17 @@ defmodule Fio.Agents.Connection do
       such as tool permissions.
     * `"scoped"` and `"runner"` - optional maps with their own `"append"`,
       applied only at that access level, such as the worker's tool limits.
+    * `"context"` - optional `"options"` and `"append"` applied only when
+      the session has a context key (`Fio.Context.Keys`), with `{context_key}`
+      filled in. The key, like the token, goes only into a 0600 file or
+      `env`. When a session has a key, `{mcp_config}` is a file of its own
+      that also sends the key as the `x-fio-context-key` header.
 
   A backend without an entry gets no connection; `options/3` says so with
   `:not_configured`, and the caller decides whether that is an error.
   """
+
+  alias Fio.Context.Keys
 
   @server_name "fio"
 
@@ -30,9 +37,10 @@ defmodule Fio.Agents.Connection do
   persona's own options (for `append`) and the access `level` (`:scoped` or
   `:runner`).
   """
-  @spec options(String.t() | nil, map(), :scoped | :runner) ::
+  @spec options(String.t() | nil, map(), :scoped | :runner, String.t() | nil) ::
           {:ok, map()} | {:error, :not_configured}
-  def options(backend, persona_options, level) when level in [:scoped, :runner] do
+  def options(backend, persona_options, level, context_key \\ nil)
+      when level in [:scoped, :runner] do
     case connect()[backend] do
       nil ->
         {:error, :not_configured}
@@ -41,17 +49,24 @@ defmodule Fio.Agents.Connection do
         values = %{
           "{url}" => url(),
           "{token}" => token(level),
-          "{mcp_config}" => mcp_config!(level)
+          "{mcp_config}" => mcp_config!(level, context_key),
+          "{context_key}" => context_key || ""
         }
 
-        set = fill(entry["options"] || %{}, values)
+        context = if context_key, do: entry["context"] || %{}, else: %{}
+
+        set =
+          deep_merge(
+            fill(entry["options"] || %{}, values),
+            fill(context["options"] || %{}, values)
+          )
 
         extras =
-          Map.merge(
-            entry["append"] || %{},
-            get_in(entry, [Atom.to_string(level), "append"]) || %{},
-            fn _key, common, own -> List.wrap(common) ++ List.wrap(own) end
-          )
+          concat_lists([
+            entry["append"],
+            get_in(entry, [Atom.to_string(level), "append"]),
+            context["append"]
+          ])
 
         appended =
           Map.new(extras, fn {key, extra} ->
@@ -83,12 +98,24 @@ defmodule Fio.Agents.Connection do
 
   defp token(level), do: Map.fetch!(Fio.MCP.state().tokens, level)
 
-  # One file per access level, rewritten when its content would change.
-  defp mcp_config!(level) do
+  # One file per access level, or per context key, rewritten when its
+  # content would change.
+  defp mcp_config!(level, context_key) do
     dir = Path.join(Fio.Node.data_dir(), "mcp")
     File.mkdir_p!(dir)
     File.chmod!(dir, 0o700)
-    path = Path.join(dir, "#{level}.json")
+
+    {name, headers} =
+      case context_key do
+        nil ->
+          {"#{level}.json", %{}}
+
+        key ->
+          id = Keys.hash(key) |> binary_part(0, 16)
+          {"#{level}-#{id}.json", %{"x-fio-context-key" => key}}
+      end
+
+    path = Path.join(dir, name)
 
     content =
       JSON.encode!(%{
@@ -96,7 +123,7 @@ defmodule Fio.Agents.Connection do
           @server_name => %{
             "type" => "http",
             "url" => url(),
-            "headers" => %{"Authorization" => "Bearer " <> token(level)}
+            "headers" => Map.put(headers, "Authorization", "Bearer " <> token(level))
           }
         }
       })
@@ -117,6 +144,17 @@ defmodule Fio.Agents.Connection do
     File.write!(tmp, content)
     File.rename!(tmp, path)
   end
+
+  # List options merged by key, values concatenated in order.
+  defp concat_lists(maps) do
+    Enum.reduce(maps, %{}, fn more, acc ->
+      Map.merge(acc, more || %{}, fn _key, a, b -> List.wrap(a) ++ List.wrap(b) end)
+    end)
+  end
+
+  defp deep_merge(a, b),
+    do:
+      Map.merge(a, b, fn _k, x, y -> if is_map(x) and is_map(y), do: deep_merge(x, y), else: y end)
 
   defp fill(value, values) when is_binary(value),
     do: Enum.reduce(values, value, fn {k, v}, acc -> String.replace(acc, k, v) end)

@@ -37,6 +37,13 @@ defmodule Fio.MCP.Gate do
     end
   end
 
+  # A session's context key (see Fio.Context), hashed at once so nothing past
+  # the gate holds the key itself. One well-formed value, or none.
+  defp context_key_hash([key]) when byte_size(key) in 16..128,
+    do: :crypto.hash(:sha256, key) |> Base.encode16(case: :lower)
+
+  defp context_key_hash(_), do: nil
+
   defp host_ok?(conn, state) do
     with {:ok, conn} <- authority(conn),
          :ok <- check_host(get_req_header(conn, "host"), state.allowed_hosts) do
@@ -55,7 +62,11 @@ defmodule Fio.MCP.Gate do
          {:ok, access, principal} <-
            authenticate(get_req_header(conn, "authorization"), state.tokens) do
       conn
-      |> assign(:mcp_auth, %{access: access, principal: principal})
+      |> assign(:mcp_auth, %{
+        access: access,
+        principal: principal,
+        context_key_hash: context_key_hash(get_req_header(conn, "x-fio-context-key"))
+      })
       |> SnodoPlug.call(state.snodo)
     else
       :forbidden ->
