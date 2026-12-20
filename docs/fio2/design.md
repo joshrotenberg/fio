@@ -16,7 +16,7 @@ All three are agent sessions. The rules are defaults, not walls.
 | --- | --- | --- | --- | --- | --- |
 | Leader | One per node | Long running | The node itself: the main interface and the root of the system | Owners and tasks, on this node or a peer | A named agent, admin access |
 | Owner | Many | Long running | One subject: a repository, a set of repositories, or a topic such as cars or music | Tasks | A named agent with a persona, access scoped to its subject |
-| Task | Many | One job, then gone | One thing: do it, research it, review it, report back | Usually nobody | `run`, a throwaway agent, runner access |
+| Task | Many | One job, then gone | One thing: do it, research it, review it, report back | Usually nobody | A task (`task_start`): one agent per task, kept until the task closes so it can stop for input and resume; runner access. Quick one-shot work may still use `run` |
 
 - The leader can do work itself, hand it to an owner, or start a task.
 - An owner can do work itself or start a task.
@@ -128,7 +128,7 @@ The core. Everything else is useless without it, and it is nearly all there alre
 
 ### Tasks
 
-- Record: Task `{id, title, state, started_by, owner?, persona, provider, job, last_report, question?, options?, outputs, tags, priority, at}`. This is gen\_agent\_server’s task record plus `started_by`, `owner`, `provider` (the persona’s backend when the task started, kept because a persona can change later; shown as data, never branched on) and `at` (when it last changed).
+- Record: Task `{id, title, state, started_by, owner?, persona, provider, job, last_report, question?, options?, outputs, tags, priority, at}`. This is gen\_agent\_server’s task record plus `started_by`, `owner`, `provider` (the persona’s backend when the task started, kept because a persona can change later; shown as data; facility code never branches on it, and only Policy's provider rule reads it) and `at` (when it last changed).
 - Tools: `tasks_start`, `tasks_get`, `tasks_list`, `tasks_update` (the worker’s own report), `tasks_message`, `tasks_stop`, `tasks_close`, `tasks_changes`.
 - A task that sets `needs_input` shows up in Attention without any other step.
 
@@ -192,8 +192,8 @@ The one home for standing rules (Josh, 2026-12-18). No other facility, persona o
 Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-18). It is the same handover as the leader flip: the session is disposable, the context is not.
 
 1. A trigger fires: a Policy rule at `session_rotate` (context use, tokens, age or turns over a threshold), the agent asking for it, or a person or the leader calling it.
-2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps.
-3. fio starts a fresh session for the same named agent, with the Policy brief, the Context brief and that note.
+2. The outgoing session writes a handover note to Context in its scope: what is in flight, open questions, next steps. (Until Context exists, stage two item 1 uses a small interim store in the same scope, moved into Context when it lands.)
+3. fio starts a fresh session for the same named agent, with the Policy brief, the Context brief (once Context lands) and that note.
 4. The old session ends. Running jobs finish under it or are marked lost, as for a restart.
 
 Tool: `agents_rotate` (or `owners_rotate` once Owners exists). Rotation is recorded in Activity.

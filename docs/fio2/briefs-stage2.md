@@ -1,0 +1,51 @@
+# fio 2: session briefs for stage two
+
+Stage two is built through fio. Each brief below is one owner-sized job: an owner session runs it, uses fio's own `agents_` tools for tasks where it can, and every pull request is reviewed by the other provider before the leader merges it.
+
+The shared rules in [briefs.md](briefs.md#shared-rules-for-every-session) still apply, with these changes and additions:
+
+- **Gates.** `mix quality`, `mix quality.types` and `scripts/release-smoke` (AGENTS.md, Gates). CI runs the same commands.
+- **Review.** When a pull request is ready, the owner tells the leader. The leader has the Mac review track run secondo on it (the other provider reviews in a fresh session with no shared context; when only one provider is available, a fresh session on the same provider reviews and the Review section says so), and the owner addresses the findings. The pull request records the review in a Review section, then the leader merges.
+- **Tool surface.** Every pull request that adds or changes a tool regenerates `docs/fio2/tools.md` and has a "Tool surface" section. Josh reviews the tool surface regularly.
+- **Design first.** Records and tools come from `design.md`. Where this brief and the design disagree, the design wins: stop and report it.
+- **Standing requirements** (design.md): one leader across projects, an owner per project with owner-to-owner asks, one rule set by default, and suggestions (open). A package may leave a requirement unbuilt, but must not make it harder to build.
+- **Hierarchy design.** Read `designs/agent-hierarchy/README.md` in joshrotenberg/context. Note in the pull request where this package matches it, diverges from it, or could prove a piece of it. File findings back as small issues or PRs in the context repository.
+
+## Brief S1: Owners, Tasks, minimal Policy, session rotation
+
+**Goal.** fio has owners and tasks as facilities, so it can give its own repository an owner and steward itself (M2). Owners are long-running and must rotate. Tasks follow the provider rules from the start.
+
+**Build**, as one slice per pull request, in this order:
+
+1. **Owners facility.** Record and tools exactly as in design.md (Owners): `owners_create`, `owners_get`, `owners_list`, `owners_update`, `owners_pause`, `owners_resume`, `owners_retire`, `owners_ask`. An owner is a named gen_agent_server agent with kind `owner` and labels. It starts on first `owners_ask` and resumes after a restart. Kinds are `repo | project | topic`. Nothing assumes one owner per repository, or one repository per owner. Settle the open principal question (a scoped principal per owner) in design.md first, or record it as deferred with the reason. If deferred, all owners share one scoped token and fio cannot tell them apart when they call its tools, so in S1 a caller's identity comes from the leader's call (see owner-to-owner asks below), never from the token.
+2. **Tasks facility.** Record and tools as in design.md (Tasks), on top of gen_agent_server's `task_start` and `task_message`, with a `:task_store` added to the runtime config in `lib/fio/agents/runtime.ex` (without one the task API returns `:tasks_disabled`), which keep one named agent per task so a task can stop on `needs_input` and resume when answered. Do not build tasks on `agents_run`: its agent is gone when the job settles. `started_by` and `owner` come from the caller. `provider` is recorded, and the facility never branches on it (only Policy's provider rule reads it). gen_agent_server tells a task's worker to report with `task_update`: make sure the worker can reach a tool by that name that writes to the same task (gen_agent_server's own, or an alias of `tasks_update`). An upstream issue to make the name configurable is welcome but does not replace a working report. A review task names the task it reviews with the tag `review_of:<task id>`. Attention comes later (stage two, item 3): for now `tasks_list` filters on `needs_input`, and the state is kept on the record so Attention can pick it up without a migration.
+3. **Minimal Policy.** A rule store with the record from design.md (Policy), node and owner scopes, the `agent_start` and `task_start` hooks, and `policy_list`, `policy_get`, `policy_set`, `policy_disable`, `policy_check` and `policy_brief`. Two built-in rules to prove it:
+   - **Instructions:** the node instruction text, layered over the repository's AGENTS.md or CLAUDE.md, is written into a session's instructions at `agent_start`.
+   - **Provider:** at `task_start`, ordinary tasks alternate Claude and Codex, and a review task uses the provider other than the one that did the task named in its `review_of` tag. With only one backend available, both fall back to that backend, and a review runs in a fresh session.
+   **Owner-to-owner asks** (design.md, One leader across projects) go through the leader in S1: owner A raises the ask with the leader, and the leader calls `owners_ask` on owner B with the tag `asked_by:<owner A id>`. `started_by` is whoever made the call (the leader); the tag records who asked. A direct route, allowed by a leader Policy rule at `tool_call`, waits for the full Policy.
+   One rule set by default: an owner-scoped rule is a recorded override, and `policy_list` shows it.
+4. **Session rotation.** `owners_rotate` (and `agents_rotate` for named agents), following design.md (Session rotation). Until Context exists, the outgoing session writes its handover note to a small store in its scope. The trigger is manual or the agent asking, and the `session_rotate` hook is wired so a Policy rule can fire it later. Rotation is recorded in Activity.
+5. **fio's own owner.** Create the first real owner, kind `repo`, subject joshrotenberg/fio, using the tools above, and write down how it was created.
+
+**Read first.** design.md (Owners, Tasks, Policy, Session rotation, One leader across projects). gen_agent_server's guides on tasks and personas, and `GenAgentServer.RunnerView`. custode's owner and session-continuity design notes (`design/011-provider-session-continuity.md`). Your own notes in `docs/fio2/owners/agents.md`.
+
+**Do not.** Build Context (stage two, item 2). Build the full Policy (hooks beyond `agent_start`, `task_start` and `session_rotate`, act/ask/off at `tool_call`, Schedule). Build screens. Build cross-node delegation. Change gen_agent_server from inside fio: anything missing goes to its repository as an issue.
+
+**Done when.** From an ordinary session using fio's tools:
+
+- `owners_ask` on fio's own owner runs a small change as a task.
+- An owner-to-owner ask works: a second owner of kind `repo` (genagent/gen_agent_server) asks for a change in fio, the leader relays it with `owners_ask` (Activity shows the leader's call, tagged `asked_by` with the second owner), and fio's owner runs the change as a task that carries the same `asked_by` tag.
+- Two ordinary tasks in a row land on different providers when both are available, and `policy_check` explains each choice.
+- The review task (tagged `review_of`) runs on the other provider, or on the same provider in a fresh session if only one is available, and `policy_check` explains why.
+- `owners_rotate` hands over with a note, and the next `owners_ask` continues from it.
+- After a restart, the owner resumes.
+- A task's worker sets `needs_input` itself, `tasks_list` shows it, and `tasks_message` resumes the same agent, also when fio restarted in between.
+
+**Gaps the owner settles in the slice, not in this brief.** Each is known; the slice that meets it either closes it (a gen_agent_server change through the C owner, or a design.md change) or records it as deferred with the reason in its pull request:
+
+- **Labels on task jobs.** design.md wants `fio.kind` and `fio.parent` on every job, but v0.7.1 `task_start` takes no labels and submits the first job at once. Close this upstream before the Tasks slice merges.
+- **Reporting tool name.** The worker must reach `task_update` (see Tasks). An issue alone does not pass the done-when check.
+- **Worker scope.** Upstream `task_update` lets any runner-reachable worker report on any reachable task. It also rejects named scoped principals with `scope_unsupported`. Limit a worker to its own task, and let a scoped worker report on it, upstream or in fio.
+- **Caller identity.** Under one shared token, fio cannot tell owners apart when they call its tools. Until the principal question is settled (Owners slice), a task's `owner` field and the `asked_by` tag carry who asked; `started_by` for a task an owner starts from its own session may only say `scoped`, and the pull request says so.
+
+**Report back.** Each gap in gen_agent_server, as an issue there. Each place this brief or the design was wrong. Each finding against the context repository's hierarchy design.
