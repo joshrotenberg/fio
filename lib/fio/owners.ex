@@ -176,7 +176,7 @@ defmodule Fio.Owners do
   def get(%{"name" => name}) do
     with {:ok, owner} <- fetch(name) do
       asks =
-        from(a in Ask, where: a.owner == ^name, order_by: [desc: a.inserted_at], limit: 10)
+        from(a in Ask, where: a.owner == ^owner.name, order_by: [desc: a.inserted_at], limit: 10)
         |> Repo.all()
         |> Enum.map(&Ask.to_data/1)
 
@@ -527,14 +527,37 @@ defmodule Fio.Owners do
   defp update_agent(owner, changeset, caller) do
     case Ecto.Changeset.fetch_change(changeset, :persona) do
       {:ok, persona} ->
-        case Fio.Agents.agent_update(%{"agent" => owner.agent, "persona" => persona}, caller) do
-          {:ok, _} -> :ok
-          {:error, :not_found, _} -> :ok
-          error -> error
-        end
+        update_persona(owner, persona, caller)
 
       :error ->
         :ok
+    end
+  end
+
+  defp update_persona(owner, persona, caller) do
+    case Fio.Agents.agent_get(%{"agent" => owner.agent}, caller) do
+      {:ok, %{"agent" => agent}} ->
+        with :ok <- held(owner, agent), do: set_persona(owner, persona, caller)
+
+      # Not started yet: the persona is used when it starts.
+      {:error, :not_found, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  defp set_persona(owner, persona, caller) do
+    case Fio.Agents.agent_update(%{"agent" => owner.agent, "persona" => persona}, caller) do
+      {:ok, %{"warning" => warning}} when is_binary(warning) ->
+        {:error, :unavailable, "agent #{owner.agent} updated but not saved: #{warning}"}
+
+      {:ok, _} ->
+        :ok
+
+      error ->
+        error
     end
   end
 
@@ -599,8 +622,12 @@ defmodule Fio.Owners do
   defp who(%{"access" => access}), do: access
   defp who(_caller), do: "unknown"
 
+  # asked_by tags first and each tag shortened, so clipping never drops who
+  # asked.
   defp ask_summary(name, ask) do
-    tags = if ask.tags == [], do: "", else: " (" <> Enum.join(ask.tags, ", ") <> ")"
+    {asked_by, rest} = Enum.split_with(ask.tags, &String.starts_with?(&1, "asked_by:"))
+    tags = Enum.map(asked_by ++ rest, &String.slice(&1, 0, 80))
+    tags = if tags == [], do: "", else: " (" <> Enum.join(tags, ", ") <> ")"
     clip("#{ask.started_by} asked owner #{name}: job #{ask.job_id}#{tags}")
   end
 

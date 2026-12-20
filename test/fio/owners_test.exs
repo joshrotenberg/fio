@@ -190,16 +190,23 @@ defmodule Fio.OwnersTest do
 
     assert %{"error" => %{"code" => "conflict"}} = ask!(name)
 
+    assert %{"error" => %{"code" => "conflict"}} =
+             payload!(call_tool("owners_update", %{"name" => name, "persona" => "codex-builder"}))
+
     %{"owner" => %{"state" => "retired"}} =
       payload!(call_tool("owners_retire", %{"name" => name}))
 
     assert agent_running?(late)
+    {:ok, info} = GenAgentServer.get_agent(late, server: Runtime.server())
+    assert info["persona"] == "claude-builder"
   end
 
   test "tools accept the owner id as well as the name" do
     %{"id" => id, "name" => name} = create!()
-    assert %{"owner" => %{"name" => ^name}} = payload!(call_tool("owners_get", %{"name" => id}))
-    assert %{"ok" => true} = ask!(id)
+    assert %{"ok" => true, "job" => %{"id" => job}} = ask!(id)
+
+    assert %{"owner" => %{"name" => ^name}, "asks" => [%{"job_id" => ^job}]} =
+             payload!(call_tool("owners_get", %{"name" => id}))
   end
 
   test "long tags still leave an Activity event" do
@@ -213,6 +220,13 @@ defmodule Fio.OwnersTest do
       )
 
     assert String.length(summary) <= 500
+
+    asked_by = "asked_by:" <> Fio.Node.id("owner", "gas")
+    %{"job" => %{"id" => job}} = ask!(name, %{"tags" => tags ++ [asked_by]})
+
+    assert Fio.Repo.one!(
+             from(e in Event, where: e.kind == "owner_asked" and e.ref == ^job, select: e.summary)
+           ) =~ asked_by
   end
 
   test "update checks the persona even before the agent has started" do
@@ -273,7 +287,15 @@ defmodule Fio.OwnersTest do
 
   test "the owner resumes after the agent server restarts" do
     %{"name" => name, "agent" => agent} = create!()
-    %{"ok" => true} = ask!(name)
+    %{"ok" => true, "job" => %{"status" => "completed"}} = ask!(name)
+
+    # The session id reaches the agent's definition after the job settles.
+    wait_until(fn ->
+      match?(
+        %{"agent" => %{"session_id" => sid}} when is_binary(sid),
+        payload!(call_tool("agents_agent_get", %{"agent" => agent}))
+      )
+    end)
 
     :ok = Supervisor.terminate_child(Fio.Supervisor, Fio.AgentServer)
     {:ok, _} = Supervisor.restart_child(Fio.Supervisor, Fio.AgentServer)
