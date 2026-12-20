@@ -988,7 +988,9 @@ defmodule Fio.Owners do
   # asked.
   defp ask_summary(name, ask) do
     {asked_by, rest} = Enum.split_with(ask.tags, &String.starts_with?(&1, "asked_by:"))
-    tags = Enum.map(asked_by ++ rest, &String.slice(&1, 0, 80))
+    # Redacted before the cut, so a credentialed URL cannot lose its "@"
+    # and keep the credential.
+    tags = Enum.map(asked_by ++ rest, &(&1 |> Fio.Activity.redact() |> String.slice(0, 80)))
     tags = if tags == [], do: "", else: " (" <> Enum.join(tags, ", ") <> ")"
     clip("#{ask.started_by} asked owner #{name}: job #{ask.job_id}#{tags}")
   end

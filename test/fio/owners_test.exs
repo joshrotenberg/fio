@@ -232,6 +232,19 @@ defmodule Fio.OwnersTest do
            ) =~ asked_by
   end
 
+  test "a credentialed URL in a long tag is redacted before the tag is cut" do
+    %{"name" => name} = create!()
+    tag = String.duplicate("t", 60) <> "https://josh:s3cret-token@example.com/x"
+    %{"job" => %{"id" => job}} = ask!(name, %{"tags" => [tag]})
+
+    summary =
+      Fio.Repo.one!(
+        from(e in Event, where: e.kind == "owner_asked" and e.ref == ^job, select: e.summary)
+      )
+
+    refute summary =~ "s3cret"
+  end
+
   test "update checks the persona even before the agent has started" do
     %{"name" => name} = create!()
 
