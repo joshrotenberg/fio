@@ -140,9 +140,20 @@ defmodule Fio.Handovers do
   end
 
   @doc "Marks a note as delivered."
-  def delivered(%Handover{id: id}) do
-    from(h in Handover, where: h.id == ^id)
-    |> Repo.update_all(set: [delivered_at: DateTime.utc_now()])
+  def delivered(%Handover{id: id} = h) do
+    {n, _} =
+      from(h in Handover, where: h.id == ^id and is_nil(h.delivered_at))
+      |> Repo.update_all(set: [delivered_at: DateTime.utc_now()])
+
+    if n == 1 do
+      Fio.Activity.append(%{
+        "facility" => if(h.scope == "owner", do: "owners", else: "agents"),
+        "kind" => "handover_delivered",
+        "subject" => "#{h.scope}/#{h.subject}",
+        "summary" =>
+          "the handover note for #{h.scope} #{h.subject} (epoch #{h.epoch}) reached its fresh session"
+      })
+    end
 
     :ok
   end

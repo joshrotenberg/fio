@@ -8,6 +8,8 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 
 | Tool | Access | Description |
 |---|---|---|
+| [`activity_changes`](#activity_changes) | admin | Without a cursor: the latest events (at most 500) and a cursor. With one: every event after it, once and in order, a page at a time, and the next cursor. A cursor older than retention gets resync_required: read again without one. |
+| [`activity_now`](#activity_now) | admin | What is running this moment, from live state rather than the log: queued and running jobs, working tasks, owners with an ask in flight, and whether the context mirror is syncing. |
 | [`activity_tail`](#activity_tail) | admin | The most recent activity events, oldest first. Each is {seq, at, node, facility, kind, subject, summary, ref}. |
 | [`agents_agent_get`](#agents_agent_get) | admin, scoped | One agent: persona, overrides, effective options, status, session id, whether its working directory exists, and fio's kind and parent. |
 | [`agents_agent_list`](#agents_agent_list) | admin, scoped | Named and one-off agents: persona, backend, status, queue and turns, plus fio's kind (leader, owner, task, or null) and parent. Scoped callers see only agents open to runner access. |
@@ -130,7 +132,7 @@ Output:
 
 What is happening now, as one ordered stream.
 
-Error codes: `invalid_input`, `forbidden`, `internal`
+Error codes: `resync_required`, `invalid_input`, `forbidden`, `internal`
 
 ### activity_tail
 
@@ -220,6 +222,199 @@ Output:
   "required": [
     "ok",
     "events"
+  ],
+  "type": "object"
+}
+```
+
+### activity_changes
+
+Without a cursor: the latest events (at most 500) and a cursor. With one: every event after it, once and in order, a page at a time, and the next cursor. A cursor older than retention gets resync_required: read again without one.
+
+- Access: admin
+- Calls: `Fio.Activity.changes/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "description": "From an earlier call.",
+      "type": "string"
+    },
+    "limit": {
+      "description": "Events per page (default 100, at most 500).",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "events": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "facility": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "node",
+          "facility",
+          "kind",
+          "subject",
+          "summary",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "const": true
+    },
+    "snapshot": {
+      "items": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "facility": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "node",
+          "facility",
+          "kind",
+          "subject",
+          "summary",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "cursor"
+  ],
+  "type": "object"
+}
+```
+
+### activity_now
+
+What is running this moment, from live state rather than the log: queued and running jobs, working tasks, owners with an ask in flight, and whether the context mirror is syncing.
+
+- Access: admin
+- Calls: `Fio.Activity.now/1`
+- Annotations: `{"readOnlyHint":true}`
+
+Input:
+
+```json
+{
+  "properties": {},
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "properties": {
+    "jobs": {
+      "type": "array"
+    },
+    "mirror": {
+      "type": "object"
+    },
+    "ok": {
+      "const": true
+    },
+    "owners": {
+      "type": "array"
+    },
+    "tasks": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "jobs",
+    "tasks",
+    "owners",
+    "mirror"
   ],
   "type": "object"
 }

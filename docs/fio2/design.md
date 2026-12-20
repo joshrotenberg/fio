@@ -164,6 +164,11 @@ The core. Everything else is useless without it, and it is nearly all there alre
 - Record: Event `{seq, at, node, facility, kind, subject, summary, ref}`. Append only.
 - Tools: `activity_tail`, `activity_changes` (snapshot, then pages after a cursor), `activity_now` (what is running this moment).
 - Every facility writes here. The screens’ live updates and the morning digest both read from it.
+- `activity_changes` has the `context_changes` contract: without a cursor, the latest events (a page) and a cursor; with one, every later event once, in `seq` order, a page at a time; `resync_required` for a cursor older than retention. Retention is `config :fio, Fio.Activity, retention_ms:` (default 30 days); pruning never removes the newest event, and the highest pruned `seq` is stored so the check holds across restarts.
+- `activity_now` reads live state, not the log: queued and running jobs, working tasks, owners with an ask in flight, and whether the context mirror is syncing.
+- Reading Activity writes no event (no `tool_call` for `activity_*`), so a reader's cursor can reach the end.
+- Every event's `summary`, `subject` and `ref` is redacted before it is stored: credentials in URLs become `[redacted]@`, and key-like tokens (`fck_...`, bearer tokens) become `[redacted]`.
+- System records a check that starts failing (`check_failing`) or recovers (`check_recovered`), not every run. The mirror records each push (`mirror_pushed`); a handover note reaching its fresh session is `handover_delivered`.
 
 ### Attention
 

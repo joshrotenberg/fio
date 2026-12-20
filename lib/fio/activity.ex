@@ -34,6 +34,7 @@ defmodule Fio.Activity do
   import Ecto.Query, only: [from: 2]
 
   alias Fio.Activity.Event
+  alias Fio.Context.Mirror
   alias Fio.Repo
 
   @max_tail 200
@@ -246,8 +247,8 @@ defmodule Fio.Activity do
        "tasks" => working_tasks(),
        "owners" => Fio.Owners.asking(running),
        "mirror" => %{
-         "configured" => Fio.Context.Mirror.enabled?(),
-         "syncing" => Fio.Context.Mirror.syncing?()
+         "configured" => Mirror.enabled?(),
+         "syncing" => Mirror.syncing?()
        }
      }}
   end

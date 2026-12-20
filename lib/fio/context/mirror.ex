@@ -938,8 +938,11 @@ defmodule Fio.Context.Mirror do
   defp push(cfg, :ok) do
     result =
       case git(cfg, ["rev-list", "--count", "#{upstream(cfg)}..HEAD"]) do
-        {:ok, count} -> if String.trim(count) == "0", do: :ok, else: do_push(cfg)
-        {:error, out} -> {:error, String.trim(out)}
+        {:ok, count} ->
+          if String.trim(count) == "0", do: :ok, else: pushed(cfg, String.trim(count))
+
+        {:error, out} ->
+          {:error, String.trim(out)}
       end
 
     case result do
@@ -953,6 +956,13 @@ defmodule Fio.Context.Mirror do
       {:error, message} ->
         failed(cfg, message)
         {:error, message}
+    end
+  end
+
+  defp pushed(cfg, count) do
+    with :ok <- do_push(cfg) do
+      activity("mirror_pushed", nil, "pushed #{count} commit(s) to #{cfg.repo} #{cfg.branch}")
+      :ok
     end
   end
 
