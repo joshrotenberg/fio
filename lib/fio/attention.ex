@@ -35,10 +35,6 @@ defmodule Fio.Attention do
   @max_options 10
   @settled ~w(answered dismissed approved rejected)
 
-  # Open items sort by kind first: questions, then approvals, then any other
-  # kind, oldest first within each.
-  @kind_rank %{"ask" => 0, "gate" => 1}
-
   @item %{
     "type" => "object",
     "properties" => %{
@@ -92,7 +88,7 @@ defmodule Fio.Attention do
     description:
       "Raise an item for Josh. kind ask (default): a question, with options (the first is " <>
         "the recommended one) or none for a free-text answer. kind gate: an action that " <>
-        "waits for approval, with its risk. context is what it is about; if_unanswered " <>
+        "waits for approval, with its risk (required). context is what it is about; if_unanswered " <>
         "says what happens if nobody answers. The item is from the caller.",
     access: [:admin, :scoped],
     input: %{
@@ -109,7 +105,13 @@ defmodule Fio.Attention do
         "action" => %{"type" => "string", "description" => "For a gate."},
         "risk" => %{"type" => "string", "description" => "For a gate."},
         "context" => %{"type" => "string"},
-        "if_unanswered" => %{"type" => "string"}
+        "if_unanswered" => %{"type" => "string"},
+        "idempotency_key" => %{
+          "type" => "string",
+          "maxLength" => 200,
+          "description" =>
+            "A repeat with the same key and request returns the first item; with another request it is a conflict."
+        }
       }
     },
     output: @one
@@ -178,14 +180,23 @@ defmodule Fio.Attention do
         |> by_from(who)
         |> by_kind(args["kind"])
         |> Repo.all()
-        |> order(state)
         |> Enum.map(&Item.to_data/1)
 
       {:ok, %{"items" => items}}
     end
   end
 
-  defp by_state(q, "open"), do: from(i in q, where: i.state == "open", order_by: i.at)
+  # Open items: per kind (questions, approvals, then any other kind), oldest
+  # first within each, ordered in the query so the limit keeps the first.
+  defp by_state(q, "open"),
+    do:
+      from(i in q,
+        where: i.state == "open",
+        order_by: [
+          asc: fragment("CASE ? WHEN 'ask' THEN 0 WHEN 'gate' THEN 1 ELSE 2 END", i.kind),
+          asc: i.at
+        ]
+      )
 
   defp by_state(q, "settled"),
     do: from(i in q, where: i.state in @settled, order_by: [desc: i.settled_at])
@@ -198,11 +209,6 @@ defmodule Fio.Attention do
   defp by_kind(q, nil), do: q
   defp by_kind(q, kind), do: from(i in q, where: i.kind == ^kind)
 
-  # Open items: per kind, then oldest first (the query's order, kept by the
-  # stable sort). Settled and all keep the query's order.
-  defp order(items, "open"), do: Enum.sort_by(items, &Map.get(@kind_rank, &1.kind, 2))
-  defp order(items, _state), do: items
-
   # ------------------------------------------------------------------ raise
 
   @doc "The tool `attention_ask`: raise an ask or a gate from the caller."
@@ -210,32 +216,61 @@ defmodule Fio.Attention do
   def ask(args, caller) do
     with {:ok, who} <- identify(caller),
          {:ok, attrs} <- raise_attrs(args) do
-      item =
-        Repo.insert!(
-          struct(
-            Item,
-            Map.merge(attrs, %{
-              id: "atn_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
-              from: from_string(who),
-              state: "open",
-              at: DateTime.utc_now()
-            })
-          )
-        )
+      from = from_string(who)
+      request = args["idempotency_key"] && hash("#{from}\n#{args["idempotency_key"]}")
 
-      changed(
-        item,
-        "attention_raised",
-        "#{item.from} raised #{item.kind} #{item.id}: #{headline(item)}"
-      )
+      request_hash = hash(:erlang.term_to_binary(attrs, [:deterministic]))
 
-      {:ok, %{"item" => Item.to_data(item)}}
+      case request && Repo.get_by(Item, request_key: request) do
+        nil ->
+          raise_item(attrs, from, request, request_hash)
+
+        %Item{request_hash: ^request_hash} = item ->
+          {:ok, %{"item" => Item.to_data(item)}}
+
+        %Item{id: id} ->
+          {:error, :conflict, "idempotency_key was first used with a different request (#{id})"}
+      end
     end
   end
 
+  defp raise_item(attrs, from, request, request_hash) do
+    item =
+      struct(
+        Item,
+        Map.merge(attrs, %{
+          id: "atn_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
+          from: from,
+          state: "open",
+          at: DateTime.utc_now(),
+          request_key: request,
+          request_hash: request && request_hash
+        })
+      )
+
+    # The item and its event commit together; both are announced after.
+    Repo.transaction(fn ->
+      item = Repo.insert!(item)
+      {item, record!(item, "attention_raised", "#{item.from} raised #{item.kind} #{item.id}")}
+    end)
+    |> announced()
+  rescue
+    Ecto.ConstraintError -> retry_same(request, request_hash)
+  end
+
+  # A concurrent repeat with the same key won the insert.
+  defp retry_same(request, request_hash) do
+    case Repo.get_by(Item, request_key: request) do
+      %Item{request_hash: ^request_hash} = item -> {:ok, %{"item" => Item.to_data(item)}}
+      _ -> {:error, :conflict, "idempotency_key was first used with a different request"}
+    end
+  end
+
+  defp hash(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
+
   defp raise_attrs(%{"kind" => "gate"} = args) do
     with {:ok, action} <- text(args, "action", required: true),
-         {:ok, risk} <- text(args, "risk"),
+         {:ok, risk} <- text(args, "risk", required: true),
          {:ok, common} <- common(args) do
       {:ok, Map.merge(common, %{kind: "gate", action: action, risk: risk})}
     end
@@ -339,24 +374,20 @@ defmodule Fio.Attention do
       changes =
         Map.merge(changes, %{decided_by: decided_by(caller), settled_at: DateTime.utc_now()})
 
-      {n, _} =
-        from(i in Item, where: i.id == ^item.id and i.state == "open")
-        |> Repo.update_all(set: Map.to_list(changes))
-
-      if n == 1 do
-        item = Repo.get!(Item, item.id)
-
-        changed(
-          item,
-          "attention_settled",
-          "#{item.decided_by} settled #{item.kind} #{item.id}: #{item.state}#{outcome(item)}"
-        )
-
-        {:ok, %{"item" => Item.to_data(item)}}
-      else
-        {:error, :conflict, "#{id} was settled meanwhile"}
-      end
+      Repo.transaction(fn -> settle_now(id, item, changes) end)
+      |> announced()
     end
+  end
+
+  defp settle_now(id, item, changes) do
+    {n, _} =
+      from(i in Item, where: i.id == ^item.id and i.state == "open")
+      |> Repo.update_all(set: Map.to_list(changes))
+
+    if n != 1, do: Repo.rollback({:conflict, "#{id} was settled meanwhile"})
+    item = Repo.get!(Item, item.id)
+    summary = "#{item.decided_by} settled #{item.kind} #{item.id}: #{item.state}"
+    {item, record!(item, "attention_settled", summary)}
   end
 
   defp admin(%{"access" => "admin"}), do: :admin
@@ -371,12 +402,13 @@ defmodule Fio.Attention do
   defp decided_by(%{"principal" => p}) when is_binary(p) and p != "", do: p
   defp decided_by(%{"access" => access}), do: access
 
-  defp outcome(%Item{answer: a}) when is_binary(a), do: " (#{String.slice(a, 0, 80)})"
-  defp outcome(_item), do: ""
-
   # --------------------------------------------------------------- identity
 
   defp identify(%{"access" => "admin"}), do: {:ok, :admin}
+
+  defp identify(%{"access" => "scoped", "principal" => p})
+       when is_binary(p) and p not in ["", "scoped"],
+       do: {:error, :forbidden, "named principals cannot use attention yet"}
 
   defp identify(%{"access" => "scoped"} = caller) do
     case Keys.resolve(caller["context_key_hash"]) do
@@ -399,23 +431,35 @@ defmodule Fio.Attention do
 
   # ----------------------------------------------------------------- shared
 
-  defp changed(item, kind, summary) do
-    Fio.Activity.append(%{
-      "facility" => "attention",
-      "kind" => kind,
-      "subject" => Fio.Node.id("attention", item.id),
-      "summary" => summary
-    })
+  # Event text is metadata only: no question, action or answer text.
+  defp record!(item, kind, summary) do
+    case Fio.Activity.record(%{
+           "facility" => "attention",
+           "kind" => kind,
+           "subject" => Fio.Node.id("attention", item.id),
+           "summary" => summary
+         }) do
+      {:ok, event} -> event
+      {:error, _, message} -> Repo.rollback({:internal, message})
+    end
+  end
+
+  defp announced({:ok, {item, event}}) do
+    Fio.Activity.publish(event)
 
     Phoenix.PubSub.broadcast(
       Fio.PubSub,
       topic(),
       {:attention, %{"change" => item.state, "id" => Fio.Node.id("attention", item.id)}}
     )
+
+    {:ok, %{"item" => Item.to_data(item)}}
   end
 
-  defp headline(%Item{kind: "gate", action: a}), do: String.slice(a, 0, 120)
-  defp headline(%Item{question: q}), do: String.slice(q || "", 0, 120)
+  defp announced({:error, {:conflict, message}}), do: {:error, :conflict, message}
+
+  defp announced({:error, {:internal, message}}),
+    do: raise("attention event not recorded: #{message}")
 
   defp missing(id), do: {:error, :not_found, "no attention item #{id}"}
 

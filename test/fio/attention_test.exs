@@ -63,7 +63,10 @@ defmodule Fio.AttentionTest do
   test "gates are approved or rejected, and the wrong verb is a conflict" do
     key = Keys.issue("owner", "beta")
     g1 = ask!(%{"kind" => "gate", "action" => "merge PR 1", "risk" => "low"}, owner(key))
-    g2 = ask!(%{"kind" => "gate", "action" => "delete the branch"}, owner(key))
+
+    g2 =
+      ask!(%{"kind" => "gate", "action" => "delete the branch", "risk" => "medium"}, owner(key))
+
     a = ask!(%{"question" => "ok?"})
 
     assert code("attention_answer", %{"id" => g1["id"], "answer" => "yes"}) == "conflict"
@@ -83,7 +86,7 @@ defmodule Fio.AttentionTest do
   test "open items: questions before approvals, oldest first; owners see only their own" do
     k1 = Keys.issue("owner", "one")
     k2 = Keys.issue("owner", "two")
-    g = ask!(%{"kind" => "gate", "action" => "first raised"}, owner(k1))
+    g = ask!(%{"kind" => "gate", "action" => "first raised", "risk" => "low"}, owner(k1))
     q1 = ask!(%{"question" => "second raised"}, owner(k2))
     q2 = ask!(%{"question" => "third raised"}, owner(k1))
 
@@ -95,6 +98,8 @@ defmodule Fio.AttentionTest do
            ]
 
     assert Enum.map(p("attention_list", %{"kind" => "gate"})["items"], & &1["id"]) == [g["id"]]
+    # The limit applies after the kind order: the oldest item is a gate.
+    assert Enum.map(p("attention_list", %{"limit" => 1})["items"], & &1["id"]) == [q1["id"]]
   end
 
   test "only admins settle; scoped and runner callers cannot, and need a key to raise" do
@@ -108,6 +113,15 @@ defmodule Fio.AttentionTest do
     end
 
     assert code("attention_ask", %{"question" => "q"}, access: :scoped) == "forbidden"
+
+    assert code("attention_ask", %{"question" => "q"},
+             access: {:principal, "owner-a"},
+             context_key: key
+           ) == "forbidden"
+
+    assert code("attention_list", %{}, access: {:principal, "owner-a"}, context_key: key) ==
+             "forbidden"
+
     assert code("attention_ask", %{"question" => "q"}, access: :runner) == "forbidden"
     tkey = Keys.issue("task", "t1")
     assert code("attention_list", %{}, owner(tkey)) == "forbidden"
@@ -127,9 +141,32 @@ defmodule Fio.AttentionTest do
     assert kinds == ["attention_raised", "attention_settled"]
   end
 
+  test "events carry metadata only, never the question or the answer" do
+    item = ask!(%{"question" => "secret plan details?", "options" => ["the hidden answer"]})
+    p("attention_answer", %{"id" => item["id"], "answer" => "the hidden answer"})
+
+    for e <- Fio.Repo.all(Fio.Activity.Event), e.facility == "attention" do
+      refute e.summary =~ "secret plan"
+      refute e.summary =~ "hidden answer"
+    end
+  end
+
+  test "attention_ask is idempotent per caller and key" do
+    key = Keys.issue("owner", "idem")
+    args = %{"question" => "once?", "idempotency_key" => "k1"}
+    first = ask!(args, owner(key))
+    assert ask!(args, owner(key))["id"] == first["id"]
+    assert length(p("attention_list")["items"]) == 1
+
+    assert code("attention_ask", %{args | "question" => "twice?"}, owner(key)) == "conflict"
+    # The same key from another caller is its own request.
+    refute ask!(args)["id"] == first["id"]
+  end
+
   test "input is checked" do
     assert code("attention_ask", %{}) == "invalid_input"
     assert code("attention_ask", %{"kind" => "gate"}) == "invalid_input"
+    assert code("attention_ask", %{"kind" => "gate", "action" => "merge"}) == "invalid_input"
     assert code("attention_ask", %{"question" => "q", "options" => ["a", "a"]}) == "invalid_input"
     assert code("attention_ask", %{"question" => String.duplicate("x", 5000)}) == "invalid_input"
   end

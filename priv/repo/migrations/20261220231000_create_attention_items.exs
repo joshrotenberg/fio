@@ -20,7 +20,13 @@ defmodule Fio.Repo.Migrations.CreateAttentionItems do
       add :decided_by, :string
       add :at, :utc_datetime_usec, null: false
       add :settled_at, :utc_datetime_usec
+      # attention_ask's idempotency: the caller and its key, hashed, and the
+      # request it was first used with.
+      add :request_key, :string
+      add :request_hash, :string
     end
+
+    create unique_index(:attention_items, [:request_key])
 
     create index(:attention_items, [:state, :at])
     create index(:attention_items, [:from, :state])

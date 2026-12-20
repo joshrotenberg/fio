@@ -34,7 +34,7 @@ Every tool returns `{"ok": true, ...}` (the output schema below) or, as an `isEr
 | [`agents_usage`](#agents_usage) | admin | Token and cost totals for settled jobs since the node started, by agent, persona and backend. Filters apply to every breakdown. Admin only until scoped access can limit the totals to the caller's own agents. |
 | [`attention_answer`](#attention_answer) | admin | Answer an open ask: one of its options, or text when it has none. Admin only. |
 | [`attention_approve`](#attention_approve) | admin | Approve an open gate. Admin only. |
-| [`attention_ask`](#attention_ask) | admin, scoped | Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk. context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller. |
+| [`attention_ask`](#attention_ask) | admin, scoped | Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller. |
 | [`attention_dismiss`](#attention_dismiss) | admin | Close an open item without answering or deciding it. Admin only. |
 | [`attention_list`](#attention_list) | admin, scoped | Items waiting on Josh. state open (default): questions before approvals, oldest first. settled: answered, dismissed, approved and rejected items, newest settled first. all: both. Owners see only their own items. |
 | [`attention_reject`](#attention_reject) | admin | Reject an open gate. Admin only. |
@@ -5814,7 +5814,7 @@ Output:
 
 ### attention_ask
 
-Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk. context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller.
+Raise an item for Josh. kind ask (default): a question, with options (the first is the recommended one) or none for a free-text answer. kind gate: an action that waits for approval, with its risk (required). context is what it is about; if_unanswered says what happens if nobody answers. The item is from the caller.
 
 - Access: admin, scoped
 - Calls: `Fio.Attention.ask/2`
@@ -5829,6 +5829,11 @@ Input:
       "type": "string"
     },
     "context": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "description": "A repeat with the same key and request returns the first item; with another request it is a conflict.",
+      "maxLength": 200,
       "type": "string"
     },
     "if_unanswered": {

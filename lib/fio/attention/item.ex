@@ -18,6 +18,8 @@ defmodule Fio.Attention.Item do
     field :decided_by, :string
     field :at, :utc_datetime_usec
     field :settled_at, :utc_datetime_usec
+    field :request_key, :string
+    field :request_hash, :string
   end
 
   @doc "The item as plain data: the design's Ask or Gate record, with kind."
