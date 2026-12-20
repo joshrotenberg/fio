@@ -260,6 +260,17 @@ defmodule Fio.TasksTest do
     File.mkdir_p!(sub)
     assert {:error, :unavailable, _} = Fio.Tasks.worktree(checkout, sub, "s")
 
+    # A checkout whose .git holds only HEAD, inside another repository,
+    # would make git use the ancestor; no worktree is made from it.
+    partial = Path.join(main, "partial")
+    File.mkdir_p!(Path.join(partial, ".git"))
+    File.write!(Path.join([partial, ".git", "HEAD"]), "ref: refs/heads/main\n")
+    assert {:ok, _} = Fio.Policy.working_copy(partial)
+    from_partial = Path.join([base, "tasks", "two"])
+    assert {:error, :unavailable, msg} = Fio.Tasks.worktree(partial, from_partial, "s")
+    assert msg =~ "not the top level"
+    refute File.exists?(from_partial)
+
     # Nor is a directory whose .git is broken, inside the repository.
     broken = Path.join(main, "broken")
     File.mkdir_p!(broken)

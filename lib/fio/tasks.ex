@@ -320,7 +320,8 @@ defmodule Fio.Tasks do
         unavailable(repo, "#{path} exists and is not a directory")
 
       {:error, :enoent} ->
-        with :ok <- mkdir(repo, Path.dirname(path)),
+        with :ok <- own_top_level(repo),
+             :ok <- mkdir(repo, Path.dirname(path)),
              {:ok, _} <- git(repo, ["worktree", "add", "--detach", path, "HEAD"]) do
           {:ok, workspace}
         else
@@ -360,6 +361,20 @@ defmodule Fio.Tasks do
         real in listed
     else
       _ -> false
+    end
+  end
+
+  # The checkout must be its own top level, so a partial .git inside
+  # another repository cannot make git use the ancestor instead.
+  defp own_top_level(repo) do
+    case git(repo, ["rev-parse", "--path-format=absolute", "--show-toplevel"]) do
+      {:ok, top} ->
+        if real(String.trim(top)) == real(repo),
+          do: :ok,
+          else: unavailable(repo, "it is not the top level of its git repository")
+
+      {:error, out} ->
+        unavailable(repo, out)
     end
   end
 
