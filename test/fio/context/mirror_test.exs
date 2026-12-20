@@ -397,6 +397,28 @@ defmodule Fio.Context.MirrorTest do
     refute File.exists?(Path.join(josh, "foreign.md"))
   end
 
+  test "an entry that changed section gets no index row in its new section", %{josh: josh} do
+    cfg = Mirror.config()
+    offline!(cfg)
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "Section mover"})
+    Mirror.sync()
+    put!(%{"id" => e["id"], "kind" => "note", "text" => "Section mover"})
+    online!(cfg)
+    Mirror.sync()
+    pull!(josh)
+    refute File.read!(Path.join(josh, "notes/README.md")) =~ "Section mover"
+    refute File.read!(Path.join(josh, "decisions/README.md")) =~ "Section mover"
+  end
+
+  test "a FIFO at a destination is refused without being read", %{fio: fio} do
+    path = "decisions/#{Date.to_iso8601(Date.utc_today())}-fifo-target.md"
+    {_, 0} = System.cmd("mkfifo", [Path.join(fio, path)])
+    e = put!(%{"scope" => "node", "kind" => "decision", "text" => "Fifo target"})
+    task = Task.async(fn -> Mirror.sync() end)
+    assert Task.yield(task, 10_000), "sync blocked on the FIFO"
+    refute get!(e["id"])["mirror"]["path"] == path
+  end
+
   test "context_changes snapshots carry the mirror field" do
     {e, _} = mirrored!("In the snapshot")
     %{"snapshot" => snap} = payload!(call_tool("context_changes", %{}))

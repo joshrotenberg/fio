@@ -633,14 +633,15 @@ defmodule Fio.Context.Mirror do
 
     with {:ok, full} <- safe(cfg, path),
          {:ok, readme_full} <- safe(cfg, readme_path),
+         # Before any read, so a FIFO or other special file cannot block it.
+         :ok <- tracked_or_new(cfg, path, full),
+         :ok <- tracked_or_new(cfg, readme_path, readme_full),
          existing = read(full),
          status = existing_status(existing, e) || MFile.initial_status(e),
          true <- writable?(status, path) || {:error, "the file is #{status}"},
          true <-
            MFile.format_ok?(existing, e) ||
-             {:error, "#{path} has no Decision section fio can find"},
-         :ok <- tracked_or_new(cfg, path, full),
-         :ok <- tracked_or_new(cfg, readme_path, readme_full) do
+             {:error, "#{path} has no Decision section fio can find"} do
       File.mkdir_p!(Path.dirname(full))
       File.write!(full, MFile.render(e, status, existing))
       File.write!(readme_full, MFile.index(read(readme_full), e, path, status))
@@ -722,7 +723,9 @@ defmodule Fio.Context.Mirror do
       )
       |> Repo.all()
 
-    for row <- rows, %Entry{} = e <- [Repo.get(Entry, row.entry_id)] do
+    for row <- rows,
+        %Entry{} = e <- [Repo.get(Entry, row.entry_id)],
+        eligibility_reason(cfg, row, e) == nil do
       readme_path = Path.join(MFile.section(e), "README.md")
 
       with {:ok, full} <- safe(cfg, readme_path),
@@ -800,7 +803,7 @@ defmodule Fio.Context.Mirror do
     # Every path any outgoing commit touches, not only the tip's net change.
     case git(cfg, [
            "log",
-           "-m",
+           "--diff-merges=separate",
            "--format=",
            "--name-only",
            "--no-renames",
@@ -821,12 +824,31 @@ defmodule Fio.Context.Mirror do
   defp collect_outgoing(cfg, path, {:ok, bad}) do
     case check_outgoing(cfg, path) do
       :ok -> {:cont, {:ok, bad}}
-      {:bad, row, why} -> {:cont, {:ok, [{row, why} | bad]}}
+      {:bad, more} -> {:cont, {:ok, more ++ bad}}
       {:error, message} -> {:halt, {:error, message}}
     end
   end
 
-  defp check_outgoing(_cfg, path) when path in ["decisions/README.md", "notes/README.md"], do: :ok
+  # A section index may only gain rows that link to fio's own files, each
+  # for an entry that still mirrors into that section.
+  defp check_outgoing(cfg, readme) when readme in ["decisions/README.md", "notes/README.md"] do
+    section = Path.dirname(readme)
+
+    case git(cfg, ["diff", "--no-ext-diff", "--unified=0", upstream(cfg), "HEAD", "--", readme]) do
+      {:ok, diff} ->
+        diff
+        |> String.split("\n")
+        |> Enum.filter(&(String.starts_with?(&1, "+") and not String.starts_with?(&1, "+++")))
+        |> Enum.reduce_while({:bad, []}, &check_index_line(cfg, section, readme, &1, &2))
+        |> case do
+          {:bad, []} -> :ok
+          other -> other
+        end
+
+      {:error, out} ->
+        {:error, String.trim(out)}
+    end
+  end
 
   defp check_outgoing(cfg, path) do
     case Repo.one(from(r in Row, where: r.repo == ^cfg.repo and r.path == ^path)) do
@@ -836,8 +858,36 @@ defmodule Fio.Context.Mirror do
       row ->
         case push_block(cfg, row) do
           nil -> :ok
-          why -> {:bad, row, why}
+          why -> {:bad, [{row, why}]}
         end
+    end
+  end
+
+  defp check_index_line(cfg, section, readme, line, {:bad, acc}) do
+    targets = Regex.scan(~r/\]\(([^)\s]+\.md)\)/, line, capture: :all_but_first) |> List.flatten()
+
+    rows =
+      for t <- targets,
+          do:
+            Repo.one(
+              from(r in Row, where: r.repo == ^cfg.repo and r.path == ^Path.join(section, t))
+            )
+
+    text = line |> String.replace_prefix("+", "") |> String.trim()
+
+    cond do
+      # fio also refreshes the index's `updated` date.
+      text == "" or Regex.match?(~r/\Aupdated: \d{4}-\d{2}-\d{2}\z/, text) ->
+        {:cont, {:bad, acc}}
+
+      targets == [] or Enum.any?(rows, &is_nil/1) ->
+        {:halt,
+         {:error,
+          "the outgoing commits add a row to #{readme} that is not for one of fio's files"}}
+
+      true ->
+        bad = for row <- rows, why = push_block(cfg, row), do: {row, why}
+        {:cont, {:bad, bad ++ acc}}
     end
   end
 
