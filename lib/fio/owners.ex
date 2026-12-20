@@ -399,13 +399,21 @@ defmodule Fio.Owners do
 
   # The epoch, the note (which marks the reset as pending) and the Activity
   # record land together or not at all.
+  # The event and the broadcast go out only after the commit.
   defp bump(owner, note, in_flight, caller) do
-    Repo.transaction(fn ->
-      owner = owner |> Ecto.Changeset.change(epoch: owner.epoch + 1) |> Repo.update!()
-      Fio.Handovers.write("owner", owner.name, owner.epoch, note, who(caller))
-      rotated(owner, in_flight, caller)
-      owner
-    end)
+    result =
+      Repo.transaction(fn ->
+        owner = owner |> Ecto.Changeset.change(epoch: owner.epoch + 1) |> Repo.update!()
+        Fio.Handovers.write("owner", owner.name, owner.epoch, note, who(caller))
+        {:ok, event} = rotated(owner, in_flight, caller)
+        {owner, event}
+      end)
+
+    with {:ok, {owner, event}} <- result do
+      Fio.Activity.publish(event)
+      broadcast(%{"kind" => "owner_rotated", "owner" => owner.name, "epoch" => owner.epoch})
+      {:ok, owner}
+    end
   end
 
   # An agent of the owner's name that this owner did not start is never reset.
@@ -499,14 +507,12 @@ defmodule Fio.Owners do
           else: " (#{length(in_flight)} asks finish under the old session)"
         )
 
-    Fio.Activity.append(%{
+    Fio.Activity.record(%{
       "facility" => "owners",
       "kind" => "owner_rotated",
       "subject" => Fio.Node.id("owner", owner.name),
       "summary" => String.slice(summary, 0, 500)
     })
-
-    broadcast(%{"kind" => "owner_rotated", "owner" => owner.name, "epoch" => owner.epoch})
   end
 
   tool(:ask,

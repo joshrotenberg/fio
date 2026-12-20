@@ -119,6 +119,17 @@ defmodule Fio.RotationTest do
     assert %{"stale" => true} = Enum.find(asks, &(&1["job_id"] == job_id))
   end
 
+  test "the rotation event and broadcast go out after the commit" do
+    name = create!()
+    :ok = Fio.Activity.subscribe()
+    :ok = Fio.Owners.subscribe()
+    %{"ok" => true} = rotate(name)
+
+    assert_receive {:activity, %{"kind" => "owner_rotated", "seq" => seq}}
+    assert_receive {:owners, %{"kind" => "owner_rotated", "owner" => ^name, "epoch" => 2}}
+    assert Fio.Repo.get_by(Event, seq: seq)
+  end
+
   test "the owner's agent may ask for its own rotation with the scoped token" do
     name = create!()
     ask!(name, "start")
