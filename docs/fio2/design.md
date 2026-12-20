@@ -193,6 +193,19 @@ The one home for standing rules (Josh, 2026-12-18). No other facility, persona o
 - With one backend, provider rules fall back to the same provider in a fresh session.
 - Tools: `policy_list` (everything in force and where it came from), `policy_get`, `policy_set`, `policy_disable`, `policy_check` (what applies to a given hook and subject), `policy_brief` (the instructions a session in a scope would get).
 
+#### Minimal Policy (stage two, S1)
+
+What S1 builds, and what waits for the full Policy:
+
+- **Scopes and hooks.** Node and owner scopes only (task-kind waits). Hooks: `agent_start` and `task_start`; `session_rotate` is declared so a rule can name it, and acts once rotation exists. `job_settled` and `tool_call` wait.
+- **Rule ids** are `<node>/rule/<name>`. `policy_set` creates a rule or replaces it (its `revision` goes up). A rule outside the node scope is an override and needs a `source` that says who set it and why. `policy_list` marks overrides.
+- **Built-in rules**, created on first use with `source: built-in`, editable like any other:
+  - `instructions` (node, instruction, `agent_start`): the node's working rules, from `config :fio, Fio.Policy, instructions:`.
+  - `provider` (node, mechanical, `task_start`): effect `{ordinary: alternate, review: other_than_reviewed}`.
+- **Instructions at `agent_start`.** The brief is the repository's AGENTS.md (else CLAUDE.md) from the owner's first checkout that has one, read and never written, as project facts, followed by the node rule and any owner override as working rules that win where they conflict. Facility code cannot set a session's system prompt without naming a backend option, so the brief opens the session's first prompt instead: a task's prompt, and an owner's first ask after its agent starts. Conflict detection between the repository file and node rules waits for the full Policy.
+- **Persona and provider at `task_start`.** A task started without a persona gets one from Policy: `config :fio, Fio.Policy, personas: %{"build" => [...], "review" => [...]}` lists the personas for each role, and the rule picks the one whose backend it wants among the enabled backends. `alternate` takes the backend the last ordinary task did not use; `other_than_reviewed` takes a backend other than the one that ran the task named by the `review_of:<task id>` tag. With one backend, both fall back to it, and the review runs in a fresh session (every task has its own agent). An explicit persona is kept, and the decision says so. Each decision is recorded with the task, and `policy_check` explains it.
+- **Owner overrides** of the provider rule use the same effect keys, with `persona:<name>` as a value to pin a persona.
+
 ### Session rotation
 
 Long-running sessions, the leader and owners, rotate themselves (Josh, 2026-12-18). It is the same handover as the leader flip: the session is disposable, the context is not.
