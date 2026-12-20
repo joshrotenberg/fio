@@ -33,7 +33,7 @@ defmodule Fio.Attention do
 
   @max_text 4_096
   @max_options 10
-  @settled ~w(answered dismissed approved rejected)
+  @settled ~w(answered dismissed approved rejected resolved)
 
   @item %{
     "type" => "object",
@@ -42,6 +42,15 @@ defmodule Fio.Attention do
       "kind" => %{"type" => "string", "description" => "ask or gate"},
       "from" => %{"type" => "string", "description" => "owner/<name> or admin"},
       "question" => %{"type" => "string"},
+      "message" => %{"type" => "string", "description" => "For an alert."},
+      "source" => %{
+        "type" => ["string", "null"],
+        "description" =>
+          "What raised it automatically (task, task_commit, mirror_conflict, mirror_sync)."
+      },
+      "subject" => %{"type" => ["string", "null"]},
+      "owner" => %{"type" => ["string", "null"], "description" => "The owner it concerns."},
+      "error" => %{"type" => ["string", "null"], "description" => "The last failed delivery."},
       "options" => %{"type" => "array", "items" => %{"type" => "string"}},
       "answer" => %{"type" => ["string", "null"]},
       "action" => %{"type" => "string"},
@@ -95,15 +104,19 @@ defmodule Fio.Attention do
       "type" => "object",
       "properties" => %{
         "kind" => %{"type" => "string", "enum" => ~w(ask gate)},
-        "question" => %{"type" => "string", "description" => "For an ask."},
+        "question" => %{"type" => "string", "description" => "Required for an ask."},
         "options" => %{
           "type" => "array",
           "items" => %{"type" => "string"},
           "maxItems" => @max_options,
           "description" => "For an ask; the first is the recommended one."
         },
-        "action" => %{"type" => "string", "description" => "For a gate."},
-        "risk" => %{"type" => "string", "description" => "For a gate."},
+        "action" => %{"type" => "string", "description" => "Required for a gate."},
+        "risk" => %{
+          "type" => "string",
+          "minLength" => 1,
+          "description" => "Required for a gate: what could go wrong if it is approved."
+        },
         "context" => %{"type" => "string"},
         "if_unanswered" => %{"type" => "string"},
         "idempotency_key" => %{
@@ -204,7 +217,9 @@ defmodule Fio.Attention do
   defp by_state(q, _all), do: from(i in q, order_by: [desc: i.at])
 
   defp by_from(q, :admin), do: q
-  defp by_from(q, {"owner", name}), do: from(i in q, where: i.from == ^"owner/#{name}")
+  # An owner's own items, and those raised for it (its tasks' questions).
+  defp by_from(q, {"owner", name}),
+    do: from(i in q, where: i.from == ^"owner/#{name}" or i.owner == ^name)
 
   defp by_kind(q, nil), do: q
   defp by_kind(q, kind), do: from(i in q, where: i.kind == ^kind)
@@ -324,7 +339,54 @@ defmodule Fio.Attention do
 
   @doc "The tool `attention_answer`."
   @spec answer(map(), Fio.Facility.caller()) :: Fio.Facility.result()
-  def answer(%{"id" => id, "answer" => answer}, caller) do
+  def answer(%{"id" => id, "answer" => answer} = args, caller) do
+    case Repo.get(Item, local_id(id)) do
+      %Item{source: "task", state: "open"} = item -> answer_task(item, args, caller)
+      _ -> answer_item(id, answer, caller)
+    end
+  end
+
+  # A task's question is answered by sending the answer to the task, bound to
+  # the question the item shows: a task that moved on refuses it. The send's
+  # own hook settles the item; a failed send leaves it open with the error.
+  defp answer_task(item, %{"answer" => answer} = args, caller) do
+    with :admin <- admin(caller),
+         :ok <- answer_ok(item, answer) do
+      message = %{
+        "task_id" => item.subject,
+        "text" => String.trim(answer),
+        "expected_question" => item.expected
+      }
+
+      case Fio.Tasks.message(message, Map.put(caller, "decided_by", decided_by(caller))) do
+        {:ok, _} ->
+          settled_or_settle(item, args, caller)
+
+        {:error, code, why} ->
+          from(i in Item, where: i.id == ^item.id) |> Repo.update_all(set: [error: why])
+          {:error, code, "the answer did not reach task #{item.subject}: #{why}"}
+      end
+    end
+  end
+
+  defp answer_ok(%Item{options: []}, answer) do
+    if String.trim(answer) == "", do: {:error, :invalid_input, "the answer is empty"}, else: :ok
+  end
+
+  defp answer_ok(%Item{options: options}, answer) do
+    if answer in options,
+      do: :ok,
+      else: {:error, :invalid_input, "not one of the options: #{Enum.join(options, ", ")}"}
+  end
+
+  defp settled_or_settle(item, %{"answer" => answer}, caller) do
+    case Repo.get!(Item, item.id) do
+      %Item{state: "open"} -> answer_item(item.id, answer, caller)
+      settled -> {:ok, %{"item" => Item.to_data(settled)}}
+    end
+  end
+
+  defp answer_item(id, answer, caller) do
     settle(id, caller, fn
       %Item{kind: "ask", options: []} ->
         if String.trim(answer) == "",
@@ -401,6 +463,113 @@ defmodule Fio.Attention do
   defp decided_by(%{"decided_by" => by}) when is_binary(by), do: by
   defp decided_by(%{"principal" => p}) when is_binary(p) and p != "", do: p
   defp decided_by(%{"access" => access}), do: access
+
+  # ----------------------------------------------------------- automatic
+
+  @doc false
+  # Raises an automatic item unless one is open for the same source and
+  # subject (one condition, one item). attrs: kind, question (the message of
+  # an alert), options, owner, expected, context.
+  @spec raise_auto(String.t(), String.t(), map()) :: :ok
+  def raise_auto(source, subject, attrs) do
+    open = open_auto(source, subject)
+
+    cond do
+      open && open.expected == attrs[:expected] ->
+        :ok
+
+      open ->
+        # The same source asks something new: the old item is resolved.
+        resolve(source, subject, "superseded")
+        raise_auto(source, subject, attrs)
+
+      true ->
+        insert_auto(source, subject, attrs)
+    end
+  end
+
+  defp insert_auto(source, subject, attrs) do
+    item =
+      struct(
+        Item,
+        Map.merge(
+          %{options: [], kind: "alert"},
+          Map.merge(attrs, %{
+            id: "atn_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower),
+            from: "fio",
+            source: source,
+            subject: subject,
+            state: "open",
+            at: DateTime.utc_now()
+          })
+        )
+      )
+
+    Repo.transaction(fn ->
+      item = Repo.insert!(item)
+
+      {item,
+       record!(
+         item,
+         "attention_raised",
+         "fio raised #{item.kind} #{item.id} for #{source} #{subject}"
+       )}
+    end)
+    |> announced()
+
+    :ok
+  rescue
+    # A concurrent raise for the same condition won.
+    Ecto.ConstraintError -> :ok
+  end
+
+  defp open_auto(source, subject),
+    do:
+      Repo.one(
+        from(i in Item,
+          where: i.source == ^source and i.subject == ^subject and i.state == "open"
+        )
+      )
+
+  @doc false
+  # Closes the open automatic item of a condition that cleared: `resolved`
+  # by fio, or `answered` when the answer came by another route.
+  @spec resolve(String.t(), String.t(), String.t(), keyword()) :: :ok
+  def resolve(source, subject, why, opts \\ []) do
+    case open_auto(source, subject) do
+      nil ->
+        :ok
+
+      item ->
+        changes = %{
+          state: opts[:state] || "resolved",
+          answer: opts[:answer],
+          reason: why,
+          decided_by: opts[:by] || "fio",
+          settled_at: DateTime.utc_now()
+        }
+
+        Repo.transaction(fn -> settle_now(item.id, item, changes) end)
+        |> announced()
+
+        :ok
+    end
+  end
+
+  @doc false
+  # Open items per owner, for its signal: %{owner => [kind]}.
+  @spec open_kinds_by_owner() :: %{String.t() => [String.t()]}
+  def open_kinds_by_owner do
+    from(i in Item, where: i.state == "open", select: {i.from, i.owner, i.kind})
+    |> Repo.all()
+    |> Enum.reduce(%{}, fn {from, owner, kind}, acc ->
+      name = owner || owner_name(from)
+      if name, do: Map.update(acc, name, [kind], &[kind | &1]), else: acc
+    end)
+  end
+
+  defp owner_name("owner/" <> name), do: name
+  defp owner_name(_from), do: nil
 
   # --------------------------------------------------------------- identity
 

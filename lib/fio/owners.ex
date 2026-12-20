@@ -38,7 +38,7 @@ defmodule Fio.Owners do
 
   alias Fio.Context.Keys
   alias Fio.Handovers.Handover
-  alias Fio.Owners.{Ask, Owner}
+  alias Fio.Owners.{Ask, Owner, Signal}
   alias Fio.Repo
 
   @admin [:admin]
@@ -71,7 +71,13 @@ defmodule Fio.Owners do
         "type" => "integer",
         "description" => "Raised by one at each owners_rotate (design.md, Session rotation)."
       },
-      "node" => %{"type" => "string"}
+      "node" => %{"type" => "string"},
+      "signal" => %{
+        "type" => "string",
+        "enum" => ~w(needs_answer approval failing working paused quiet),
+        "description" =>
+          "Derived, never stored: the first that applies of needs_answer (an open ask from it or its tasks), approval (an open gate), failing (an open alert), working, paused, quiet. In owners_get and owners_list."
+      }
     },
     "required" => ~w(id name kind subject checkouts persona agent state epoch node)
   }
@@ -210,7 +216,10 @@ defmodule Fio.Owners do
       handover =
         Fio.Handovers.latest("owner", owner.name) |> Handover.to_data() |> redact(caller)
 
-      {:ok, %{"owner" => Owner.to_data(owner), "asks" => asks, "handover" => handover}}
+      owner_data =
+        Map.put(Owner.to_data(owner), "signal", Signal.of(owner, Signal.inputs()))
+
+      {:ok, %{"owner" => owner_data, "asks" => asks, "handover" => handover}}
     end
   end
 
@@ -241,7 +250,9 @@ defmodule Fio.Owners do
           (is_nil(args["kind"]) or o.kind == args["kind"]) and
           (is_nil(args["subject"]) or o.subject == args["subject"])
       end)
-      |> Enum.map(&Owner.to_data/1)
+
+    inputs = Signal.inputs()
+    owners = Enum.map(owners, &Map.put(Owner.to_data(&1), "signal", Signal.of(&1, inputs)))
 
     {:ok, %{"owners" => owners}}
   end

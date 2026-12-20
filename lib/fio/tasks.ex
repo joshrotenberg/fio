@@ -35,6 +35,7 @@ defmodule Fio.Tasks do
     errors: [:not_found, :conflict, :closed, :invalid_options, :unavailable]
 
   alias Fio.Agents.Runtime
+  alias Fio.Attention.Feeds
   alias Fio.Context.Keys
   alias Fio.Repo
   alias Fio.Tasks.Commit
@@ -540,6 +541,7 @@ defmodule Fio.Tasks do
   defp committed(task, {:error, why}) do
     id = task["id"]
     append(id, "task_commit_failed", "fio could not commit task #{id}: #{why}")
+    Feeds.commit_failed(task, why)
     report = "fio could not commit the changes: #{why}"
 
     # Back to working while the worker's turn runs (it is reporting from it);
@@ -756,11 +758,20 @@ defmodule Fio.Tasks do
   tool(:message,
     description:
       "Send text to a task: delivered to its running turn, or submitted as the next prompt " <>
-        "(which answers a needs_input question and resumes the same agent).",
+        "(which answers a needs_input question and resumes the same agent). Admins, or the " <>
+        "task's own owner (with its owner key).",
     access: @read,
     input: %{
       "type" => "object",
-      "properties" => %{"task_id" => @task_id, "text" => %{"type" => "string", "minLength" => 1}},
+      "properties" => %{
+        "task_id" => @task_id,
+        "text" => %{"type" => "string", "minLength" => 1},
+        "expected_question" => %{
+          "type" => "string",
+          "description" =>
+            "Send only while the task waits on exactly this question (needs_input); otherwise conflict, so a stale answer cannot reach a newer question."
+        }
+      },
       "required" => ["task_id", "text"]
     },
     output: %{
@@ -776,11 +787,53 @@ defmodule Fio.Tasks do
 
   @doc "Sends text to a task."
   @spec message(map(), Fio.Facility.caller()) :: Fio.Facility.result()
-  def message(%{"task_id" => id, "text" => text}, caller) do
+  def message(%{"task_id" => id, "text" => text} = args, caller) do
     id = short_id(id)
 
-    with :ok <- shared(caller), do: do_message(id, text, caller)
+    with :ok <- shared(caller),
+         {:ok, task} <- fetch_task(id),
+         :ok <- task_owner_caller(task, caller),
+         :ok <- expected(task, args["expected_question"]) do
+      do_message(id, text, caller)
+    end
   end
+
+  defp fetch_task(id) do
+    case GenAgentServer.task_get(id, server: Runtime.server()) do
+      {:ok, task} -> {:ok, task}
+      error -> error(error)
+    end
+  end
+
+  # A task is messaged by an admin or by its own owner, identified by the
+  # owner's context key on the scoped token; no other owner reaches it.
+  defp task_owner_caller(_task, %{"access" => "admin"}), do: :ok
+
+  defp task_owner_caller(task, %{"access" => "scoped"} = caller) do
+    owner = owner_of(task["owner"])
+
+    case Keys.resolve(caller["context_key_hash"]) do
+      {"owner", ^owner} when is_binary(owner) ->
+        :ok
+
+      nil ->
+        {:error, :forbidden, "an owner's context key is required to message a task"}
+
+      _ ->
+        {:error, :forbidden, "only the task's own owner (or an admin) can message it"}
+    end
+  end
+
+  defp task_owner_caller(_task, _caller), do: {:error, :forbidden, "not allowed"}
+
+  defp expected(_task, nil), do: :ok
+
+  defp expected(%{"state" => "needs_input", "question" => q}, q), do: :ok
+
+  defp expected(task, _q),
+    do:
+      {:error, :conflict,
+       "task #{task["id"]} no longer waits on that question (it is #{task["state"]})"}
 
   defp do_message(id, text, caller) do
     case GenAgentServer.task_message(id, text, from: who(caller), server: Runtime.server()) do
@@ -792,6 +845,8 @@ defmodule Fio.Tasks do
           "task_messaged",
           "#{who(caller)} sent task #{id} a message (#{result["route"]})"
         )
+
+        Feeds.task_messaged(id, text, caller["decided_by"] || who(caller))
 
         {:ok,
          %{"task_id" => id, "route" => to_string(result["route"]), "job_id" => result["job_id"]}}
@@ -1080,6 +1135,7 @@ defmodule Fio.Tasks do
   defp changed(task, kind, summary) do
     append(task["id"], kind, summary)
     broadcast(%{"kind" => kind, "task_id" => task["id"], "state" => task["state"]})
+    Feeds.task(task, kind)
   end
 
   defp append(id, kind, summary) do

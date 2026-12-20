@@ -17,6 +17,7 @@ defmodule Fio.Context.Mirror do
 
   import Ecto.Query
 
+  alias Fio.Attention.Feeds
   alias Fio.Context
   alias Fio.Context.Entry
   alias Fio.Context.Mirror.Clone
@@ -475,6 +476,8 @@ defmodule Fio.Context.Mirror do
   defp mark_conflicts(cfg, paths) do
     for row <- from(r in Row, where: r.repo == ^cfg.repo and r.path in ^paths) |> Repo.all() do
       save(row, state: "conflict", error: "the repository's version was kept in a rebase")
+
+      Feeds.mirror_conflict(row.entry_id, row.path)
 
       activity(
         "mirror_conflict",
@@ -947,8 +950,15 @@ defmodule Fio.Context.Mirror do
 
     case result do
       :ok ->
-        from(r in Row, where: r.repo == ^cfg.repo and r.state == "committed")
-        |> Repo.update_all(set: [state: "pushed", error: nil, updated_at: DateTime.utc_now()])
+        {_, pushed} =
+          from(r in Row,
+            where: r.repo == ^cfg.repo and r.state == "committed",
+            select: r.entry_id
+          )
+          |> Repo.update_all(set: [state: "pushed", error: nil, updated_at: DateTime.utc_now()])
+
+        Feeds.mirror_ok(cfg.repo)
+        Feeds.mirror_cleared(pushed)
 
         :persistent_term.erase({__MODULE__, :failing, cfg.path})
         :ok
@@ -983,6 +993,8 @@ defmodule Fio.Context.Mirror do
 
   # Reported once per failure streak.
   defp failed(cfg, message) do
+    Feeds.mirror_failed(cfg.repo, message)
+
     from(r in Row, where: r.repo == ^cfg.repo and r.state in ["pending", "committed"])
     |> Repo.update_all(set: [error: message |> Fio.Activity.redact() |> String.slice(0, 500)])
 

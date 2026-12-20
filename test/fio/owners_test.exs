@@ -55,11 +55,14 @@ defmodule Fio.OwnersTest do
     assert owner["state"] == "active"
     assert owner["checkouts"] == ["/src/fio", "/src/fio-2"]
 
-    assert %{"owner" => ^owner, "asks" => []} =
+    # get and list add the derived signal.
+    with_signal = Map.put(owner, "signal", "quiet")
+
+    assert %{"owner" => ^with_signal, "asks" => []} =
              payload!(call_tool("owners_get", %{"name" => name}, access: :scoped))
 
     %{"owners" => owners} = payload!(call_tool("owners_list", %{"kind" => "repo"}))
-    assert owner in owners
+    assert with_signal in owners
 
     assert %{"error" => %{"code" => "conflict"}} =
              payload!(
